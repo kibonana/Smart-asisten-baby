@@ -43,6 +43,8 @@ export interface ReceiptPrintPayload {
   whatsappNumber?: string;
   createdAt: Date;
   items: CartItem[];
+  subtotalAmount?: number;
+  priorityFee?: number;
   totalAmount: number;
 }
 
@@ -142,6 +144,17 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   }
 
   pushText(['--------------------------------']);
+  if ((payload.priorityFee || 0) > 0) {
+    const subtotalAmount =
+      typeof payload.subtotalAmount === 'number'
+        ? payload.subtotalAmount
+        : Math.max(0, payload.totalAmount - (payload.priorityFee || 0));
+    pushText([
+      padTwoColumns('Subtotal Produk', formatRupiah(subtotalAmount), 32),
+      padTwoColumns('Orderan Prioritas', formatRupiah(payload.priorityFee || 0), 32),
+      '--------------------------------',
+    ]);
+  }
   pushBytes(0x1b, 0x45, 0x01);
   pushText([padTwoColumns('TOTAL BELANJA', formatRupiah(payload.totalAmount), 32)]);
   pushBytes(0x1b, 0x45, 0x00);

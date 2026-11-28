@@ -100,6 +100,17 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   const selectedIds = new Set(selectedProducts.map((p) => p.id));
 
   useEffect(() => {
+    if (!detailProduct) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDetailProduct(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [detailProduct]);
+
+  useEffect(() => {
     if (!activeCategory && !activeSearchQuery) {
       setProducts([]);
       return;
@@ -563,26 +574,45 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       {/* PRODUCT DETAIL MODAL */}
       {detailProduct && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="detail-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setDetailProduct(null);
+            }
+          }}
         >
-          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto border border-slate-200 shadow-xl">
-            <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-4">
-              <div>
-                <p className="text-xs font-medium text-slate-500">
-                  {detailProduct.brand} · {CATEGORY_MAP[detailProduct.categorySlug]?.name}
-                </p>
-                <h2 id="detail-modal-title" className="font-display text-xl font-bold text-slate-900">
-                  {detailProduct.name}
-                </h2>
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto border border-slate-200 shadow-xl">
+            <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setDetailProduct(null)}
+                  aria-label="Kembali ke daftar produk"
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Kembali</span>
+                </button>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-500 truncate">
+                    {detailProduct.brand} · {CATEGORY_MAP[detailProduct.categorySlug]?.name}
+                  </p>
+                  <h2
+                    id="detail-modal-title"
+                    className="font-display text-base sm:text-xl font-bold text-slate-900 truncate"
+                  >
+                    {detailProduct.name}
+                  </h2>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailProduct(null)}
                 aria-label="Tutup detail produk"
-                className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>

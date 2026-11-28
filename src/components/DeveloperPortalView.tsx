@@ -201,16 +201,23 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         let serverState = data.state as DeveloperStateRecord | undefined;
         let serverBackupRows = (data.storeBackupRows || []) as DeveloperStoreBackupRow[];
 
-        // Auto-restore snapshot to server if fresh empty server DB is detected while Developer device already holds data
-        const hasRegisteredServerStores = serverStores.some((s) => s.isRegistered !== false);
+        // Auto-restore missing registered stores & dev media from Developer device IndexedDB
+        const serverUserIds = new Set(
+          serverStores.map((s) => s.userId.trim().toLowerCase())
+        );
+        const missingBackupRows = (localSnap?.storeBackupRows || []).filter(
+          (r) =>
+            typeof r?.user_id === 'string' &&
+            r.user_id.trim() !== '' &&
+            !serverUserIds.has(r.user_id.trim().toLowerCase())
+        );
         const hasServerMedia = serverVideos.length > 0 || serverBanners.length > 0;
-        const hasLocalData =
+        const hasLocalMedia =
           Boolean(localSnap) &&
-          (localSnap!.storeBackupRows.length > 0 ||
-            localSnap!.videos.length > 0 ||
-            localSnap!.banners.length > 0);
+          (localSnap!.videos.length > 0 || localSnap!.banners.length > 0);
+        const shouldRestoreMedia = Boolean(options?.isInitialLoginSync) && !hasServerMedia && hasLocalMedia;
 
-        if (options?.isInitialLoginSync && !hasRegisteredServerStores && !hasServerMedia && hasLocalData) {
+        if (missingBackupRows.length > 0 || shouldRestoreMedia) {
           const restoreRes = await fetch('/api/dev/restore-snapshot', {
             method: 'POST',
             headers: {
@@ -218,32 +225,40 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({
-              storeBackupRows: localSnap!.storeBackupRows,
-              state: localSnap!.state,
+              storeBackupRows: missingBackupRows,
+              state: localSnap?.state,
             }),
           });
 
-          const localBlobs = await getDevMediaBlobsForRestore();
-          for (const vid of localBlobs.videos) {
-            await fetch(`/api/dev/ads/upload/${vid.slotNumber}`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': vid.mimeType || 'video/mp4',
-                'X-Duration-Seconds': String(vid.durationSeconds || 10),
-              },
-              body: vid.blob,
-            }).catch(() => {});
-          }
-          for (const ban of localBlobs.banners) {
-            await fetch(`/api/dev/ads/banners/upload/${ban.slotNumber}`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': ban.mimeType || 'image/jpeg',
-              },
-              body: ban.blob,
-            }).catch(() => {});
+          if (shouldRestoreMedia) {
+            const localBlobs = await getDevMediaBlobsForRestore();
+            for (const vid of localBlobs.videos) {
+              await fetch(`/api/dev/ads/upload/${vid.slotNumber}`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': vid.mimeType || 'video/mp4',
+                  'X-Duration-Seconds': String(vid.durationSeconds || 10),
+                  'X-Package-Months': String(vid.packageMonths || 3),
+                  'X-Brand-Name': encodeURIComponent(vid.brandName || ''),
+                  ...(vid.expiresAt ? { 'X-Expires-At': vid.expiresAt } : {}),
+                },
+                body: vid.blob,
+              }).catch(() => {});
+            }
+            for (const ban of localBlobs.banners) {
+              await fetch(`/api/dev/ads/banners/upload/${ban.slotNumber}`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': ban.mimeType || 'image/jpeg',
+                  'X-Package-Months': String(ban.packageMonths || 3),
+                  'X-Brand-Name': encodeURIComponent(ban.brandName || ''),
+                  ...(ban.expiresAt ? { 'X-Expires-At': ban.expiresAt } : {}),
+                },
+                body: ban.blob,
+              }).catch(() => {});
+            }
           }
 
           if (restoreRes.ok) {
@@ -258,14 +273,26 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               serverState = refreshed.state as DeveloperStateRecord | undefined;
               serverBackupRows = (refreshed.storeBackupRows || []) as DeveloperStoreBackupRow[];
             }
-            setNotice({
-              type: 'ok',
-              text: 'Data toko & iklan Pengembang otomatis dipulihkan dan disinkronkan dari perangkat Pengembang.',
-            });
+            if (missingBackupRows.length > 0 || shouldRestoreMedia) {
+              setNotice({
+                type: 'ok',
+                text: 'Data toko & iklan Pengembang otomatis dipulihkan dan disinkronkan dari perangkat Pengembang.',
+              });
+            }
           }
         }
 
         setStores(serverStores);
+        if (options?.isInitialLoginSync) {
+          const activeRegistered = serverStores.find(
+            (s) => s.isRegistered && s.isSubscriptionValid
+          );
+          if (activeRegistered) {
+            onStoresChanged(activeRegistered as StorePublicInfo);
+          } else {
+            onStoresChanged();
+          }
+        }
 
         // Determine latest developer activity between server & this device
         const localTime = Date.parse(localSnap?.state?.lastUpdatedAt || '') || 0;
@@ -468,6 +495,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               Authorization: `Bearer ${devToken}`,
               'Content-Type': vid.mimeType || 'video/mp4',
               'X-Duration-Seconds': String(vid.durationSeconds || 10),
+              'X-Package-Months': String(vid.packageMonths || 3),
+              'X-Brand-Name': encodeURIComponent(vid.brandName || ''),
+              ...(vid.expiresAt ? { 'X-Expires-At': vid.expiresAt } : {}),
             },
             body: vid.blob,
           }).catch(() => {});
@@ -478,6 +508,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             headers: {
               Authorization: `Bearer ${devToken}`,
               'Content-Type': ban.mimeType || 'image/jpeg',
+              'X-Package-Months': String(ban.packageMonths || 3),
+              'X-Brand-Name': encodeURIComponent(ban.brandName || ''),
+              ...(ban.expiresAt ? { 'X-Expires-At': ban.expiresAt } : {}),
             },
             body: ban.blob,
           }).catch(() => {});
@@ -679,7 +712,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       });
       await recordActivity('berhenti', `Memperpanjang langganan toko "${data.store.name}"`);
       await loadStores(devToken);
-      onStoresChanged();
+      onStoresChanged(data.store as StorePublicInfo);
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message || 'Gagal memperpanjang langganan.' });
     } finally {
@@ -719,7 +752,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setNotice({ type: 'ok', text: `Data toko "${data.store.name}" berhasil diperbarui.` });
       await recordActivity(activeTab, `Memperbarui data toko "${data.store.name}"`);
       await loadStores(devToken);
-      onStoresChanged();
+      onStoresChanged(data.store as StorePublicInfo);
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message || 'Gagal memperbarui data toko.' });
     } finally {

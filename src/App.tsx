@@ -4,11 +4,13 @@ import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ComparisonResultView } from './components/ComparisonResultView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
+import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView } from './components/LandingView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
 import { StaffPortalView } from './components/StaffPortalView';
+import { AnimatedBabyBackground } from './components/AnimatedBabyBackground';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   bindDeviceToStore,
@@ -189,10 +191,26 @@ export default function App() {
       const meta = await getDeviceMeta().catch(() => null);
       if (cancelled) return;
       if (meta?.storeInfo) {
-        setLastBoundStoreName(meta.storeInfo.name);
-        const bg = await getDeviceCustomBackground(meta.storeInfo.id).catch(() => '');
-        if (!cancelled && bg) {
-          setCustomBackgroundUrl(bg);
+        let resolvedStore = meta.storeInfo;
+        try {
+          const res = await fetch(`/api/stores/${meta.storeInfo.id}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.store) {
+              resolvedStore = data.store as StorePublicInfo;
+              await refreshBoundStoreInfo(resolvedStore);
+            }
+          }
+        } catch {
+          // keep local device store info if offline
+        }
+        if (cancelled) return;
+        if (resolvedStore.isRegistered) {
+          setLastBoundStoreName(resolvedStore.name);
+          const bg = await getDeviceCustomBackground(resolvedStore.id).catch(() => '');
+          if (!cancelled && bg) {
+            setCustomBackgroundUrl(bg);
+          }
         }
       }
     };
@@ -349,21 +367,19 @@ export default function App() {
   };
 
   return (
-    <div
-      className={`relative min-h-screen flex flex-col text-slate-900 ${
-        customBackgroundUrl ? '' : 'bg-[#F6F9FC]'
-      }`}
-    >
-      {customBackgroundUrl && (
+    <div className="relative min-h-screen flex flex-col text-slate-900">
+      {customBackgroundUrl ? (
         <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
           <img src={customBackgroundUrl} alt="" className="w-full h-full object-cover" />
           <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px]" />
         </div>
+      ) : (
+        <AnimatedBabyBackground />
       )}
 
       {/* Top Navigation Bar (Hidden on startup login screen) */}
       {view !== 'login' && (
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+        <header className="sticky top-0 z-30 bg-white/88 backdrop-blur-md border-b border-sky-100/90 shadow-[0_1px_12px_rgba(15,76,129,0.05)]">
           <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-16 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
@@ -607,8 +623,10 @@ export default function App() {
         {view === 'checkout' && selectedStore && selectedStore.isSubscriptionValid && (
           <CheckoutReceiptView
             store={selectedStore}
+            sessionId={sessionId}
             cartItems={cartItems}
             customerInfo={customerOrderInfo}
+            isPriorityOrderDefault={isBarcodeConsumerMode}
             onSaveCustomerInfo={setCustomerOrderInfo}
             onUpdateQuantity={handleUpdateCartQuantity}
             onRemoveItem={handleRemoveCartItem}
@@ -628,6 +646,19 @@ export default function App() {
             onResetKioskSession={handleResetKioskSession}
           />
         )}
+
+        {homeAds.banners.length > 0 &&
+          selectedStore &&
+          selectedStore.isSubscriptionValid &&
+          (view === 'catalog' || view === 'compare' || view === 'checkout' || view === 'rating') && (
+            <div
+              className={`w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 mt-2 ${
+                view === 'catalog' && selectedProducts.length > 0 ? 'pb-28' : 'pb-8'
+              }`}
+            >
+              <HomeAdBannerBar banners={homeAds.banners} />
+            </div>
+          )}
 
         {view === 'staff' && !isBarcodeConsumerMode && (
           <StaffPortalView
@@ -663,16 +694,41 @@ export default function App() {
             }}
             onStoresChanged={async (newlyRegisteredStore) => {
               if (newlyRegisteredStore) {
-                const bound = await bindDeviceToStore(newlyRegisteredStore, {
-                  seedFromServerIfEmpty: true,
-                });
-                setSelectedStore(bound);
-                setLastBoundStoreName(bound.name);
-                setSelectedProducts([]);
-                setCartItems([]);
-                setCustomerOrderInfo(null);
+                if (
+                  !selectedStore ||
+                  !selectedStore.isRegistered ||
+                  selectedStore.id === newlyRegisteredStore.id
+                ) {
+                  const bound = await bindDeviceToStore(newlyRegisteredStore, {
+                    seedFromServerIfEmpty: true,
+                  });
+                  setSelectedStore(bound);
+                  setLastBoundStoreName(bound.name);
+                  if (!selectedStore || selectedStore.id !== bound.id) {
+                    setSelectedProducts([]);
+                    setCartItems([]);
+                    setCustomerOrderInfo(null);
+                  }
+                }
               }
               await refreshActiveStoreFromServer();
+              if (!newlyRegisteredStore && (!selectedStore || !selectedStore.isRegistered)) {
+                try {
+                  const res = await fetch('/api/stores');
+                  if (res.ok) {
+                    const data = await res.json();
+                    const list = (data?.stores || []) as StorePublicInfo[];
+                    const active = list.find((s) => s.isRegistered && s.isSubscriptionValid);
+                    if (active) {
+                      const bound = await bindDeviceToStore(active, { seedFromServerIfEmpty: true });
+                      setSelectedStore(bound);
+                      setLastBoundStoreName(bound.name);
+                    }
+                  }
+                } catch {
+                  // ignore offline error
+                }
+              }
             }}
             onAdsChanged={loadHomeAds}
           />

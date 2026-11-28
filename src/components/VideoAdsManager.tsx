@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Film, Image as ImageIcon, Loader2, Trash2, Upload, Video } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  Tag,
+  Trash2,
+  Upload,
+  Video,
+} from 'lucide-react';
+import { BRAND_AD_DURATION_OPTIONS, formatDateId } from '../constants/categories';
 import {
   deleteDeviceAdBanner,
   deleteDeviceAdVideo,
@@ -36,6 +47,7 @@ interface VideoAdsManagerProps {
 }
 
 type AdMediaTab = 'video' | 'banner';
+type AdManagerStep = 'brand_setup' | 'upload_content';
 
 function readVideoDurationSeconds(file: File): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -82,10 +94,15 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   onUnauthorized,
   onAdsChanged,
 }) => {
+  const [step, setStep] = useState<AdManagerStep>('brand_setup');
   const [mediaTab, setMediaTab] = useState<AdMediaTab>('video');
   const [videos, setVideos] = useState<AdVideoRecord[]>([]);
   const [banners, setBanners] = useState<AdBannerRecord[]>([]);
   const [loading, setLoading] = useState(false);
+
+  const [brandNameInput, setBrandNameInput] = useState('');
+  const [selectedPackageMonths, setSelectedPackageMonths] = useState<number>(3);
+  const [setupError, setSetupError] = useState('');
 
   const [uploadingVideoSlot, setUploadingVideoSlot] = useState<number | null>(null);
   const [deletingVideoSlot, setDeletingVideoSlot] = useState<number | null>(null);
@@ -93,6 +110,18 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   const [deletingBannerSlot, setDeletingBannerSlot] = useState<number | null>(null);
 
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleSubmitBrandSetup = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanBrand = brandNameInput.trim();
+    if (!cleanBrand) {
+      setSetupError('Nama brand wajib diisi terlebih dahulu.');
+      return;
+    }
+    setSetupError('');
+    setMessage(null);
+    setStep('upload_content');
+  };
 
   const loadAllAds = useCallback(async () => {
     setLoading(true);
@@ -194,9 +223,15 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         return;
       }
 
+      const cleanBrand = brandNameInput.trim().slice(0, 80);
+      const packageMonths = selectedPackageMonths;
+
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung di perangkat.');
-        await saveDeviceAdVideo(storeId, slot, file, file.type || 'video/mp4', duration);
+        await saveDeviceAdVideo(storeId, slot, file, file.type || 'video/mp4', duration, {
+          brandName: cleanBrand,
+          packageMonths,
+        });
         if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
           fetch(`/api/staff/ads/upload/${slot}`, {
             method: 'POST',
@@ -204,12 +239,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               Authorization: `Bearer ${authToken}`,
               'Content-Type': file.type || 'video/mp4',
               'X-Duration-Seconds': String(duration.toFixed(1)),
+              'X-Package-Months': String(packageMonths),
+              'X-Brand-Name': encodeURIComponent(cleanBrand),
             },
             body: file,
           }).catch(() => {});
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration);
+        await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
+          brandName: cleanBrand,
+          packageMonths,
+        });
       } else {
         const res = await fetch(`${videoUploadEndpointBase}/${slot}`, {
           method: 'POST',
@@ -217,6 +257,8 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             Authorization: `Bearer ${authToken}`,
             'Content-Type': file.type || 'video/mp4',
             'X-Duration-Seconds': String(duration.toFixed(1)),
+            'X-Package-Months': String(packageMonths),
+            'X-Brand-Name': encodeURIComponent(cleanBrand),
           },
           body: file,
         });
@@ -227,13 +269,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal mengunggah video.');
         if (developerLocalFallback) {
-          await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration).catch(() => {});
+          await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt: data.video?.expiresAt || null,
+          }).catch(() => {});
         }
       }
 
       setMessage({
         type: 'ok',
-        text: `Video Baris ${slot} (${Math.round(duration)} detik) berhasil diunggah dan langsung aktif di beranda rasio 16:9 dengan suara otomatis.`,
+        text: `Video Baris ${slot}${cleanBrand ? ` (${cleanBrand})` : ''} paket ${packageMonths} bulan berhasil diunggah dan langsung aktif di beranda rasio 16:9 dengan suara otomatis.`,
       });
       await loadAllAds();
       onAdsChanged?.();
@@ -300,27 +346,40 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
 
     setUploadingBannerSlot(slot);
     try {
+      const cleanBrand = brandNameInput.trim().slice(0, 80);
+      const packageMonths = selectedPackageMonths;
+
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung di perangkat.');
-        await saveDeviceAdBanner(storeId, slot, file, file.type || 'image/jpeg');
+        await saveDeviceAdBanner(storeId, slot, file, file.type || 'image/jpeg', {
+          brandName: cleanBrand,
+          packageMonths,
+        });
         if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
           fetch(`/api/staff/ads/banners/upload/${slot}`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${authToken}`,
               'Content-Type': file.type || 'image/jpeg',
+              'X-Package-Months': String(packageMonths),
+              'X-Brand-Name': encodeURIComponent(cleanBrand),
             },
             body: file,
           }).catch(() => {});
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg');
+        await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+          brandName: cleanBrand,
+          packageMonths,
+        });
       } else {
         const res = await fetch(`${bannerUploadEndpointBase}/${slot}`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${authToken}`,
             'Content-Type': file.type || 'image/jpeg',
+            'X-Package-Months': String(packageMonths),
+            'X-Brand-Name': encodeURIComponent(cleanBrand),
           },
           body: file,
         });
@@ -331,13 +390,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal mengunggah gambar banner.');
         if (developerLocalFallback) {
-          await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg').catch(() => {});
+          await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt: data.banner?.expiresAt || null,
+          }).catch(() => {});
         }
       }
 
       setMessage({
         type: 'ok',
-        text: `Banner Baris ${slot} berhasil diunggah dan otomatis tampil di bagian paling bawah beranda.`,
+        text: `Banner Baris ${slot}${cleanBrand ? ` (${cleanBrand})` : ''} paket ${packageMonths} bulan berhasil diunggah dan tampil di seluruh halaman konsumen.`,
       });
       await loadAllAds();
       onAdsChanged?.();
@@ -434,12 +497,21 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                 <div className="flex-1 min-w-0 space-y-1">
                   <p className="font-display font-bold text-slate-900 text-sm">
                     Video Iklan Baris {slot}
+                    {item?.brandName ? ` · ${item.brandName}` : ''}
                   </p>
                   {item ? (
-                    <p className="text-xs text-emerald-700 font-mono font-semibold">
-                      Aktif di Beranda (16:9 · Suara Otomatis) · {Math.round(item.durationSeconds)}{' '}
-                      detik · {formatBytes(item.fileSizeBytes)}
-                    </p>
+                    <div className="space-y-0.5 text-xs">
+                      <p className="text-emerald-700 font-mono font-semibold tabular-nums">
+                        Aktif (16:9 · Suara Otomatis) · {Math.round(item.durationSeconds)} detik ·{' '}
+                        {formatBytes(item.fileSizeBytes)}
+                      </p>
+                      <p className="text-slate-600 font-medium tabular-nums">
+                        Paket {item.packageMonths || 3} Bulan
+                        {item.expiresAt
+                          ? ` · Berlaku s/d ${formatDateId(item.expiresAt)}`
+                          : ''}
+                      </p>
+                    </div>
                   ) : (
                     <p className="text-xs text-slate-500">
                       Format MP4/WebM, rasio 16:9, durasi maksimal 60 detik.
@@ -458,7 +530,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      {item ? 'Ganti Video' : 'Upload Video'}
+                      {item ? 'Perpanjang / Ganti' : 'Upload Video'}
                     </>
                   )}
                   <input
@@ -479,7 +551,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                     type="button"
                     disabled={isDeleting}
                     onClick={() => handleDeleteVideoSlot(slot)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
                     <Trash2 className="w-4 h-4" />
                     Hapus
@@ -501,7 +573,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           Baris 1–10 · Upload Gambar Banner Iklan
         </h3>
         <span className="text-xs text-slate-600">
-          Otomatis tampil bergantian di beranda tampilan paling bawah
+          Otomatis tampil bergantian di seluruh halaman menu konsumen
         </span>
       </div>
 
@@ -537,11 +609,20 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                 <div className="flex-1 min-w-0 space-y-1">
                   <p className="font-display font-bold text-slate-900 text-sm">
                     Banner Gambar Baris {slot}
+                    {item?.brandName ? ` · ${item.brandName}` : ''}
                   </p>
                   {item ? (
-                    <p className="text-xs text-emerald-700 font-mono font-semibold">
-                      Aktif di Beranda Paling Bawah · {formatBytes(item.fileSizeBytes)}
-                    </p>
+                    <div className="space-y-0.5 text-xs">
+                      <p className="text-emerald-700 font-mono font-semibold tabular-nums">
+                        Aktif di Semua Halaman Konsumen · {formatBytes(item.fileSizeBytes)}
+                      </p>
+                      <p className="text-slate-600 font-medium tabular-nums">
+                        Paket {item.packageMonths || 3} Bulan
+                        {item.expiresAt
+                          ? ` · Berlaku s/d ${formatDateId(item.expiresAt)}`
+                          : ''}
+                      </p>
+                    </div>
                   ) : (
                     <p className="text-xs text-slate-500">
                       Format JPG, PNG, atau WebP (disarankan rasio melebar 16:6 / 16:9).
@@ -560,7 +641,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      {item ? 'Ganti Banner' : 'Upload Banner'}
+                      {item ? 'Perpanjang / Ganti' : 'Upload Banner'}
                     </>
                   )}
                   <input
@@ -581,7 +662,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                     type="button"
                     disabled={isDeleting}
                     onClick={() => handleDeleteBannerSlot(slot)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
                     <Trash2 className="w-4 h-4" />
                     Hapus
@@ -603,72 +684,210 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           <p className="text-sm text-slate-600 mt-0.5">{subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="text-xs font-mono font-semibold text-[#0F4C81] bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-xl">
-            {videos.length}/10 Video
-          </span>
-          <span className="text-xs font-mono font-semibold text-[#0F4C81] bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-xl">
-            {banners.length}/10 Banner
-          </span>
+        <div className="flex flex-wrap items-center gap-4 shrink-0 text-xs font-mono font-semibold text-[#0F4C81] tabular-nums">
+          <span>{videos.length}/10 Video</span>
+          <span>·</span>
+          <span>{banners.length}/10 Banner</span>
         </div>
       </div>
 
-      {/* Bundled 10 Video + 10 Banner Selector */}
-      <div className="inline-flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-slate-200">
-        <button
-          type="button"
-          onClick={() => setMediaTab('video')}
-          className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
-            mediaTab === 'video' ? 'bg-[#1D63DC] text-white' : 'text-slate-700 hover:bg-slate-100'
-          }`}
+      {/* STEP 1: BRAND NAME & AD DURATION (1 / 3 / 6 / 12 MONTHS) + SUBMIT */}
+      {step === 'brand_setup' ? (
+        <form
+          onSubmit={handleSubmitBrandSetup}
+          className="bg-white rounded-3xl border border-sky-200/80 p-6 sm:p-8 space-y-6 shadow-xs"
         >
-          <Film className="w-4 h-4" />
-          Iklan Video ({videos.length}/10)
-        </button>
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+            <span className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-[#1D63DC] flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5" />
+            </span>
+            <div>
+              <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                Data Brand &amp; Durasi Iklan Berbayar
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600">
+                Masukkan nama brand dan pilih masa tayang iklan sebelum masuk ke menu upload Iklan Video &amp; Iklan Banner.
+              </p>
+            </div>
+          </div>
 
-        <button
-          type="button"
-          onClick={() => setMediaTab('banner')}
-          className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
-            mediaTab === 'banner' ? 'bg-[#1D63DC] text-white' : 'text-slate-700 hover:bg-slate-100'
-          }`}
-        >
-          <ImageIcon className="w-4 h-4" />
-          Iklan Gambar Banner ({banners.length}/10)
-        </button>
-      </div>
-
-      {message && (
-        <div
-          className={`p-4 rounded-2xl border text-sm ${
-            message.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}
-        >
-          {message.text}
-        </div>
-      )}
-
-      {loading && videos.length === 0 && banners.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-          Memuat slot iklan berbayar...
-        </div>
-      ) : mediaTab === 'video' ? (
-        <div className="space-y-8">
-          {renderVideoSlots(
-            [1, 2, 3, 4, 5],
-            'Baris 1–5 · Video Iklan Atas Beranda (16:9)',
-            'Diputar otomatis bersuara & bergantian di bagian atas beranda'
+          {setupError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm"
+            >
+              {setupError}
+            </div>
           )}
-          {renderVideoSlots(
-            [6, 7, 8, 9, 10],
-            'Baris 6–10 · Video Iklan Bawah Beranda (16:9)',
-            'Diputar otomatis bersuara & bergantian di bagian bawah hero'
-          )}
-        </div>
+
+          <div className="space-y-5">
+            <div>
+              <label
+                htmlFor="ad-brand-name"
+                className="block text-sm font-semibold text-slate-800 mb-2"
+              >
+                Nama Brand
+              </label>
+              <div className="relative">
+                <Tag className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="ad-brand-name"
+                  type="text"
+                  maxLength={80}
+                  value={brandNameInput}
+                  onChange={(e) => {
+                    setBrandNameInput(e.target.value);
+                    if (setupError) setSetupError('');
+                  }}
+                  placeholder="Contoh: Lactogen, Sweety, Cetaphil"
+                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1D63DC]/30 focus:border-[#1D63DC]"
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-sm font-semibold text-slate-800 mb-2">
+                Durasi Iklan
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {BRAND_AD_DURATION_OPTIONS.map((opt) => {
+                  const active = selectedPackageMonths === opt.months;
+                  return (
+                    <button
+                      key={opt.months}
+                      type="button"
+                      onClick={() => setSelectedPackageMonths(opt.months)}
+                      className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#1D63DC] border-[#1D63DC] text-white shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+              Konten iklan yang diunggah akan aktif selama{' '}
+              <strong className="tabular-nums">{selectedPackageMonths} bulan</strong>. Jika masa
+              langganan brand berakhir dan tidak diperpanjang, iklan otomatis dihapus oleh sistem.
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            {(videos.length > 0 || banners.length > 0) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSetupError('');
+                  setStep('upload_content');
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer"
+              >
+                Lihat Materi Iklan Aktif ({videos.length} Video · {banners.length} Banner)
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <button
+              type="submit"
+              className="min-h-[48px] px-8 py-3 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-bold text-sm transition-colors cursor-pointer shadow-xs"
+            >
+              Submit
+            </button>
+          </div>
+        </form>
       ) : (
-        renderBannerSlots()
+        /* STEP 2: IKLAN VIDEO (10 BARIS) & IKLAN BANNER (10 BARIS) */
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-sky-200/80 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <button
+                type="button"
+                onClick={() => setStep('brand_setup')}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 text-[#1D63DC] font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                Ubah Brand / Durasi
+              </button>
+
+              <div className="text-slate-700">
+                <span>Brand: </span>
+                <strong className="text-slate-900">
+                  {brandNameInput.trim() || 'Belum diisi'}
+                </strong>
+                <span className="mx-2 text-slate-300">|</span>
+                <span>Durasi Iklan: </span>
+                <strong className="text-[#0F4C81] tabular-nums">
+                  {selectedPackageMonths} Bulan
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Menu Iklan Video (10 baris) & Menu Iklan Banner (10 baris) */}
+          <div className="inline-flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setMediaTab('video')}
+              className={`min-h-[44px] px-5 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+                mediaTab === 'video' ? 'bg-[#1D63DC] text-white' : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Film className="w-4 h-4" />
+              Iklan Video ({videos.length}/10 Baris)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMediaTab('banner')}
+              className={`min-h-[44px] px-5 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+                mediaTab === 'banner' ? 'bg-[#1D63DC] text-white' : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <ImageIcon className="w-4 h-4" />
+              Iklan Banner ({banners.length}/10 Baris)
+            </button>
+          </div>
+
+          {message && (
+            <div
+              className={`p-4 rounded-2xl border text-sm ${
+                message.type === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              {message.text}
+            </div>
+          )}
+
+          {loading && videos.length === 0 && banners.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              Memuat slot iklan berbayar...
+            </div>
+          ) : mediaTab === 'video' ? (
+            <div className="space-y-8">
+              {renderVideoSlots(
+                [1, 2, 3, 4, 5],
+                'Baris 1–5 · Video Iklan Atas Beranda (16:9)',
+                'Diputar otomatis bersuara & bergantian di bagian atas beranda'
+              )}
+              {renderVideoSlots(
+                [6, 7, 8, 9, 10],
+                'Baris 6–10 · Video Iklan Bawah Beranda (16:9)',
+                'Diputar otomatis bersuara & bergantian di bagian bawah hero'
+              )}
+            </div>
+          ) : (
+            renderBannerSlots()
+          )}
+        </div>
       )}
     </section>
   );

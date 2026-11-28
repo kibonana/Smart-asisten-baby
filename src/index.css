@@ -31,6 +31,165 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
+@keyframes baby-float-a {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(-3deg);
+  }
+  50% {
+    transform: translate3d(10px, -18px, 0) rotate(4deg);
+  }
+}
+
+@keyframes baby-float-b {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(4deg);
+  }
+  50% {
+    transform: translate3d(-12px, -16px, 0) rotate(-4deg);
+  }
+}
+
+@keyframes baby-float-c {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8px, -14px, 0) scale(1.04);
+  }
+}
+
+@keyframes baby-sway {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(-6deg);
+  }
+  50% {
+    transform: translate3d(0px, -8px, 0) rotate(6deg);
+  }
+}
+
+@keyframes baby-cloud-drift {
+  0%,
+  100% {
+    transform: translate3d(-14px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(16px, -5px, 0);
+  }
+}
+
+@keyframes baby-twinkle {
+  0%,
+  100% {
+    opacity: 0.38;
+    transform: scale(0.9) rotate(0deg);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.1) rotate(12deg);
+  }
+}
+
+@keyframes baby-backdrop-breathe {
+  0%,
+  100% {
+    transform: scale(1) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: scale(1.045) translate3d(0px, -6px, 0);
+  }
+}
+
+.animate-baby-float-a {
+  animation: baby-float-a 11s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-baby-float-b {
+  animation: baby-float-b 13.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-baby-float-c {
+  animation: baby-float-c 12s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-baby-sway {
+  animation: baby-sway 9s ease-in-out infinite;
+  transform-origin: top center;
+  will-change: transform;
+}
+
+.animate-baby-cloud {
+  animation: baby-cloud-drift 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-baby-twinkle {
+  animation: baby-twinkle 5.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-baby-backdrop {
+  animation: baby-backdrop-breathe 26s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes holiday-snow-fall {
+  0% {
+    transform: translate3d(0px, -18px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.78;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(18px, 82vh, 0) rotate(140deg);
+    opacity: 0;
+  }
+}
+
+@keyframes holiday-gear-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes holiday-flag-wave {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) skewY(-1.5deg);
+  }
+  50% {
+    transform: translate3d(6px, -4px, 0) skewY(1.5deg);
+  }
+}
+
+.animate-holiday-snow {
+  animation: holiday-snow-fall 15s linear infinite;
+  will-change: transform, opacity;
+}
+
+.animate-holiday-gear {
+  animation: holiday-gear-spin 22s linear infinite;
+  will-change: transform;
+}
+
+.animate-holiday-flag {
+  animation: holiday-flag-wave 6s ease-in-out infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

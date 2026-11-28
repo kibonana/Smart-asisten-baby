@@ -38,6 +38,9 @@ export interface DeveloperDeviceAdVideoRow {
   mimeType: string;
   durationSeconds: number;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -47,8 +50,29 @@ export interface DeveloperDeviceAdBannerRow {
   blob: Blob;
   mimeType: string;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+function normalizeDevMonths(months?: number): number {
+  if (months === 1 || months === 3 || months === 6 || months === 12) return months;
+  return 3;
+}
+
+function computeDevAdExpiryIso(months?: number): string {
+  const m = normalizeDevMonths(months);
+  const d = new Date();
+  d.setMonth(d.getMonth() + m);
+  return d.toISOString();
+}
+
+function isDevAdExpired(expiresAt?: string | null): boolean {
+  if (!expiresAt) return false;
+  const ts = Date.parse(expiresAt);
+  return !Number.isNaN(ts) && ts <= Date.now();
 }
 
 export interface DeveloperDeviceSnapshot {
@@ -291,6 +315,7 @@ export async function syncDeveloperDataToDevice(payload: {
   // Fetch video & banner Blobs concurrently from server media endpoints so offline mode works cleanly
   const videoRows: DeveloperDeviceAdVideoRow[] = [];
   for (const v of payload.videos || []) {
+    if (isDevAdExpired(v.expiresAt)) continue;
     try {
       const resp = await fetch(v.videoUrl);
       if (resp.ok) {
@@ -301,6 +326,9 @@ export async function syncDeveloperDataToDevice(payload: {
           mimeType: v.mimeType || blob.type || 'video/mp4',
           durationSeconds: v.durationSeconds,
           fileSizeBytes: blob.size || v.fileSizeBytes,
+          brandName: v.brandName || '',
+          packageMonths: normalizeDevMonths(v.packageMonths),
+          expiresAt: v.expiresAt || null,
           createdAt: v.createdAt,
           updatedAt: v.updatedAt,
         });
@@ -312,6 +340,7 @@ export async function syncDeveloperDataToDevice(payload: {
 
   const bannerRows: DeveloperDeviceAdBannerRow[] = [];
   for (const b of payload.banners || []) {
+    if (isDevAdExpired(b.expiresAt)) continue;
     try {
       const resp = await fetch(b.imageUrl);
       if (resp.ok) {
@@ -321,6 +350,9 @@ export async function syncDeveloperDataToDevice(payload: {
           blob,
           mimeType: b.mimeType || blob.type || 'image/jpeg',
           fileSizeBytes: blob.size || b.fileSizeBytes,
+          brandName: b.brandName || '',
+          packageMonths: normalizeDevMonths(b.packageMonths),
+          expiresAt: b.expiresAt || null,
           createdAt: b.createdAt,
           updatedAt: b.updatedAt,
         });
@@ -412,7 +444,24 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
     >,
   ]);
 
+  const expiredVideoSlots = (videoRows || [])
+    .filter((v) => isDevAdExpired(v.expiresAt))
+    .map((v) => v.slotNumber);
+  const expiredBannerSlots = (bannerRows || [])
+    .filter((b) => isDevAdExpired(b.expiresAt))
+    .map((b) => b.slotNumber);
+
+  if (expiredVideoSlots.length > 0 || expiredBannerSlots.length > 0) {
+    const cleanTx = db.transaction([STORE_DEV_AD_VIDEOS, STORE_DEV_AD_BANNERS], 'readwrite');
+    const vidOs = cleanTx.objectStore(STORE_DEV_AD_VIDEOS);
+    for (const s of expiredVideoSlots) vidOs.delete(s);
+    const banOs = cleanTx.objectStore(STORE_DEV_AD_BANNERS);
+    for (const s of expiredBannerSlots) banOs.delete(s);
+    await txDone(cleanTx);
+  }
+
   const videos: AdVideoRecord[] = (videoRows || [])
+    .filter((v) => !isDevAdExpired(v.expiresAt))
     .slice()
     .sort((a, b) => a.slotNumber - b.slotNumber)
     .map((v) => ({
@@ -424,11 +473,15 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
       mimeType: v.mimeType,
       durationSeconds: v.durationSeconds,
       fileSizeBytes: v.fileSizeBytes,
+      brandName: v.brandName || '',
+      packageMonths: normalizeDevMonths(v.packageMonths),
+      expiresAt: v.expiresAt || null,
       createdAt: v.createdAt,
       updatedAt: v.updatedAt,
     }));
 
   const banners: AdBannerRecord[] = (bannerRows || [])
+    .filter((b) => !isDevAdExpired(b.expiresAt))
     .slice()
     .sort((a, b) => a.slotNumber - b.slotNumber)
     .map((b) => ({
@@ -439,6 +492,9 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
       imageUrl: trackDevObjectUrl(b.blob),
       mimeType: b.mimeType,
       fileSizeBytes: b.fileSizeBytes,
+      brandName: b.brandName || '',
+      packageMonths: normalizeDevMonths(b.packageMonths),
+      expiresAt: b.expiresAt || null,
       createdAt: b.createdAt,
       updatedAt: b.updatedAt,
     }));
@@ -459,6 +515,26 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
   };
 }
 
+export async function findDevBackupRowByUserId(
+  userId: string
+): Promise<DeveloperStoreBackupRow | null> {
+  const target = userId.trim().toLowerCase();
+  if (!target) return null;
+  try {
+    const db = await openDevDb();
+    const tx = db.transaction(STORE_DEV_BACKUP_ROWS, 'readonly');
+    const rows = (await reqToPromise(
+      tx.objectStore(STORE_DEV_BACKUP_ROWS).getAll()
+    )) as DeveloperStoreBackupRow[];
+    const match = (rows || []).find(
+      (r) => typeof r?.user_id === 'string' && r.user_id.trim().toLowerCase() === target
+    );
+    return match || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getDevMediaBlobsForRestore(): Promise<{
   videos: DeveloperDeviceAdVideoRow[];
   banners: DeveloperDeviceAdBannerRow[];
@@ -473,9 +549,12 @@ export async function getDevMediaBlobsForRestore(): Promise<{
       DeveloperDeviceAdBannerRow[]
     >,
   ]);
+  const activeVideos = (videos || []).filter((v) => !isDevAdExpired(v.expiresAt));
+  const activeBanners = (banners || []).filter((b) => !isDevAdExpired(b.expiresAt));
+
   return {
-    videos: (videos || []).slice().sort((a, b) => a.slotNumber - b.slotNumber),
-    banners: (banners || []).slice().sort((a, b) => a.slotNumber - b.slotNumber),
+    videos: activeVideos.slice().sort((a, b) => a.slotNumber - b.slotNumber),
+    banners: activeBanners.slice().sort((a, b) => a.slotNumber - b.slotNumber),
   };
 }
 
@@ -483,10 +562,15 @@ export async function saveDevAdVideoToDevice(
   slotNumber: number,
   blob: Blob,
   mimeType: string,
-  durationSeconds: number
+  durationSeconds: number,
+  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<void> {
   const db = await openDevDb();
   const now = new Date().toISOString();
+  const packageMonths = normalizeDevMonths(options?.packageMonths);
+  const expiresAt = options?.expiresAt || computeDevAdExpiryIso(packageMonths);
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
   const tx = db.transaction(STORE_DEV_AD_VIDEOS, 'readwrite');
   tx.objectStore(STORE_DEV_AD_VIDEOS).put({
     slotNumber,
@@ -494,6 +578,9 @@ export async function saveDevAdVideoToDevice(
     mimeType: mimeType || blob.type || 'video/mp4',
     durationSeconds: Math.round(durationSeconds * 10) / 10,
     fileSizeBytes: blob.size,
+    brandName,
+    packageMonths,
+    expiresAt,
     createdAt: now,
     updatedAt: now,
   });
@@ -510,16 +597,24 @@ export async function deleteDevAdVideoFromDevice(slotNumber: number): Promise<vo
 export async function saveDevAdBannerToDevice(
   slotNumber: number,
   blob: Blob,
-  mimeType: string
+  mimeType: string,
+  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<void> {
   const db = await openDevDb();
   const now = new Date().toISOString();
+  const packageMonths = normalizeDevMonths(options?.packageMonths);
+  const expiresAt = options?.expiresAt || computeDevAdExpiryIso(packageMonths);
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
   const tx = db.transaction(STORE_DEV_AD_BANNERS, 'readwrite');
   tx.objectStore(STORE_DEV_AD_BANNERS).put({
     slotNumber,
     blob,
     mimeType: mimeType || blob.type || 'image/jpeg',
     fileSizeBytes: blob.size,
+    brandName,
+    packageMonths,
+    expiresAt,
     createdAt: now,
     updatedAt: now,
   });
@@ -583,24 +678,34 @@ export async function exportDeveloperBackupJson(): Promise<string> {
   ]);
 
   const serializedVideos = await Promise.all(
-    (videos || []).map(async (v) => ({
-      slotNumber: v.slotNumber,
-      mimeType: v.mimeType,
-      durationSeconds: v.durationSeconds,
-      dataUrl: await blobToDataUrl(v.blob),
-      createdAt: v.createdAt,
-      updatedAt: v.updatedAt,
-    }))
+    (videos || [])
+      .filter((v) => !isDevAdExpired(v.expiresAt))
+      .map(async (v) => ({
+        slotNumber: v.slotNumber,
+        mimeType: v.mimeType,
+        durationSeconds: v.durationSeconds,
+        brandName: v.brandName || '',
+        packageMonths: normalizeDevMonths(v.packageMonths),
+        expiresAt: v.expiresAt || null,
+        dataUrl: await blobToDataUrl(v.blob),
+        createdAt: v.createdAt,
+        updatedAt: v.updatedAt,
+      }))
   );
 
   const serializedBanners = await Promise.all(
-    (banners || []).map(async (b) => ({
-      slotNumber: b.slotNumber,
-      mimeType: b.mimeType,
-      dataUrl: await blobToDataUrl(b.blob),
-      createdAt: b.createdAt,
-      updatedAt: b.updatedAt,
-    }))
+    (banners || [])
+      .filter((b) => !isDevAdExpired(b.expiresAt))
+      .map(async (b) => ({
+        slotNumber: b.slotNumber,
+        mimeType: b.mimeType,
+        brandName: b.brandName || '',
+        packageMonths: normalizeDevMonths(b.packageMonths),
+        expiresAt: b.expiresAt || null,
+        dataUrl: await blobToDataUrl(b.blob),
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      }))
   );
 
   return JSON.stringify(
@@ -642,7 +747,7 @@ export async function importDeveloperBackupJson(jsonText: string): Promise<{
 
   const videoRows: DeveloperDeviceAdVideoRow[] = [];
   for (const v of rawVideos) {
-    if (typeof v?.dataUrl === 'string') {
+    if (typeof v?.dataUrl === 'string' && !isDevAdExpired(v.expiresAt)) {
       const blob = await dataUrlToBlob(v.dataUrl, v.mimeType || 'video/mp4');
       videoRows.push({
         slotNumber: Number(v.slotNumber),
@@ -650,6 +755,9 @@ export async function importDeveloperBackupJson(jsonText: string): Promise<{
         mimeType: v.mimeType || 'video/mp4',
         durationSeconds: Number(v.durationSeconds) || 0,
         fileSizeBytes: blob.size,
+        brandName: typeof v.brandName === 'string' ? v.brandName : '',
+        packageMonths: normalizeDevMonths(v.packageMonths),
+        expiresAt: typeof v.expiresAt === 'string' ? v.expiresAt : null,
         createdAt: v.createdAt || new Date().toISOString(),
         updatedAt: v.updatedAt || new Date().toISOString(),
       });
@@ -658,13 +766,16 @@ export async function importDeveloperBackupJson(jsonText: string): Promise<{
 
   const bannerRows: DeveloperDeviceAdBannerRow[] = [];
   for (const b of rawBanners) {
-    if (typeof b?.dataUrl === 'string') {
+    if (typeof b?.dataUrl === 'string' && !isDevAdExpired(b.expiresAt)) {
       const blob = await dataUrlToBlob(b.dataUrl, b.mimeType || 'image/jpeg');
       bannerRows.push({
         slotNumber: Number(b.slotNumber),
         blob,
         mimeType: b.mimeType || 'image/jpeg',
         fileSizeBytes: blob.size,
+        brandName: typeof b.brandName === 'string' ? b.brandName : '',
+        packageMonths: normalizeDevMonths(b.packageMonths),
+        expiresAt: typeof b.expiresAt === 'string' ? b.expiresAt : null,
         createdAt: b.createdAt || new Date().toISOString(),
         updatedAt: b.updatedAt || new Date().toISOString(),
       });

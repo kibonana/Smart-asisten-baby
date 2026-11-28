@@ -1,12 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  Award,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Eye,
   GitCompare,
   Info,
+  PackageCheck,
+  Receipt,
   Search,
+  ShoppingBag,
   Star,
   Users,
 } from 'lucide-react';
@@ -16,14 +22,27 @@ import type { DashboardReport, ReportDateFilter } from '../types';
 
 interface OwnerDashboardViewProps {
   storeId: number;
+  staffToken?: string;
 }
 
-export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId }) => {
+const FILTER_LABELS: Record<ReportDateFilter, string> = {
+  today: 'Laporan Harian (Hari Ini)',
+  week: 'Laporan Mingguan (Minggu Ini)',
+  month: 'Laporan Bulanan (Bulan Ini)',
+  custom: 'Laporan Tanggal Pilihan',
+};
+
+export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
+  storeId,
+  staffToken,
+}) => {
   const [filter, setFilter] = useState<ReportDateFilter>('today');
   const [customDate, setCustomDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [report, setReport] = useState<DashboardReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [brandQuery, setBrandQuery] = useState('');
+  const [expandedBrandKey, setExpandedBrandKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -31,7 +50,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
       setLoading(true);
       setErrorMsg('');
       try {
-        const nextReport = await getDeviceDashboardReport(storeId, filter, customDate);
+        const nextReport = await getDeviceDashboardReport(storeId, filter, customDate, staffToken);
         if (!cancelled) {
           setReport(nextReport);
         }
@@ -49,27 +68,41 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
     return () => {
       cancelled = true;
     };
-  }, [storeId, filter, customDate]);
+  }, [storeId, filter, customDate, staffToken]);
+
+  const filteredBrandRows = useMemo(() => {
+    const rows = report?.brandSalesReport || [];
+    const q = brandQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (b) =>
+        b.brand.toLowerCase().includes(q) ||
+        b.products.some((p) => p.productName.toLowerCase().includes(q))
+    );
+  }, [report, brandQuery]);
+
+  const activePeriodLabel =
+    filter === 'custom' && customDate ? `Tanggal ${customDate}` : FILTER_LABELS[filter];
 
   return (
-    <div className="space-y-6">
-      {/* Filter Header */}
+    <div className="space-y-8">
+      {/* Filter Header (Harian / Mingguan / Bulanan / Tanggal Pilihan) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold text-slate-900">
             Dashboard Pemilik Toko
           </h2>
           <p className="text-sm text-slate-600">
-            Ringkasan aktivitas konsumen, kepuasan aplikasi, dan interaksi produk.
+            Laporan penjualan (sell-out) produk tiap brand, aktivitas konsumen, dan kepuasan aplikasi.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { key: 'today', label: 'Hari Ini' },
-              { key: 'week', label: 'Minggu Ini' },
-              { key: 'month', label: 'Bulan Ini' },
+              { key: 'today', label: 'Harian' },
+              { key: 'week', label: 'Mingguan' },
+              { key: 'month', label: 'Bulanan' },
               { key: 'custom', label: 'Pilih Tanggal' },
             ] as const
           ).map((item) => (
@@ -77,7 +110,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
               key={item.key}
               type="button"
               onClick={() => setFilter(item.key)}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 filter === item.key
                   ? 'bg-[#1D63DC] text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -118,10 +151,224 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
 
       {report && (
         <>
-          {/* 1. AKTIVITAS KONSUMEN - KPI GRID */}
+          {/* 1. LAPORAN PENJUALAN BRAND (SELL-OUT) */}
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-slate-900">
+                  1. Laporan Penjualan Brand (Sell-Out)
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                  {activePeriodLabel} · Rekap unit terjual dan omzet per brand dari struk belanja konsumen
+                </p>
+              </div>
+
+              <label className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={brandQuery}
+                  onChange={(e) => setBrandQuery(e.target.value)}
+                  placeholder="Cari nama brand atau produk..."
+                  className="w-full min-h-[42px] pl-10 pr-3 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400"
+                />
+              </label>
+            </div>
+
+            {/* 4-Column Brand Sell-Out KPI Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-semibold">Total Unit Sell-Out</span>
+                  <PackageCheck className="w-4 h-4 text-emerald-600" />
+                </div>
+                <p className="font-mono text-3xl font-bold text-slate-900 tabular-nums">
+                  {report.brandSalesSummary.totalUnitsSold}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">Total barang terjual semua brand</p>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-semibold">Total Omzet Penjualan</span>
+                  <ShoppingBag className="w-4 h-4 text-[#1D63DC]" />
+                </div>
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0F4C81] tabular-nums truncate">
+                  {formatRupiah(report.brandSalesSummary.totalRevenue)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">Nilai sell-out produk periode ini</p>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-semibold">Total Transaksi Struk</span>
+                  <Receipt className="w-4 h-4 text-sky-600" />
+                </div>
+                <p className="font-mono text-3xl font-bold text-slate-900 tabular-nums">
+                  {report.brandSalesSummary.totalTransactions}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {report.brandSalesSummary.totalPriorityOrders > 0
+                    ? `${report.brandSalesSummary.totalPriorityOrders} Orderan Prioritas`
+                    : 'Struk belanja konsumen'}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-semibold">Brand Terlaris</span>
+                  <Award className="w-4 h-4 text-amber-500" />
+                </div>
+                <p className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate">
+                  {report.brandSalesSummary.topBrandName}
+                </p>
+                <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                  {report.brandSalesSummary.topBrandUnits > 0
+                    ? `${report.brandSalesSummary.topBrandUnits} unit terjual`
+                    : 'Belum ada transaksi'}
+                </p>
+              </div>
+            </div>
+
+            {/* Brand Sell-Out Table */}
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              {filteredBrandRows.length === 0 ? (
+                <div className="p-8 sm:p-10 text-center space-y-2">
+                  <ShoppingBag className="w-10 h-10 text-slate-300 mx-auto" />
+                  <p className="font-display font-bold text-slate-900">
+                    {brandQuery.trim()
+                      ? 'Brand atau produk tidak ditemukan'
+                      : `Belum ada data sell-out brand pada ${activePeriodLabel.toLowerCase()}`}
+                  </p>
+                  <p className="text-sm text-slate-500 max-w-md mx-auto">
+                    {brandQuery.trim()
+                      ? 'Coba kata kunci brand lain atau kosongkan kolom pencarian.'
+                      : 'Data penjualan tiap brand akan tercatat otomatis setiap kali konsumen mencetak struk belanja.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                        <th className="py-3 px-4">Nama Brand</th>
+                        <th className="py-3 px-4">Produk Terjual</th>
+                        <th className="py-3 px-4 text-right">Transaksi</th>
+                        <th className="py-3 px-4 text-right">Unit Sell-Out</th>
+                        <th className="py-3 px-4 text-right">Porsi</th>
+                        <th className="py-3 px-4 text-right">Total Omzet</th>
+                        <th className="py-3 px-4 text-right">Rincian</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredBrandRows.map((row) => {
+                        const brandKey = row.brand.toLowerCase();
+                        const isExpanded = expandedBrandKey === brandKey;
+                        const topSkuSummary =
+                          row.products.length > 0
+                            ? row.products
+                                .slice(0, 2)
+                                .map((p) => `${p.productName} (${p.unitsSold})`)
+                                .join(', ') +
+                              (row.products.length > 2 ? `, +${row.products.length - 2} SKU` : '')
+                            : '-';
+
+                        return (
+                          <React.Fragment key={brandKey}>
+                            <tr className="hover:bg-slate-50/70 transition-colors">
+                              <td className="py-3 px-4 font-semibold text-slate-900">
+                                {row.brand}
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-600 max-w-xs truncate">
+                                {topSkuSummary}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                                {row.transactionCount}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-emerald-700">
+                                {row.unitsSold}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                                {row.sharePct}%
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums text-[#0F4C81]">
+                                {formatRupiah(row.totalRevenue)}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedBrandKey(isExpanded ? null : brandKey)
+                                  }
+                                  className="min-h-[36px] px-3 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <span>{isExpanded ? 'Tutup' : 'Detail SKU'}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+
+                            {isExpanded && (
+                              <tr className="bg-slate-50/80">
+                                <td colSpan={7} className="px-4 py-3 border-t border-slate-100">
+                                  <div className="space-y-2">
+                                    <p className="text-xs font-semibold text-slate-700">
+                                      Rincian Produk Sell-Out Brand {row.brand} ({row.products.length} SKU)
+                                    </p>
+                                    <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
+                                      <table className="w-full text-left border-collapse text-xs">
+                                        <thead>
+                                          <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                                            <th className="py-2 px-3">Nama Produk</th>
+                                            <th className="py-2 px-3">Kategori</th>
+                                            <th className="py-2 px-3 text-right">Unit Terjual</th>
+                                            <th className="py-2 px-3 text-right">Total Omzet</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {row.products.map((sku) => (
+                                            <tr key={`${sku.productId}-${sku.productName}`}>
+                                              <td className="py-2 px-3 font-medium text-slate-900">
+                                                {sku.productName}
+                                              </td>
+                                              <td className="py-2 px-3 text-slate-600">
+                                                {CATEGORY_MAP[sku.categorySlug as keyof typeof CATEGORY_MAP]?.name ||
+                                                  sku.categorySlug ||
+                                                  '-'}
+                                              </td>
+                                              <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-emerald-700">
+                                                {sku.unitsSold}
+                                              </td>
+                                              <td className="py-2 px-3 text-right font-mono font-semibold tabular-nums text-slate-900">
+                                                {formatRupiah(sku.totalRevenue)}
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 2. AKTIVITAS KONSUMEN - KPI GRID */}
           <section className="space-y-4">
             <h3 className="font-display text-lg font-bold text-slate-900">
-              1. Aktivitas Konsumen
+              2. Aktivitas Konsumen
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -232,10 +479,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
             </div>
           </section>
 
-          {/* 2. KEPUASAN KONSUMEN */}
+          {/* 3. KEPUASAN KONSUMEN */}
           <section className="space-y-4">
             <h3 className="font-display text-lg font-bold text-slate-900">
-              2. Kepuasan Konsumen terhadap Aplikasi
+              3. Kepuasan Konsumen terhadap Aplikasi
             </h3>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
@@ -301,11 +548,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
             </div>
           </section>
 
-          {/* 3. LAPORAN PRODUK */}
+          {/* 4. LAPORAN PRODUK */}
           <section className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h3 className="font-display text-lg font-bold text-slate-900">
-                3. Laporan Aktivitas Produk
+                4. Laporan Aktivitas Produk
               </h3>
             </div>
 
@@ -313,8 +560,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ storeId 
               <Info className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
               <p>
                 <strong>Catatan Penting:</strong> Data produk yang paling sering dilihat dan
-                dibandingkan di bawah ini merupakan data aktivitas penggunaan aplikasi, bukan bukti
-                langsung bahwa produk tersebut terjual di kasir.
+                dibandingkan di bawah ini merupakan data interaksi penggunaan aplikasi. Untuk data
+                penjualan aktual tiap merek, lihat bagian <strong>1. Laporan Penjualan Brand (Sell-Out)</strong> di atas.
               </p>
             </div>
 

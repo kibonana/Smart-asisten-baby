@@ -6,6 +6,7 @@ import {
   verifyOfflineStoreLogin,
 } from '../storage/deviceStoreDb';
 import {
+  findDevBackupRowByUserId,
   saveOfflineDevVerifier,
   verifyOfflineDevLogin,
 } from '../storage/developerDeviceDb';
@@ -45,12 +46,44 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
     try {
       if (isOnline) {
         try {
-          const res = await fetch('/api/auth/login', {
+          let res = await fetch('/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId: cleanUserId, password }),
           });
-          const data = await res.json();
+          let data = await res.json();
+
+          // If server does not have this User ID yet (e.g. fresh server restart before Developer sync),
+          // check whether this browser's Developer DB or Device DB holds the registered store record
+          if (!res.ok && data?.code === 'USER_NOT_FOUND' && cleanUserId !== '280308') {
+            const devBackupRow = await findDevBackupRowByUserId(cleanUserId);
+            if (devBackupRow) {
+              res = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId: cleanUserId, password, deviceBackupRow: devBackupRow }),
+              });
+              data = await res.json();
+            } else {
+              const offlineCheck = await verifyOfflineStoreLogin(cleanUserId, password).catch(() => ({
+                ok: false,
+                store: undefined,
+              }));
+              if (offlineCheck.ok && offlineCheck.store) {
+                res = await fetch('/api/auth/login', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    userId: cleanUserId,
+                    password,
+                    deviceStoreInfo: offlineCheck.store,
+                  }),
+                });
+                data = await res.json();
+              }
+            }
+          }
+
           if (!res.ok) {
             throw new Error(data.error || 'User ID atau password salah.');
           }

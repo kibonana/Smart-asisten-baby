@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import babyBackdropImg from '../assets/images/baby_products_backdrop_1795885897672.jpg';
 import {
   ArrowLeft,
   BarChart3,
@@ -36,6 +37,10 @@ import {
   formatDateId,
   formatRupiah,
 } from '../constants/categories';
+import {
+  formatIndonesianDateLabel,
+  getActiveIndonesianHolidayTheme,
+} from '../utils/indonesianHolidays';
 import {
   bindDeviceToStore,
   clearDeviceCustomBackground,
@@ -1465,7 +1470,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
       {/* TAB 3: DASHBOARD PEMILIK TOKO */}
       {activeTab === 'dashboard' && loggedInStore && (
-        <OwnerDashboardView storeId={loggedInStore.id} />
+        <OwnerDashboardView storeId={loggedInStore.id} staffToken={staffToken || ''} />
       )}
 
       {/* TAB 4: IKLAN BERBAYAR TOKO (10 VIDEO MAKS 60 DETIK + 10 BANNER GAMBAR) */}
@@ -1603,15 +1608,37 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   </div>
                 </>
               ) : (
-                <div className="text-center p-8 space-y-2">
-                  <ImageIcon className="w-12 h-12 text-slate-300 mx-auto" />
-                  <p className="font-display font-bold text-slate-800">
-                    Background Default Aktif
-                  </p>
-                  <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-                    Belum ada gambar background kustom. Klik tombol Upload Gambar Background di atas untuk mengganti latar belakang semua halaman aplikasi.
-                  </p>
-                </div>
+                (() => {
+                  const activeHoliday = getActiveIndonesianHolidayTheme();
+                  return (
+                    <>
+                      <img
+                        src={babyBackdropImg}
+                        alt="Pratinjau background tema produk bayi beranimasi"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover opacity-90 animate-baby-backdrop"
+                      />
+                      <div className="absolute inset-0 bg-white/45 flex items-center justify-center p-6">
+                        <div className="bg-white/92 backdrop-blur-sm rounded-2xl border border-sky-200 px-6 py-4 text-center shadow-sm max-w-md space-y-1.5">
+                          <p className="font-display font-bold text-slate-900">
+                            {activeHoliday
+                              ? `Tema Hari Besar Aktif: ${activeHoliday.name}`
+                              : 'Tema Produk Bayi Beranimasi (Default Aktif)'}
+                          </p>
+                          <p className="text-xs sm:text-sm text-slate-600">
+                            {activeHoliday
+                              ? `Aktif otomatis selama 3 hari (${formatIndonesianDateLabel(
+                                  activeHoliday.startDateStr
+                                )} – ${formatIndonesianDateLabel(
+                                  activeHoliday.endDateStr
+                                )}), lalu kembali otomatis ke tema default produk bayi.`
+                              : 'Otomatis berganti selama 3 hari mengikuti kalender Hari Besar Indonesia (Kemerdekaan 17 Agt, Natal, Hari Buruh, Idul Fitri, dll.), lalu kembali ke tema default.'}
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()
               )}
             </div>
           </div>

@@ -15,15 +15,18 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatRupiah } from '../constants/categories';
+import { formatRupiah, PRIORITY_ORDER_FEE } from '../constants/categories';
 import type { CartItem, CustomerOrderInfo, StorePublicInfo } from '../types';
+import { saveDeviceSaleOrder } from '../storage/deviceStoreDb';
 import { connectAndPrintBluetoothReceipt } from '../utils/bluetoothPrinter';
 import { ProductVisual } from './ProductVisual';
 
 interface CheckoutReceiptViewProps {
   store: StorePublicInfo;
+  sessionId?: string;
   cartItems: CartItem[];
   customerInfo: CustomerOrderInfo | null;
+  isPriorityOrderDefault?: boolean;
   onSaveCustomerInfo: (info: CustomerOrderInfo) => void;
   onUpdateQuantity: (productId: number, delta: number) => void;
   onRemoveItem: (productId: number) => void;
@@ -44,8 +47,10 @@ function generateReceiptNumber(): string {
 
 export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   store,
+  sessionId = '',
   cartItems,
   customerInfo,
+  isPriorityOrderDefault = false,
   onSaveCustomerInfo,
   onUpdateQuantity,
   onRemoveItem,
@@ -56,6 +61,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [whatsappInput, setWhatsappInput] = useState(customerInfo?.whatsappNumber || '');
   const [biodataError, setBiodataError] = useState('');
   const [editingBiodata, setEditingBiodata] = useState(!customerInfo);
+  const [isPriorityOrder, setIsPriorityOrder] = useState<boolean>(isPriorityOrderDefault);
 
   const [printPhase, setPrintPhase] = useState<PrintPhase>('review');
   const [statusMessage, setStatusMessage] = useState('');
@@ -64,6 +70,13 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const receiptNumber = useMemo(() => generateReceiptNumber(), []);
   const createdAt = useMemo(() => new Date(), []);
   const redirectDoneRef = useRef(false);
+  const recordedSaleRef = useRef(false);
+
+  useEffect(() => {
+    if (isPriorityOrderDefault) {
+      setIsPriorityOrder(true);
+    }
+  }, [isPriorityOrderDefault]);
 
   useEffect(() => {
     if (customerInfo) {
@@ -76,10 +89,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   }, [customerInfo]);
 
   const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
-  const totalAmount = cartItems.reduce(
+  const itemsSubtotal = cartItems.reduce(
     (sum, item) => sum + item.product.storePrice * item.quantity,
     0
   );
+  const priorityFee = cartItems.length > 0 && isPriorityOrder ? PRIORITY_ORDER_FEE : 0;
+  const totalAmount = itemsSubtotal + priorityFee;
 
   // Automatic 4-second countdown to Rating page while printing animation is active
   useEffect(() => {
@@ -126,7 +141,45 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     setEditingBiodata(false);
   };
 
+  const persistCompletedSale = () => {
+    if (recordedSaleRef.current || cartItems.length === 0) return;
+    recordedSaleRef.current = true;
+
+    const payload = {
+      storeId: store.id,
+      receiptNumber,
+      sessionId,
+      customerName: customerInfo?.customerName || '',
+      whatsappNumber: customerInfo?.whatsappNumber || '',
+      subtotalAmount: itemsSubtotal,
+      priorityFee,
+      totalAmount,
+      isPriorityOrder: priorityFee > 0,
+      createdAt: new Date().toISOString(),
+      items: cartItems.map((item) => ({
+        productId: item.product.id,
+        productName: item.product.name,
+        brand: (item.product.brand || '').trim() || 'Tanpa Merek',
+        categorySlug: item.product.categorySlug,
+        quantity: item.quantity,
+        unitPrice: item.product.storePrice,
+        lineTotal: item.product.storePrice * item.quantity,
+      })),
+    };
+
+    saveDeviceSaleOrder(payload).catch(() => {});
+
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      fetch('/api/orders/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+  };
+
   const startPrintingTransition = (msg: string, devName?: string) => {
+    persistCompletedSale();
     setStatusMessage(msg);
     setPrinterName(devName || '');
     setPrintPhase('printing');
@@ -144,6 +197,8 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       whatsappNumber: customerInfo.whatsappNumber,
       createdAt,
       items: cartItems,
+      subtotalAmount: itemsSubtotal,
+      priorityFee,
       totalAmount,
     });
 
@@ -243,6 +298,30 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   required
                 />
               </div>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setIsPriorityOrder((prev) => !prev)}
+                className={`w-full min-h-[52px] px-4 py-3 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                  isPriorityOrder
+                    ? 'bg-sky-50 border-[#1D63DC]'
+                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900">
+                    Orderan Prioritas
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Biaya tambahan persiapan lebih cepat · masuk ke rincian &amp; struk belanja
+                  </p>
+                </div>
+                <span className="font-mono text-xs sm:text-sm font-bold text-[#0F4C81] tabular-nums shrink-0">
+                  {isPriorityOrder ? `+${formatRupiah(PRIORITY_ORDER_FEE)}` : 'Aktifkan (+Rp 10.000)'}
+                </span>
+              </button>
             </div>
 
             <div className="pt-2">
@@ -385,6 +464,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                       +{cartItems.length - 3} produk lainnya
                     </p>
                   )}
+                  {priorityFee > 0 && (
+                    <div className="flex items-center justify-between gap-2 text-[9px] font-semibold text-[#0F4C81] pt-0.5">
+                      <span className="truncate">Orderan Prioritas</span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {formatRupiah(priorityFee)}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div className="border-t border-dashed border-slate-300 mt-2 pt-1.5 flex items-center justify-between text-[10px] font-bold text-slate-900">
                   <span>TOTAL</span>
@@ -412,11 +499,21 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-[#F8FBFE] rounded-2xl border border-sky-100 px-5 py-4 max-w-md mx-auto flex items-center justify-between text-sm">
-            <span className="text-slate-600">Total Belanja ({totalItems} barang)</span>
-            <span className="font-mono text-lg font-bold text-[#0F4C81] tabular-nums">
-              {formatRupiah(totalAmount)}
-            </span>
+          <div className="bg-[#F8FBFE] rounded-2xl border border-sky-100 px-5 py-4 max-w-md mx-auto space-y-1.5 text-sm">
+            {priorityFee > 0 && (
+              <div className="flex items-center justify-between text-xs text-slate-600">
+                <span>Biaya Orderan Prioritas</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatRupiah(priorityFee)}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600">Total Belanja ({totalItems} barang)</span>
+              <span className="font-mono text-lg font-bold text-[#0F4C81] tabular-nums">
+                {formatRupiah(totalAmount)}
+              </span>
+            </div>
           </div>
 
           <div className="pt-2 space-y-3">
@@ -603,16 +700,57 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               })}
             </ul>
 
-            <div className="px-5 sm:px-6 py-5 bg-[#F8FBFE] border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            {/* Additional Fee Row: Orderan Prioritas (+Rp 10.000) */}
+            <div className="px-5 sm:px-6 py-4 bg-white border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-semibold text-slate-700">Total Belanja</p>
-                <p className="text-xs text-slate-500">
-                  Pembayaran dan serah terima barang dilakukan di kasir / pegawai {store.name}
+                <p className="text-sm font-bold text-slate-900">
+                  Biaya Tambahan: Orderan Prioritas
+                </p>
+                <p className="text-xs text-slate-600">
+                  Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 tercetak di struk belanja
                 </p>
               </div>
-              <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0F4C81] tabular-nums">
-                {formatRupiah(totalAmount)}
-              </p>
+              <button
+                type="button"
+                onClick={() => setIsPriorityOrder((prev) => !prev)}
+                className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  isPriorityOrder
+                    ? 'bg-[#1D63DC] border-[#1D63DC] text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span>{isPriorityOrder ? 'Aktif (+Rp 10.000)' : 'Aktifkan Orderan Prioritas'}</span>
+              </button>
+            </div>
+
+            <div className="px-5 sm:px-6 py-5 bg-[#F8FBFE] border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between text-sm text-slate-700">
+                <span>Subtotal Produk ({totalItems} barang)</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatRupiah(itemsSubtotal)}
+                </span>
+              </div>
+
+              {priorityFee > 0 && (
+                <div className="flex items-center justify-between text-sm text-[#0F4C81]">
+                  <span className="font-semibold">Biaya Orderan Prioritas</span>
+                  <span className="font-mono font-bold tabular-nums">
+                    + {formatRupiah(priorityFee)}
+                  </span>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Total Belanja</p>
+                  <p className="text-xs text-slate-500">
+                    Pembayaran dan serah terima barang dilakukan di kasir / pegawai {store.name}
+                  </p>
+                </div>
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0F4C81] tabular-nums">
+                  {formatRupiah(totalAmount)}
+                </p>
+              </div>
             </div>
           </>
         )}

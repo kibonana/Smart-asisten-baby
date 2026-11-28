@@ -117,6 +117,15 @@ export const AD_SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
   },
 ];
 
+export const PRIORITY_ORDER_FEE = 10000;
+
+export const BRAND_AD_DURATION_OPTIONS: Array<{ months: number; label: string }> = [
+  { months: 1, label: '1 Bulan' },
+  { months: 3, label: '3 Bulan' },
+  { months: 6, label: '6 Bulan' },
+  { months: 12, label: '12 Bulan' },
+];
+
 export function formatDateId(isoOrSqlDate: string | null | undefined): string {
   if (!isoOrSqlDate) return '-';
   const normalized = isoOrSqlDate.includes('T')

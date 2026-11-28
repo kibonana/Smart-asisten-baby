@@ -6,11 +6,15 @@ import type {
   AdBannerRecord,
   AdOwnerType,
   AdVideoRecord,
+  BrandSalesRow,
+  BrandSalesSummary,
   CategorySlug,
   HomeAdsPayload,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
+  SalesOrderItemRecord,
+  SalesOrderRecord,
   StoreAdminRecord,
   StorePublicInfo,
   SubscriptionPlanId,
@@ -189,29 +193,31 @@ export function initDatabase(): void {
     db.exec(`ALTER TABLE product_specs ADD COLUMN competitor_price_note TEXT NOT NULL DEFAULT '';`);
   }
 
-  // Ensure at least 1 default store exists when database is fresh
-  const storeCount = db.prepare(`SELECT COUNT(*) as cnt FROM stores`).get() as { cnt: number };
-  if (storeCount.cnt === 0) {
-    const dates = addMonthsSqlDatetime(12);
-    const defaultStaffHash = hashPassword(crypto.randomBytes(12).toString('hex'));
-    const info = db
-      .prepare(
-        `INSERT INTO stores (
-          store_code, user_id, name, staff_password_hash, is_active,
-          subscription_plan, subscription_price, subscription_start_at, subscription_end_at
-        ) VALUES (?, ?, ?, ?, 1, '12_months', 1450000, ?, ?)`
-      )
-      .run(
-        `S-${crypto.randomUUID().slice(0, 8)}`,
-        'toko01',
-        'Toko Bayi Bunda',
-        defaultStaffHash,
-        dates.start,
-        dates.end
-      );
-    const defaultStoreId = Number(info.lastInsertRowid);
-    seedInitialProductsForStore(defaultStoreId);
+  // Safe incremental column upgrades on ad_videos and ad_banners tables for brand ad duration
+  if (!hasColumn('ad_videos', 'brand_name')) {
+    db.exec(`ALTER TABLE ad_videos ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
   }
+  if (!hasColumn('ad_videos', 'package_months')) {
+    db.exec(`ALTER TABLE ad_videos ADD COLUMN package_months INTEGER NOT NULL DEFAULT 3;`);
+  }
+  if (!hasColumn('ad_videos', 'expires_at')) {
+    db.exec(`ALTER TABLE ad_videos ADD COLUMN expires_at TEXT;`);
+  }
+
+  if (!hasColumn('ad_banners', 'brand_name')) {
+    db.exec(`ALTER TABLE ad_banners ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!hasColumn('ad_banners', 'package_months')) {
+    db.exec(`ALTER TABLE ad_banners ADD COLUMN package_months INTEGER NOT NULL DEFAULT 3;`);
+  }
+  if (!hasColumn('ad_banners', 'expires_at')) {
+    db.exec(`ALTER TABLE ad_banners ADD COLUMN expires_at TEXT;`);
+  }
+
+  purgeExpiredAds();
+
+  // Remove any legacy unregistered placeholder store so Developer Portal and login stay 100% consistent
+  db.prepare(`DELETE FROM stores WHERE LOWER(TRIM(user_id)) = 'toko01' AND is_registered = 0`).run();
 }
 
 function createMultiStoreTables(): void {
@@ -321,6 +327,9 @@ function createMultiStoreTables(): void {
       mime_type TEXT NOT NULL,
       duration_seconds REAL NOT NULL DEFAULT 0,
       file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      brand_name TEXT NOT NULL DEFAULT '',
+      package_months INTEGER NOT NULL DEFAULT 3,
+      expires_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
@@ -338,6 +347,9 @@ function createMultiStoreTables(): void {
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      brand_name TEXT NOT NULL DEFAULT '',
+      package_months INTEGER NOT NULL DEFAULT 3,
+      expires_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
@@ -350,6 +362,42 @@ function createMultiStoreTables(): void {
     CREATE INDEX IF NOT EXISTS idx_ratings_store_created ON customer_ratings(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_store_created ON activity_logs(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_action ON activity_logs(action_type);
+
+    -- 10. Transaksi Penjualan / Sell-Out Konsumen (terpisah per store_id)
+    CREATE TABLE IF NOT EXISTS sales_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      receipt_number TEXT NOT NULL,
+      session_id TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      whatsapp_number TEXT NOT NULL DEFAULT '',
+      subtotal_amount INTEGER NOT NULL DEFAULT 0,
+      priority_fee INTEGER NOT NULL DEFAULT 0,
+      total_amount INTEGER NOT NULL DEFAULT 0,
+      is_priority_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(store_id, receipt_number),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_order_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      store_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL DEFAULT 0,
+      product_name TEXT NOT NULL DEFAULT '',
+      brand TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price INTEGER NOT NULL DEFAULT 0,
+      line_total INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (order_id) REFERENCES sales_orders(id) ON DELETE CASCADE,
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sales_orders_store_created ON sales_orders(store_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_sales_items_store_brand ON sales_order_items(store_id, brand, created_at);
   `);
 }
 
@@ -969,6 +1017,7 @@ export function listPublicStores(): StorePublicInfo[] {
       `SELECT id, user_id, name, is_active, is_registered, subscription_plan, subscription_end_at,
               ad_mode, ad_plan, ad_end_at
        FROM stores
+       WHERE is_registered = 1
        ORDER BY id ASC`
     )
     .all();
@@ -981,6 +1030,7 @@ export function listAllStoresForAdmin(): StoreAdminRecord[] {
       `SELECT s.*,
         (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
        FROM stores s
+       WHERE s.is_registered = 1
        ORDER BY s.id DESC`
     )
     .all();
@@ -1011,14 +1061,18 @@ export function setStoreCustomBackground(storeId: number, backgroundUrl: string)
 export function verifyStoreStaffLogin(
   userId: string,
   password: string
-): { ok: boolean; store?: StorePublicInfo; error?: string } {
+): { ok: boolean; notFound?: boolean; store?: StorePublicInfo; error?: string } {
   const normalizedUser = userId.trim().toLowerCase();
   const row = db
-    .prepare(`SELECT * FROM stores WHERE LOWER(user_id) = ?`)
+    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
     .get(normalizedUser) as any;
 
   if (!row) {
-    return { ok: false, error: 'User ID toko tidak ditemukan.' };
+    return {
+      ok: false,
+      notFound: true,
+      error: 'User ID toko tidak terdaftar. Pastikan User ID sesuai dengan yang didaftarkan di Pengembang.',
+    };
   }
 
   const check = isStoreSubscriptionValid(row);
@@ -1030,7 +1084,12 @@ export function verifyStoreStaffLogin(
     typeof row.staff_password_hash !== 'string' ||
     !verifyPasswordHash(password, row.staff_password_hash)
   ) {
-    return { ok: false, error: 'Password pegawai toko salah.' };
+    return { ok: false, error: 'Password toko salah.' };
+  }
+
+  if (!row.is_registered) {
+    db.prepare(`UPDATE stores SET is_registered = 1 WHERE id = ?`).run(row.id);
+    row.is_registered = 1;
   }
 
   return { ok: true, store: mapStorePublic(row) };
@@ -1282,6 +1341,60 @@ function removeVideoFileSilently(fileName: string): void {
   }
 }
 
+export function normalizeAdPackageMonths(raw: unknown): number {
+  const n = Number(raw);
+  if (n === 1 || n === 3 || n === 6 || n === 12) return n;
+  return 3;
+}
+
+export function computeAdExpiryIso(packageMonths: number): string {
+  return addMonthsSqlDatetime(normalizeAdPackageMonths(packageMonths)).end;
+}
+
+export function purgeExpiredAds(): number {
+  if (!tableExists('ad_videos') || !tableExists('ad_banners')) return 0;
+  const nowIso = new Date().toISOString();
+
+  const expiredVideos = db
+    .prepare(
+      `SELECT id, file_name FROM ad_videos
+       WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
+    )
+    .all(nowIso) as Array<{ id: number; file_name: string }>;
+
+  const expiredBanners = db
+    .prepare(
+      `SELECT id, file_name FROM ad_banners
+       WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
+    )
+    .all(nowIso) as Array<{ id: number; file_name: string }>;
+
+  if (expiredVideos.length === 0 && expiredBanners.length === 0) {
+    return 0;
+  }
+
+  for (const v of expiredVideos) {
+    removeVideoFileSilently(v.file_name);
+  }
+  for (const b of expiredBanners) {
+    removeBannerFileSilently(b.file_name);
+  }
+
+  const runDelete = db.transaction(() => {
+    const delVid = db.prepare(`DELETE FROM ad_videos WHERE id = ?`);
+    for (const v of expiredVideos) {
+      delVid.run(v.id);
+    }
+    const delBan = db.prepare(`DELETE FROM ad_banners WHERE id = ?`);
+    for (const b of expiredBanners) {
+      delBan.run(b.id);
+    }
+  });
+  runDelete();
+
+  return expiredVideos.length + expiredBanners.length;
+}
+
 function mapAdVideo(row: any): AdVideoRecord {
   return {
     id: row.id,
@@ -1292,6 +1405,9 @@ function mapAdVideo(row: any): AdVideoRecord {
     mimeType: row.mime_type,
     durationSeconds: Number(row.duration_seconds ?? 0),
     fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    brandName: row.brand_name || '',
+    packageMonths: Number(row.package_months || 3),
+    expiresAt: row.expires_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1325,6 +1441,9 @@ function mapAdBanner(row: any): AdBannerRecord {
     imageUrl: `/api/banners/${encodeURIComponent(row.file_name)}`,
     mimeType: row.mime_type,
     fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    brandName: row.brand_name || '',
+    packageMonths: Number(row.package_months || 3),
+    expiresAt: row.expires_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1334,6 +1453,7 @@ export function listAdBanners(
   ownerType: 'store' | 'developer',
   storeId: number | null
 ): AdBannerRecord[] {
+  purgeExpiredAds();
   const rows =
     ownerType === 'store'
       ? db
@@ -1356,8 +1476,15 @@ export function upsertAdBanner(input: {
   fileName: string;
   mimeType: string;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
 }): AdBannerRecord {
   const scopeId = input.ownerType === 'store' ? input.storeId : null;
+  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
+  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
+  const brandName = (input.brandName || '').trim().slice(0, 80);
+
   const existing = (
     input.ownerType === 'store'
       ? db
@@ -1376,17 +1503,28 @@ export function upsertAdBanner(input: {
     removeBannerFileSilently(existing.file_name);
     db.prepare(
       `UPDATE ad_banners
-       SET file_name = ?, mime_type = ?, file_size_bytes = ?, updated_at = datetime('now', 'localtime')
+       SET file_name = ?, mime_type = ?, file_size_bytes = ?, brand_name = ?, package_months = ?, expires_at = ?,
+           updated_at = datetime('now', 'localtime')
        WHERE id = ?`
-    ).run(input.fileName, input.mimeType, input.fileSizeBytes, existing.id);
+    ).run(
+      input.fileName,
+      input.mimeType,
+      input.fileSizeBytes,
+      brandName,
+      packageMonths,
+      expiresAt,
+      existing.id
+    );
     const updated = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(existing.id);
     return mapAdBanner(updated);
   }
 
   const info = db
     .prepare(
-      `INSERT INTO ad_banners (owner_type, store_id, slot_number, file_name, mime_type, file_size_bytes)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO ad_banners (
+         owner_type, store_id, slot_number, file_name, mime_type, file_size_bytes,
+         brand_name, package_months, expires_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.ownerType,
@@ -1394,7 +1532,10 @@ export function upsertAdBanner(input: {
       input.slotNumber,
       input.fileName,
       input.mimeType,
-      input.fileSizeBytes
+      input.fileSizeBytes,
+      brandName,
+      packageMonths,
+      expiresAt
     );
   const created = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(info.lastInsertRowid);
   return mapAdBanner(created);
@@ -1429,6 +1570,7 @@ export function listAdVideos(
   ownerType: 'store' | 'developer',
   storeId: number | null
 ): AdVideoRecord[] {
+  purgeExpiredAds();
   const rows =
     ownerType === 'store'
       ? db
@@ -1453,8 +1595,15 @@ export function upsertAdVideo(input: {
   mimeType: string;
   durationSeconds: number;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
 }): AdVideoRecord {
   const scopeId = input.ownerType === 'store' ? input.storeId : null;
+  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
+  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
+  const brandName = (input.brandName || '').trim().slice(0, 80);
+
   const existing = (
     input.ownerType === 'store'
       ? db
@@ -1474,6 +1623,7 @@ export function upsertAdVideo(input: {
     db.prepare(
       `UPDATE ad_videos
        SET title = ?, file_name = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
+           brand_name = ?, package_months = ?, expires_at = ?,
            updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     ).run(
@@ -1482,6 +1632,9 @@ export function upsertAdVideo(input: {
       input.mimeType,
       input.durationSeconds,
       input.fileSizeBytes,
+      brandName,
+      packageMonths,
+      expiresAt,
       existing.id
     );
     const updated = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(existing.id);
@@ -1491,8 +1644,9 @@ export function upsertAdVideo(input: {
   const info = db
     .prepare(
       `INSERT INTO ad_videos (
-         owner_type, store_id, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         owner_type, store_id, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes,
+         brand_name, package_months, expires_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.ownerType,
@@ -1502,7 +1656,10 @@ export function upsertAdVideo(input: {
       input.fileName,
       input.mimeType,
       input.durationSeconds,
-      input.fileSizeBytes
+      input.fileSizeBytes,
+      brandName,
+      packageMonths,
+      expiresAt
     );
   const created = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(info.lastInsertRowid);
   return mapAdVideo(created);
@@ -1534,6 +1691,7 @@ export function deleteAdVideoSlot(
 }
 
 export function getHomeAdVideos(storeId: number | null): HomeAdsPayload {
+  purgeExpiredAds();
   let chosenVideos: AdVideoRecord[] = [];
   let chosenBanners: AdBannerRecord[] = [];
   let adSource: 'store' | 'developer' | 'none' = 'none';
@@ -2157,6 +2315,9 @@ export function getDashboardReport(
       ? Math.round(((star1Count * 1 + star2Count * 2 + star3Count * 3) / totalRatings) * 100) / 100
       : 0;
 
+  const salesOrders = getStoreSalesOrdersForPeriod(storeId, filter, customDate);
+  const { brandSalesSummary, brandSalesReport } = aggregateBrandSalesServer(salesOrders);
+
   return {
     filter,
     customDate,
@@ -2179,7 +2340,273 @@ export function getDashboardReport(
       averageRating,
     },
     productReport,
+    brandSalesSummary,
+    brandSalesReport,
   };
+}
+
+function aggregateBrandSalesServer(orders: SalesOrderRecord[]): {
+  brandSalesSummary: BrandSalesSummary;
+  brandSalesReport: BrandSalesRow[];
+} {
+  let totalUnitsSold = 0;
+  let totalRevenue = 0;
+  let totalPriorityOrders = 0;
+
+  const brandMap = new Map<
+    string,
+    {
+      brand: string;
+      unitsSold: number;
+      totalRevenue: number;
+      receipts: Set<string>;
+      products: Map<
+        string,
+        {
+          productId: number;
+          productName: string;
+          categorySlug: string;
+          unitsSold: number;
+          totalRevenue: number;
+        }
+      >;
+    }
+  >();
+
+  for (const order of orders) {
+    if (order.isPriorityOrder) {
+      totalPriorityOrders += 1;
+    }
+    for (const item of order.items) {
+      const brandLabel = (item.brand || '').trim() || 'Tanpa Merek';
+      const brandKey = brandLabel.toLowerCase();
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      const lineRev = Math.max(0, Number(item.lineTotal) || qty * (Number(item.unitPrice) || 0));
+
+      totalUnitsSold += qty;
+      totalRevenue += lineRev;
+
+      let bEntry = brandMap.get(brandKey);
+      if (!bEntry) {
+        bEntry = {
+          brand: brandLabel,
+          unitsSold: 0,
+          totalRevenue: 0,
+          receipts: new Set<string>(),
+          products: new Map(),
+        };
+        brandMap.set(brandKey, bEntry);
+      }
+
+      bEntry.unitsSold += qty;
+      bEntry.totalRevenue += lineRev;
+      bEntry.receipts.add(order.receiptNumber);
+
+      const pKey = `${item.productId || 0}:${(item.productName || '').trim().toLowerCase()}`;
+      let pEntry = bEntry.products.get(pKey);
+      if (!pEntry) {
+        pEntry = {
+          productId: Number(item.productId) || 0,
+          productName: item.productName || 'Produk',
+          categorySlug: String(item.categorySlug || ''),
+          unitsSold: 0,
+          totalRevenue: 0,
+        };
+        bEntry.products.set(pKey, pEntry);
+      }
+      pEntry.unitsSold += qty;
+      pEntry.totalRevenue += lineRev;
+    }
+  }
+
+  const brandSalesReport: BrandSalesRow[] = Array.from(brandMap.values())
+    .map((entry) => ({
+      brand: entry.brand,
+      unitsSold: entry.unitsSold,
+      transactionCount: entry.receipts.size,
+      totalRevenue: entry.totalRevenue,
+      sharePct: totalUnitsSold > 0 ? Math.round((entry.unitsSold / totalUnitsSold) * 1000) / 10 : 0,
+      products: Array.from(entry.products.values()).sort(
+        (a, b) => b.unitsSold - a.unitsSold || b.totalRevenue - a.totalRevenue
+      ),
+    }))
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.totalRevenue - a.totalRevenue);
+
+  const topBrand = brandSalesReport[0];
+  return {
+    brandSalesSummary: {
+      totalTransactions: orders.length,
+      totalUnitsSold,
+      totalRevenue,
+      totalPriorityOrders,
+      topBrandName: topBrand ? topBrand.brand : '-',
+      topBrandUnits: topBrand ? topBrand.unitsSold : 0,
+    },
+    brandSalesReport,
+  };
+}
+
+export function recordStoreSale(input: {
+  storeId: number;
+  receiptNumber: string;
+  sessionId?: string;
+  customerName?: string;
+  whatsappNumber?: string;
+  subtotalAmount: number;
+  priorityFee: number;
+  totalAmount: number;
+  isPriorityOrder: boolean;
+  items: SalesOrderItemRecord[];
+}): { saved: boolean; duplicate: boolean } {
+  const receiptNumber = input.receiptNumber.trim();
+  if (!receiptNumber || !Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('Data transaksi dan item belanja wajib lengkap.');
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM sales_orders WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, receiptNumber);
+  if (existing) {
+    return { saved: true, duplicate: true };
+  }
+
+  const tx = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO sales_orders (
+           store_id, receipt_number, session_id, customer_name, whatsapp_number,
+           subtotal_amount, priority_fee, total_amount, is_priority_order
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.storeId,
+        receiptNumber,
+        (input.sessionId || '').trim(),
+        (input.customerName || '').trim(),
+        (input.whatsappNumber || '').trim(),
+        Math.max(0, Math.round(Number(input.subtotalAmount) || 0)),
+        Math.max(0, Math.round(Number(input.priorityFee) || 0)),
+        Math.max(0, Math.round(Number(input.totalAmount) || 0)),
+        input.isPriorityOrder ? 1 : 0
+      );
+
+    const orderId = Number(info.lastInsertRowid);
+    const insertItem = db.prepare(
+      `INSERT INTO sales_order_items (
+         order_id, store_id, product_id, product_name, brand, category_slug,
+         quantity, unit_price, line_total
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    let totalUnits = 0;
+    for (const item of input.items) {
+      const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+      const unitPrice = Math.max(0, Math.round(Number(item.unitPrice) || 0));
+      const lineTotal = Math.max(0, Math.round(Number(item.lineTotal) || qty * unitPrice));
+      totalUnits += qty;
+      insertItem.run(
+        orderId,
+        input.storeId,
+        Number(item.productId) || 0,
+        (item.productName || 'Produk').trim(),
+        (item.brand || 'Tanpa Merek').trim() || 'Tanpa Merek',
+        String(item.categorySlug || '').trim(),
+        qty,
+        unitPrice,
+        lineTotal
+      );
+    }
+
+    if (input.sessionId) {
+      logActivity(input.storeId, input.sessionId, 'checkout_sale', null, {
+        receiptNumber,
+        totalAmount: input.totalAmount,
+        totalUnits,
+      });
+    }
+  });
+
+  tx();
+  return { saved: true, duplicate: false };
+}
+
+export function getStoreSalesOrdersForPeriod(
+  storeId: number,
+  filter: ReportDateFilter,
+  customDate = ''
+): SalesOrderRecord[] {
+  const { clause, params } = getDateFilterSql(filter, customDate);
+  const orderRows = db
+    .prepare(
+      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number,
+              subtotal_amount, priority_fee, total_amount, is_priority_order, created_at
+       FROM sales_orders
+       WHERE store_id = ? AND ${clause}
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(storeId, ...params) as Array<{
+    id: number;
+    store_id: number;
+    receipt_number: string;
+    session_id: string;
+    customer_name: string;
+    whatsapp_number: string;
+    subtotal_amount: number;
+    priority_fee: number;
+    total_amount: number;
+    is_priority_order: number;
+    created_at: string;
+  }>;
+
+  if (orderRows.length === 0) return [];
+
+  const itemStmt = db.prepare(
+    `SELECT product_id, product_name, brand, category_slug, quantity, unit_price, line_total
+     FROM sales_order_items
+     WHERE order_id = ?
+     ORDER BY id ASC`
+  );
+
+  return orderRows.map((row) => {
+    const items = (
+      itemStmt.all(row.id) as Array<{
+        product_id: number;
+        product_name: string;
+        brand: string;
+        category_slug: string;
+        quantity: number;
+        unit_price: number;
+        line_total: number;
+      }>
+    ).map((it) => ({
+      productId: it.product_id,
+      productName: it.product_name,
+      brand: it.brand,
+      categorySlug: it.category_slug,
+      quantity: it.quantity,
+      unitPrice: it.unit_price,
+      lineTotal: it.line_total,
+    }));
+
+    const isoLike = row.created_at.includes('T')
+      ? row.created_at
+      : row.created_at.replace(' ', 'T');
+
+    return {
+      id: row.id,
+      storeId: row.store_id,
+      receiptNumber: row.receipt_number,
+      sessionId: row.session_id,
+      customerName: row.customer_name,
+      whatsappNumber: row.whatsapp_number,
+      subtotalAmount: row.subtotal_amount,
+      priorityFee: row.priority_fee,
+      totalAmount: row.total_amount,
+      isPriorityOrder: Boolean(row.is_priority_order),
+      items,
+      createdAt: isoLike,
+    };
+  });
 }
 
 // --- DEVELOPER LAST ACTIVITY STATE & DEVICE SYNC HELPERS ---
@@ -2332,3 +2759,108 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
   runRestore();
   return restoredCount;
 }
+
+/**
+ * Restores a single store row from Developer's device backup ONLY when that user_id
+ * does not exist in SQLite yet (e.g. after server container restart) AND the plaintext
+ * password matches the stored scrypt hash in the backup row.
+ */
+export function restoreSingleStoreBackupIfAbsent(
+  row: DeveloperStoreBackupRow,
+  plainPassword: string
+): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  if (
+    !row ||
+    typeof row.user_id !== 'string' ||
+    !row.user_id.trim() ||
+    typeof row.name !== 'string' ||
+    !row.name.trim() ||
+    typeof row.staff_password_hash !== 'string' ||
+    !row.staff_password_hash.includes(':')
+  ) {
+    return { ok: false, error: 'Data cadangan toko tidak lengkap.' };
+  }
+
+  const normalizedUser = row.user_id.trim().toLowerCase();
+  const existing = db
+    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(normalizedUser) as any;
+  if (existing) {
+    return verifyStoreStaffLogin(row.user_id, plainPassword);
+  }
+
+  if (!verifyPasswordHash(plainPassword, row.staff_password_hash)) {
+    return { ok: false, error: 'Password toko salah.' };
+  }
+
+  restoreDeveloperStoreRows([row]);
+  return verifyStoreStaffLogin(row.user_id, plainPassword);
+}
+
+/**
+ * Restores a previously authenticated store kiosk device record ONLY when that user_id
+ * does not exist in SQLite yet (e.g. server reset before developer sync) and the
+ * device's stored storeInfo had a valid active subscription.
+ */
+export function reprovisionStoreFromDeviceIfAbsent(
+  storeInfo: StorePublicInfo,
+  plainPassword: string
+): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  if (
+    !storeInfo ||
+    typeof storeInfo.userId !== 'string' ||
+    !storeInfo.userId.trim() ||
+    typeof storeInfo.name !== 'string' ||
+    !storeInfo.name.trim() ||
+    !storeInfo.isRegistered ||
+    !storeInfo.isSubscriptionValid ||
+    !plainPassword
+  ) {
+    return { ok: false, error: 'Data toko perangkat tidak valid untuk pemulihan otomatis.' };
+  }
+
+  const normalizedUser = storeInfo.userId.trim().toLowerCase();
+  const existing = db
+    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(normalizedUser) as any;
+  if (existing) {
+    return verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+  }
+
+  const planId: SubscriptionPlanId =
+    storeInfo.subscriptionPlan === '3_months' ||
+    storeInfo.subscriptionPlan === '6_months' ||
+    storeInfo.subscriptionPlan === '12_months'
+      ? storeInfo.subscriptionPlan
+      : '3_months';
+  const plan = PLAN_CATALOG[planId];
+  const fallbackDates = addMonthsSqlDatetime(plan.months);
+  const endTs = storeInfo.subscriptionEndAt ? Date.parse(storeInfo.subscriptionEndAt) : NaN;
+  if (Number.isNaN(endTs) || endTs <= Date.now()) {
+    return { ok: false, error: 'Masa paket berlangganan toko telah habis.' };
+  }
+
+  const passwordHash = hashPassword(plainPassword);
+  db.prepare(
+    `INSERT INTO stores (
+      store_code, user_id, name, staff_password_hash, is_active, is_registered,
+      subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
+      ad_mode, ad_plan, ad_end_at
+    ) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `S-${crypto.randomUUID().slice(0, 8)}`,
+    storeInfo.userId.trim(),
+    storeInfo.name.trim(),
+    passwordHash,
+    planId,
+    plan.price,
+    fallbackDates.start,
+    new Date(endTs).toISOString(),
+    storeInfo.adMode || 'none',
+    storeInfo.adPlan || null,
+    storeInfo.adEndAt || null
+  );
+
+  return verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+}
+

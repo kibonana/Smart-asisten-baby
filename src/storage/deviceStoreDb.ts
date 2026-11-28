@@ -1,17 +1,20 @@
 import type {
   AdBannerRecord,
   AdVideoRecord,
+  BrandSalesRow,
+  BrandSalesSummary,
   CategorySlug,
   DashboardReport,
   HomeAdsPayload,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
+  SalesOrderRecord,
   StorePublicInfo,
 } from '../types';
 
 const DB_NAME = 'SmartBabyAssistantDeviceDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_META = 'meta';
 const STORE_PRODUCTS = 'products';
@@ -20,6 +23,7 @@ const STORE_AD_BANNERS = 'adBanners';
 const STORE_ACTIVITY = 'activityLogs';
 const STORE_SEARCHES = 'searchLogs';
 const STORE_RATINGS = 'ratings';
+const STORE_SALES = 'sales';
 
 interface OfflineAuthVerifier {
   storeId: number;
@@ -50,6 +54,9 @@ interface DeviceAdVideoRow {
   mimeType: string;
   durationSeconds: number;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -60,8 +67,29 @@ interface DeviceAdBannerRow {
   blob: Blob;
   mimeType: string;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+function normalizeMonths(months?: number): number {
+  if (months === 1 || months === 3 || months === 6 || months === 12) return months;
+  return 3;
+}
+
+function computeClientAdExpiryIso(months?: number): string {
+  const m = normalizeMonths(months);
+  const d = new Date();
+  d.setMonth(d.getMonth() + m);
+  return d.toISOString();
+}
+
+function isAdExpired(expiresAt?: string | null): boolean {
+  if (!expiresAt) return false;
+  const ts = Date.parse(expiresAt);
+  return !Number.isNaN(ts) && ts <= Date.now();
 }
 
 interface DeviceActivityRow {
@@ -147,6 +175,11 @@ function openDeviceDb(): Promise<IDBDatabase> {
         const rs = db.createObjectStore(STORE_RATINGS, { keyPath: 'id', autoIncrement: true });
         rs.createIndex('bySession', ['storeId', 'sessionId'], { unique: true });
       }
+      if (!db.objectStoreNames.contains(STORE_SALES)) {
+        const ss = db.createObjectStore(STORE_SALES, { keyPath: 'id', autoIncrement: true });
+        ss.createIndex('byStoreReceipt', ['storeId', 'receiptNumber'], { unique: true });
+        ss.createIndex('byCreatedAt', 'createdAt', { unique: false });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Gagal membuka penyimpanan perangkat.'));
@@ -199,7 +232,7 @@ export async function clearStoreDataOnDevice(): Promise<void> {
   revokeDeviceMediaUrls();
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS],
+    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
   tx.objectStore(STORE_PRODUCTS).clear();
@@ -208,6 +241,7 @@ export async function clearStoreDataOnDevice(): Promise<void> {
   tx.objectStore(STORE_ACTIVITY).clear();
   tx.objectStore(STORE_SEARCHES).clear();
   tx.objectStore(STORE_RATINGS).clear();
+  tx.objectStore(STORE_SALES).clear();
   await txDone(tx);
 }
 
@@ -636,8 +670,20 @@ export async function listDeviceAdVideos(storeId: number): Promise<AdVideoRecord
   const db = await openDeviceDb();
   const tx = db.transaction(STORE_AD_VIDEOS, 'readonly');
   const rows = (await reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll())) as DeviceAdVideoRow[];
-  return rows
-    .filter((r) => r.storeId === storeId)
+  const storeRows = rows.filter((r) => r.storeId === storeId);
+  const expiredSlots = storeRows.filter((r) => isAdExpired(r.expiresAt)).map((r) => r.slotNumber);
+
+  if (expiredSlots.length > 0) {
+    const cleanTx = db.transaction(STORE_AD_VIDEOS, 'readwrite');
+    const os = cleanTx.objectStore(STORE_AD_VIDEOS);
+    for (const slot of expiredSlots) {
+      os.delete(slot);
+    }
+    await txDone(cleanTx);
+  }
+
+  return storeRows
+    .filter((r) => !isAdExpired(r.expiresAt))
     .sort((a, b) => a.slotNumber - b.slotNumber)
     .map((r) => ({
       id: `dev-vid-${r.storeId}-${r.slotNumber}`,
@@ -648,6 +694,9 @@ export async function listDeviceAdVideos(storeId: number): Promise<AdVideoRecord
       mimeType: r.mimeType,
       durationSeconds: r.durationSeconds,
       fileSizeBytes: r.fileSizeBytes,
+      brandName: r.brandName || '',
+      packageMonths: normalizeMonths(r.packageMonths),
+      expiresAt: r.expiresAt || null,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
     }));
@@ -658,7 +707,8 @@ export async function saveDeviceAdVideo(
   slotNumber: number,
   file: Blob,
   mimeType: string,
-  durationSeconds: number
+  durationSeconds: number,
+  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<AdVideoRecord> {
   const db = await openDeviceDb();
   const now = new Date().toISOString();
@@ -667,6 +717,10 @@ export async function saveDeviceAdVideo(
     | DeviceAdVideoRow
     | undefined;
 
+  const packageMonths = normalizeMonths(options?.packageMonths);
+  const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
   const row: DeviceAdVideoRow = {
     slotNumber,
     storeId,
@@ -674,6 +728,9 @@ export async function saveDeviceAdVideo(
     mimeType: mimeType || 'video/mp4',
     durationSeconds: Math.round(durationSeconds * 10) / 10,
     fileSizeBytes: file.size,
+    brandName,
+    packageMonths,
+    expiresAt,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -691,6 +748,9 @@ export async function saveDeviceAdVideo(
     mimeType: row.mimeType,
     durationSeconds: row.durationSeconds,
     fileSizeBytes: row.fileSizeBytes,
+    brandName: row.brandName,
+    packageMonths: row.packageMonths,
+    expiresAt: row.expiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -717,8 +777,20 @@ export async function listDeviceAdBanners(storeId: number): Promise<AdBannerReco
   const rows = (await reqToPromise(
     tx.objectStore(STORE_AD_BANNERS).getAll()
   )) as DeviceAdBannerRow[];
-  return rows
-    .filter((r) => r.storeId === storeId)
+  const storeRows = rows.filter((r) => r.storeId === storeId);
+  const expiredSlots = storeRows.filter((r) => isAdExpired(r.expiresAt)).map((r) => r.slotNumber);
+
+  if (expiredSlots.length > 0) {
+    const cleanTx = db.transaction(STORE_AD_BANNERS, 'readwrite');
+    const os = cleanTx.objectStore(STORE_AD_BANNERS);
+    for (const slot of expiredSlots) {
+      os.delete(slot);
+    }
+    await txDone(cleanTx);
+  }
+
+  return storeRows
+    .filter((r) => !isAdExpired(r.expiresAt))
     .sort((a, b) => a.slotNumber - b.slotNumber)
     .map((r) => ({
       id: `dev-ban-${r.storeId}-${r.slotNumber}`,
@@ -728,6 +800,9 @@ export async function listDeviceAdBanners(storeId: number): Promise<AdBannerReco
       imageUrl: trackObjectUrl(r.blob),
       mimeType: r.mimeType,
       fileSizeBytes: r.fileSizeBytes,
+      brandName: r.brandName || '',
+      packageMonths: normalizeMonths(r.packageMonths),
+      expiresAt: r.expiresAt || null,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
     }));
@@ -737,7 +812,8 @@ export async function saveDeviceAdBanner(
   storeId: number,
   slotNumber: number,
   file: Blob,
-  mimeType: string
+  mimeType: string,
+  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<AdBannerRecord> {
   const db = await openDeviceDb();
   const now = new Date().toISOString();
@@ -746,12 +822,19 @@ export async function saveDeviceAdBanner(
     | DeviceAdBannerRow
     | undefined;
 
+  const packageMonths = normalizeMonths(options?.packageMonths);
+  const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
   const row: DeviceAdBannerRow = {
     slotNumber,
     storeId,
     blob: file,
     mimeType: mimeType || 'image/jpeg',
     fileSizeBytes: file.size,
+    brandName,
+    packageMonths,
+    expiresAt,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -768,6 +851,9 @@ export async function saveDeviceAdBanner(
     imageUrl: trackObjectUrl(file),
     mimeType: row.mimeType,
     fileSizeBytes: row.fileSizeBytes,
+    brandName: row.brandName,
+    packageMonths: row.packageMonths,
+    expiresAt: row.expiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -879,13 +965,23 @@ export async function getHomeAdsForDevice(
         };
       }
     } catch {
-      // Offline fallback from cached developer ads
+      // Offline fallback from cached developer ads (auto-purging expired ads)
       const meta = await getDeviceMeta();
       if (meta.cachedDevAds) {
-        const { videos, banners } = meta.cachedDevAds;
-        const hasVideoAds = videos.length > 0;
-        const hasBannerAds = banners.length > 0;
-        const { topVideos, bottomVideos } = splitVideos(videos);
+        const activeVideos = (meta.cachedDevAds.videos || []).filter((v) => !isAdExpired(v.expiresAt));
+        const activeBanners = (meta.cachedDevAds.banners || []).filter((b) => !isAdExpired(b.expiresAt));
+        if (
+          activeVideos.length !== (meta.cachedDevAds.videos || []).length ||
+          activeBanners.length !== (meta.cachedDevAds.banners || []).length
+        ) {
+          await saveDeviceMeta({
+            ...meta,
+            cachedDevAds: { videos: activeVideos, banners: activeBanners },
+          }).catch(() => {});
+        }
+        const hasVideoAds = activeVideos.length > 0;
+        const hasBannerAds = activeBanners.length > 0;
+        const { topVideos, bottomVideos } = splitVideos(activeVideos);
         return {
           hasAds: hasVideoAds || hasBannerAds,
           hasVideoAds,
@@ -893,7 +989,7 @@ export async function getHomeAdsForDevice(
           adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
           topVideos,
           bottomVideos,
-          banners,
+          banners: activeBanners,
         };
       }
     }
@@ -1023,21 +1119,149 @@ function getDateRange(filter: ReportDateFilter, customDate: string): { startIso:
   return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
+export async function saveDeviceSaleOrder(
+  order: Omit<SalesOrderRecord, 'id'>
+): Promise<{ duplicate: boolean }> {
+  const receiptNumber = order.receiptNumber.trim();
+  if (!receiptNumber || !order.items.length) return { duplicate: false };
+
+  const db = await openDeviceDb();
+  const txRead = db.transaction(STORE_SALES, 'readonly');
+  const idx = txRead.objectStore(STORE_SALES).index('byStoreReceipt');
+  const existing = await reqToPromise(idx.get([order.storeId, receiptNumber]));
+  if (existing) return { duplicate: true };
+
+  const tx = db.transaction(STORE_SALES, 'readwrite');
+  tx.objectStore(STORE_SALES).add({
+    ...order,
+    receiptNumber,
+    createdAt: order.createdAt || new Date().toISOString(),
+  } satisfies SalesOrderRecord);
+  await txDone(tx);
+  return { duplicate: false };
+}
+
+function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
+  brandSalesSummary: BrandSalesSummary;
+  brandSalesReport: BrandSalesRow[];
+} {
+  let totalUnitsSold = 0;
+  let totalRevenue = 0;
+  let totalPriorityOrders = 0;
+
+  const brandMap = new Map<
+    string,
+    {
+      brand: string;
+      unitsSold: number;
+      totalRevenue: number;
+      receipts: Set<string>;
+      products: Map<
+        string,
+        {
+          productId: number;
+          productName: string;
+          categorySlug: string;
+          unitsSold: number;
+          totalRevenue: number;
+        }
+      >;
+    }
+  >();
+
+  for (const order of orders) {
+    if (order.isPriorityOrder) {
+      totalPriorityOrders += 1;
+    }
+    for (const item of order.items || []) {
+      const brandLabel = (item.brand || '').trim() || 'Tanpa Merek';
+      const brandKey = brandLabel.toLowerCase();
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      const lineRev = Math.max(0, Number(item.lineTotal) || qty * (Number(item.unitPrice) || 0));
+
+      totalUnitsSold += qty;
+      totalRevenue += lineRev;
+
+      let bEntry = brandMap.get(brandKey);
+      if (!bEntry) {
+        bEntry = {
+          brand: brandLabel,
+          unitsSold: 0,
+          totalRevenue: 0,
+          receipts: new Set<string>(),
+          products: new Map(),
+        };
+        brandMap.set(brandKey, bEntry);
+      }
+
+      bEntry.unitsSold += qty;
+      bEntry.totalRevenue += lineRev;
+      bEntry.receipts.add(order.receiptNumber);
+
+      const pKey = `${item.productId || 0}:${(item.productName || '').trim().toLowerCase()}`;
+      let pEntry = bEntry.products.get(pKey);
+      if (!pEntry) {
+        pEntry = {
+          productId: Number(item.productId) || 0,
+          productName: item.productName || 'Produk',
+          categorySlug: String(item.categorySlug || ''),
+          unitsSold: 0,
+          totalRevenue: 0,
+        };
+        bEntry.products.set(pKey, pEntry);
+      }
+      pEntry.unitsSold += qty;
+      pEntry.totalRevenue += lineRev;
+    }
+  }
+
+  const brandSalesReport: BrandSalesRow[] = Array.from(brandMap.values())
+    .map((entry) => ({
+      brand: entry.brand,
+      unitsSold: entry.unitsSold,
+      transactionCount: entry.receipts.size,
+      totalRevenue: entry.totalRevenue,
+      sharePct: totalUnitsSold > 0 ? Math.round((entry.unitsSold / totalUnitsSold) * 1000) / 10 : 0,
+      products: Array.from(entry.products.values()).sort(
+        (a, b) => b.unitsSold - a.unitsSold || b.totalRevenue - a.totalRevenue
+      ),
+    }))
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.totalRevenue - a.totalRevenue);
+
+  const topBrand = brandSalesReport[0];
+  return {
+    brandSalesSummary: {
+      totalTransactions: orders.length,
+      totalUnitsSold,
+      totalRevenue,
+      totalPriorityOrders,
+      topBrandName: topBrand ? topBrand.brand : '-',
+      topBrandUnits: topBrand ? topBrand.unitsSold : 0,
+    },
+    brandSalesReport,
+  };
+}
+
 export async function getDeviceDashboardReport(
   storeId: number,
   filter: ReportDateFilter,
-  customDate: string
+  customDate: string,
+  staffToken?: string
 ): Promise<DashboardReport> {
   const db = await openDeviceDb();
   const { startIso, endIso } = getDateRange(filter, customDate);
   const inRange = (iso: string) => iso >= startIso && iso <= endIso;
 
-  const tx = db.transaction([STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS], 'readonly');
-  const [products, activities, searches, ratings] = await Promise.all([
+  const tx = db.transaction(
+    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    'readonly'
+  );
+  const [products, activities, searches, ratings, localSales] = await Promise.all([
     reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll()) as Promise<ProductRecord[]>,
     reqToPromise(tx.objectStore(STORE_ACTIVITY).getAll()) as Promise<DeviceActivityRow[]>,
     reqToPromise(tx.objectStore(STORE_SEARCHES).getAll()) as Promise<DeviceSearchRow[]>,
     reqToPromise(tx.objectStore(STORE_RATINGS).getAll()) as Promise<DeviceRatingRow[]>,
+    reqToPromise(tx.objectStore(STORE_SALES).getAll()) as Promise<SalesOrderRecord[]>,
   ]);
 
   const storeProducts = products.filter((p) => p.storeId === storeId && p.isActive !== false);
@@ -1046,6 +1270,34 @@ export async function getDeviceDashboardReport(
   const rangedActivities = activities.filter((a) => a.storeId === storeId && inRange(a.createdAt));
   const rangedSearches = searches.filter((s) => s.storeId === storeId && inRange(s.createdAt));
   const rangedRatings = ratings.filter((r) => r.storeId === storeId && inRange(r.createdAt));
+  const rangedLocalSales = localSales.filter((s) => s.storeId === storeId && inRange(s.createdAt));
+
+  // Merge remote QR / mobile consumer orders recorded on server (deduplicated by receiptNumber)
+  const mergedOrdersMap = new Map<string, SalesOrderRecord>();
+  for (const s of rangedLocalSales) {
+    mergedOrdersMap.set(s.receiptNumber, s);
+  }
+  if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    try {
+      const qs = new URLSearchParams({ filter, date: customDate || '' });
+      const res = await fetch(`/api/staff/sales-orders?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${staffToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { orders?: SalesOrderRecord[] };
+        for (const remoteOrder of data.orders || []) {
+          if (remoteOrder.receiptNumber && !mergedOrdersMap.has(remoteOrder.receiptNumber)) {
+            mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
+          }
+        }
+      }
+    } catch {
+      // Offline fallback: local IndexedDB sales still remain intact
+    }
+  }
+  const { brandSalesSummary, brandSalesReport } = aggregateBrandSalesClient(
+    Array.from(mergedOrdersMap.values())
+  );
 
   const sessionSet = new Set<string>();
   let totalProductViews = 0;
@@ -1147,6 +1399,8 @@ export async function getDeviceDashboardReport(
       averageRating: totalRatings > 0 ? Math.round((sumStars / totalRatings) * 100) / 100 : 0,
     },
     productReport,
+    brandSalesSummary,
+    brandSalesReport,
   };
 }
 
@@ -1204,26 +1458,30 @@ async function dataUrlToBlob(dataUrl: string, fallbackMime: string): Promise<Blo
 export async function exportStoreBackupJson(store: StorePublicInfo): Promise<string> {
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS],
+    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readonly'
   );
-  const [products, videos, banners, activities, searches, ratings] = await Promise.all([
+  const [products, videos, banners, activities, searches, ratings, sales] = await Promise.all([
     reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll()) as Promise<ProductRecord[]>,
     reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll()) as Promise<DeviceAdVideoRow[]>,
     reqToPromise(tx.objectStore(STORE_AD_BANNERS).getAll()) as Promise<DeviceAdBannerRow[]>,
     reqToPromise(tx.objectStore(STORE_ACTIVITY).getAll()) as Promise<DeviceActivityRow[]>,
     reqToPromise(tx.objectStore(STORE_SEARCHES).getAll()) as Promise<DeviceSearchRow[]>,
     reqToPromise(tx.objectStore(STORE_RATINGS).getAll()) as Promise<DeviceRatingRow[]>,
+    reqToPromise(tx.objectStore(STORE_SALES).getAll()) as Promise<SalesOrderRecord[]>,
   ]);
 
   const serializedVideos = await Promise.all(
     videos
-      .filter((v) => v.storeId === store.id)
+      .filter((v) => v.storeId === store.id && !isAdExpired(v.expiresAt))
       .map(async (v) => ({
         slotNumber: v.slotNumber,
         mimeType: v.mimeType,
         durationSeconds: v.durationSeconds,
         fileSizeBytes: v.fileSizeBytes,
+        brandName: v.brandName || '',
+        packageMonths: normalizeMonths(v.packageMonths),
+        expiresAt: v.expiresAt || null,
         dataUrl: await blobToDataUrl(v.blob),
         createdAt: v.createdAt,
         updatedAt: v.updatedAt,
@@ -1232,11 +1490,14 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
 
   const serializedBanners = await Promise.all(
     banners
-      .filter((b) => b.storeId === store.id)
+      .filter((b) => b.storeId === store.id && !isAdExpired(b.expiresAt))
       .map(async (b) => ({
         slotNumber: b.slotNumber,
         mimeType: b.mimeType,
         fileSizeBytes: b.fileSizeBytes,
+        brandName: b.brandName || '',
+        packageMonths: normalizeMonths(b.packageMonths),
+        expiresAt: b.expiresAt || null,
         dataUrl: await blobToDataUrl(b.blob),
         createdAt: b.createdAt,
         updatedAt: b.updatedAt,
@@ -1259,6 +1520,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
       activities: activities.filter((a) => a.storeId === store.id),
       searches: searches.filter((s) => s.storeId === store.id),
       ratings: ratings.filter((r) => r.storeId === store.id),
+      sales: sales.filter((s) => s.storeId === store.id),
     },
     null,
     2
@@ -1283,10 +1545,11 @@ export async function importStoreBackupJson(
   const activities = Array.isArray(parsed.activities) ? parsed.activities : [];
   const searches = Array.isArray(parsed.searches) ? parsed.searches : [];
   const ratings = Array.isArray(parsed.ratings) ? parsed.ratings : [];
+  const sales = Array.isArray(parsed.sales) ? parsed.sales : [];
 
   const videoRows: DeviceAdVideoRow[] = [];
   for (const v of videos) {
-    if (typeof v?.dataUrl === 'string') {
+    if (typeof v?.dataUrl === 'string' && !isAdExpired(v.expiresAt)) {
       const blob = await dataUrlToBlob(v.dataUrl, v.mimeType || 'video/mp4');
       videoRows.push({
         slotNumber: Number(v.slotNumber),
@@ -1295,6 +1558,9 @@ export async function importStoreBackupJson(
         mimeType: v.mimeType || 'video/mp4',
         durationSeconds: Number(v.durationSeconds) || 0,
         fileSizeBytes: blob.size,
+        brandName: typeof v.brandName === 'string' ? v.brandName : '',
+        packageMonths: normalizeMonths(v.packageMonths),
+        expiresAt: typeof v.expiresAt === 'string' ? v.expiresAt : null,
         createdAt: v.createdAt || new Date().toISOString(),
         updatedAt: v.updatedAt || new Date().toISOString(),
       });
@@ -1303,7 +1569,7 @@ export async function importStoreBackupJson(
 
   const bannerRows: DeviceAdBannerRow[] = [];
   for (const b of banners) {
-    if (typeof b?.dataUrl === 'string') {
+    if (typeof b?.dataUrl === 'string' && !isAdExpired(b.expiresAt)) {
       const blob = await dataUrlToBlob(b.dataUrl, b.mimeType || 'image/jpeg');
       bannerRows.push({
         slotNumber: Number(b.slotNumber),
@@ -1311,6 +1577,9 @@ export async function importStoreBackupJson(
         blob,
         mimeType: b.mimeType || 'image/jpeg',
         fileSizeBytes: blob.size,
+        brandName: typeof b.brandName === 'string' ? b.brandName : '',
+        packageMonths: normalizeMonths(b.packageMonths),
+        expiresAt: typeof b.expiresAt === 'string' ? b.expiresAt : null,
         createdAt: b.createdAt || new Date().toISOString(),
         updatedAt: b.updatedAt || new Date().toISOString(),
       });
@@ -1318,7 +1587,7 @@ export async function importStoreBackupJson(
   }
 
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS],
+    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
   for (const p of products) {
@@ -1341,6 +1610,10 @@ export async function importStoreBackupJson(
   for (const r of ratings) {
     const { id: _ignore, ...rest } = r;
     tx.objectStore(STORE_RATINGS).add({ ...rest, storeId: store.id });
+  }
+  for (const sl of sales) {
+    const { id: _ignore, ...rest } = sl;
+    tx.objectStore(STORE_SALES).put({ ...rest, storeId: store.id });
   }
   await txDone(tx);
 

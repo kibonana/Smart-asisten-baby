@@ -29,6 +29,7 @@ import {
   getProductsByIds,
   getStoreById,
   getStoreCustomBackground,
+  getStoreSalesOrdersForPeriod,
   hasSessionRated,
   initDatabase,
   listAdBanners,
@@ -38,11 +39,16 @@ import {
   logActivity,
   logComparisonHistory,
   logSearchHistory,
+  normalizeAdPackageMonths,
+  purgeExpiredAds,
+  recordStoreSale,
   registerStoreWithPlan,
   renewStoreSubscription,
+  reprovisionStoreFromDeviceIfAbsent,
   resolveSafeBannerPath,
   resolveSafeVideoPath,
   restoreDeveloperStoreRows,
+  restoreSingleStoreBackupIfAbsent,
   saveCustomerRating,
   searchProducts,
   setStoreActiveStatus,
@@ -68,6 +74,13 @@ import type {
 dotenv.config();
 
 initDatabase();
+setInterval(() => {
+  try {
+    purgeExpiredAds();
+  } catch {
+    // ignore background ad expiry cleanup errors
+  }
+}, 60 * 60 * 1000);
 
 const PORT = 3000;
 const SESSION_SECRET =
@@ -560,6 +573,63 @@ async function startServer() {
     }
   });
 
+  app.post('/api/orders/record', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      if (!storeId) return;
+
+      const receiptNumber =
+        typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (!receiptNumber || rawItems.length === 0) {
+        res.status(400).json({ error: 'Nomor struk dan item belanja wajib diisi.' });
+        return;
+      }
+
+      const items = rawItems.slice(0, 100).map((it: any) => {
+        const qty = Math.max(1, Math.min(999, Math.round(Number(it?.quantity) || 1)));
+        const unitPrice = Math.max(0, Math.round(Number(it?.unitPrice) || 0));
+        const lineTotal = Math.max(0, Math.round(Number(it?.lineTotal) || qty * unitPrice));
+        return {
+          productId: Math.max(0, Math.round(Number(it?.productId) || 0)),
+          productName: String(it?.productName || 'Produk').trim().slice(0, 160),
+          brand: String(it?.brand || 'Tanpa Merek').trim().slice(0, 100) || 'Tanpa Merek',
+          categorySlug: String(it?.categorySlug || '').trim().slice(0, 60),
+          quantity: qty,
+          unitPrice,
+          lineTotal,
+        };
+      });
+
+      const subtotalAmount = Math.max(
+        0,
+        Math.round(
+          Number(req.body?.subtotalAmount) ||
+            items.reduce((sum: number, item: any) => sum + item.lineTotal, 0)
+        )
+      );
+      const priorityFee = Math.max(0, Math.round(Number(req.body?.priorityFee) || 0));
+      const totalAmount = Math.max(0, Math.round(Number(req.body?.totalAmount) || subtotalAmount + priorityFee));
+
+      const result = recordStoreSale({
+        storeId,
+        receiptNumber,
+        sessionId: typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '',
+        customerName: typeof req.body?.customerName === 'string' ? req.body.customerName.trim().slice(0, 100) : '',
+        whatsappNumber: typeof req.body?.whatsappNumber === 'string' ? req.body.whatsappNumber.trim().slice(0, 40) : '',
+        subtotalAmount,
+        priorityFee,
+        totalAmount,
+        isPriorityOrder: Boolean(req.body?.isPriorityOrder),
+        items,
+      });
+
+      res.json({ ok: true, duplicate: result.duplicate });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mencatat transaksi penjualan.' });
+    }
+  });
+
   // --- UNIFIED STARTUP AUTH & STAFF AUTHENTICATION (USER ID + PASSWORD) ---
 
   app.post('/api/auth/login', (req, res) => {
@@ -587,13 +657,24 @@ async function startServer() {
         return;
       }
 
-      const authResult = verifyStoreStaffLogin(userId, password);
+      let authResult = verifyStoreStaffLogin(userId, password);
+      if (!authResult.ok && authResult.notFound) {
+        if (req.body?.deviceBackupRow && typeof req.body.deviceBackupRow === 'object') {
+          authResult = restoreSingleStoreBackupIfAbsent(req.body.deviceBackupRow, password);
+        } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
+          authResult = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password);
+        }
+      }
+
       if (!authResult.ok || !authResult.store) {
         const status =
           authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
             ? 403
             : 401;
-        res.status(status).json({ error: authResult.error || 'User ID atau password salah.' });
+        res.status(status).json({
+          error: authResult.error || 'User ID atau password salah.',
+          code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
+        });
         return;
       }
 
@@ -617,12 +698,24 @@ async function startServer() {
         return;
       }
 
-      const authResult = verifyStoreStaffLogin(userId, password);
+      let authResult = verifyStoreStaffLogin(userId, password);
+      if (!authResult.ok && authResult.notFound) {
+        if (req.body?.deviceBackupRow && typeof req.body.deviceBackupRow === 'object') {
+          authResult = restoreSingleStoreBackupIfAbsent(req.body.deviceBackupRow, password);
+        } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
+          authResult = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password);
+        }
+      }
+
       if (!authResult.ok || !authResult.store) {
-        const status = authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
-          ? 403
-          : 401;
-        res.status(status).json({ error: authResult.error || 'Gagal masuk.' });
+        const status =
+          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
+            ? 403
+            : 401;
+        res.status(status).json({
+          error: authResult.error || 'Gagal masuk.',
+          code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
+        });
         return;
       }
 
@@ -935,6 +1028,32 @@ async function startServer() {
     limit: '80mb',
   });
 
+  function parseAdUploadMetadata(req: Request): {
+    brandName: string;
+    packageMonths: number;
+    expiresAt: string | undefined;
+  } {
+    const packageMonths = normalizeAdPackageMonths(req.headers['x-package-months']);
+    const rawBrand = String(req.headers['x-brand-name'] || '');
+    let brandName = rawBrand;
+    try {
+      brandName = decodeURIComponent(rawBrand);
+    } catch {
+      brandName = rawBrand;
+    }
+    brandName = brandName.trim().slice(0, 80);
+
+    const rawExpiresAt = String(req.headers['x-expires-at'] || '').trim();
+    let expiresAt: string | undefined;
+    if (rawExpiresAt) {
+      const parsed = Date.parse(rawExpiresAt);
+      if (!Number.isNaN(parsed)) {
+        expiresAt = new Date(parsed).toISOString();
+      }
+    }
+    return { brandName, packageMonths, expiresAt };
+  }
+
   function handleVideoUpload(
     ownerType: 'store' | 'developer',
     storeId: number | null,
@@ -975,6 +1094,8 @@ async function startServer() {
     }
     title = title.trim().slice(0, 100) || `Video Iklan ${slotNumber}`;
 
+    const { brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+
     const fileName = `${ownerType}-${storeId ?? 'dev'}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(VIDEO_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(VIDEO_UPLOAD_DIR + path.sep)) {
@@ -993,6 +1114,9 @@ async function startServer() {
       mimeType,
       durationSeconds: Math.round(durationSeconds * 10) / 10,
       fileSizeBytes: buffer.length,
+      brandName,
+      packageMonths,
+      expiresAt,
     });
 
     res.status(201).json({ video: record });
@@ -1048,6 +1172,8 @@ async function startServer() {
       : 'image/jpeg';
     const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
 
+    const { brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+
     const fileName = `${ownerType}-${storeId ?? 'dev'}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(BANNER_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(BANNER_UPLOAD_DIR + path.sep)) {
@@ -1064,6 +1190,9 @@ async function startServer() {
       fileName,
       mimeType,
       fileSizeBytes: buffer.length,
+      brandName,
+      packageMonths,
+      expiresAt,
     });
 
     res.status(201).json({ banner: record });
@@ -1150,6 +1279,21 @@ async function startServer() {
       res.json({ report });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat laporan dashboard.' });
+    }
+  });
+
+  app.get('/api/staff/sales-orders', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const rawFilter = String(req.query.filter || 'today');
+      const filter: ReportDateFilter = ['today', 'week', 'month', 'custom'].includes(rawFilter)
+        ? (rawFilter as ReportDateFilter)
+        : 'today';
+      const customDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const orders = getStoreSalesOrdersForPeriod(storeId, filter, customDate);
+      res.json({ orders });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat laporan penjualan brand.' });
     }
   });
 

@@ -115,11 +115,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
       // Footer instruction
       ctx.fillStyle = '#0F172A';
       ctx.font = 'bold 24px sans-serif';
-      ctx.fillText('Scan Barcode untuk Belanja', canvas.width / 2, 712);
+      ctx.fillText('Scan untuk Orderan Prioritas', canvas.width / 2, 706);
 
       ctx.fillStyle = '#475569';
       ctx.font = '18px sans-serif';
-      ctx.fillText('Buka langsung di browser HP Anda', canvas.width / 2, 748);
+      ctx.fillText('Buka di browser HP · Biaya Orderan Prioritas Rp 10.000', canvas.width / 2, 746);
 
       const pngUrl = canvas.toDataURL('image/png');
       const link = document.createElement('a');
@@ -127,7 +127,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-      link.download = `barcode-${slug || 'toko'}.png`;
+      link.download = `orderan-prioritas-${slug || 'toko'}.png`;
       link.href = pngUrl;
       document.body.appendChild(link);
       link.click();
@@ -332,7 +332,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             )}
           </div>
 
-          {/* BARCODE MENU ENTRY ON BERANDA (Store kiosk only; disabled until registered via Pengembang) */}
+          {/* ORDERAN PRIORITAS MENU ENTRY ON BERANDA (Store kiosk only; disabled until registered via Pengembang) */}
           {!isBarcodeConsumerMode && (
             <div className="mt-4">
               <button
@@ -364,7 +364,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                         isBarcodeUnlocked ? 'text-slate-900' : 'text-slate-500'
                       }`}
                     >
-                      Barcode {!isBarcodeUnlocked && '(Terkunci)'}
+                      Orderan Prioritas {!isBarcodeUnlocked && '(Terkunci)'}
                     </span>
                     <span
                       className={`block text-xs sm:text-sm truncate ${
@@ -372,8 +372,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
                       }`}
                     >
                       {isBarcodeUnlocked
-                        ? 'Tampilkan barcode permanen toko untuk dicetak / diakses konsumen'
-                        : 'Lakukan register toko ke Pengembang terlebih dahulu untuk membuka Barcode'}
+                        ? 'Barcode permanen toko untuk Orderan Prioritas konsumen (+Rp 10.000)'
+                        : 'Lakukan register toko ke Pengembang terlebih dahulu untuk membuka Orderan Prioritas'}
                     </span>
                   </div>
                 </div>
@@ -420,7 +420,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       {/* VERY BOTTOM BANNER IMAGE ADS (Baris 1-10 Banner Gambar) */}
       {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} />}
 
-      {/* BARCODE MODAL (2 OPTIONS: DOWNLOAD BARCODE & LIHAT BARCODE -> WEB BROWSER) */}
+      {/* ORDERAN PRIORITAS MODAL (DOWNLOAD BARCODE & BUKA ORDERAN PRIORITAS -> WEB BROWSER) */}
       {barcodeModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
@@ -432,16 +432,16 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div>
                 <h2 id="barcode-modal-title" className="font-display text-lg sm:text-xl font-bold text-slate-900">
-                  Barcode Toko
+                  Orderan Prioritas
                 </h2>
                 <p className="text-xs text-slate-600">
-                  {selectedStore?.name || 'Smart Baby Assistant'}
+                  {selectedStore?.name || 'Smart Baby Assistant'} · Biaya tambahan Rp 10.000
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setBarcodeModalOpen(false)}
-                aria-label="Tutup menu barcode"
+                aria-label="Tutup menu Orderan Prioritas"
                 className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -453,7 +453,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
-                    alt={`Barcode QR ${selectedStore?.name || 'Smart Baby Assistant'}`}
+                    alt={`QR Orderan Prioritas ${selectedStore?.name || 'Smart Baby Assistant'}`}
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -461,9 +461,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 )}
               </div>
 
-              <div className="bg-[#F8FBFE] rounded-xl border border-sky-100 px-3.5 py-2.5 text-left">
-                <p className="text-[11px] font-medium text-slate-500 mb-0.5">
-                  Tautan Aplikasi Web Browser
+              <div className="bg-[#F8FBFE] rounded-xl border border-sky-100 px-3.5 py-2.5 text-left space-y-1">
+                <p className="text-[11px] font-medium text-slate-500">
+                  Tautan Web Browser Orderan Prioritas (+Rp 10.000 di struk pesanan)
                 </p>
                 <p className="font-mono text-xs text-[#0F4C81] break-all select-all">
                   {storeBrowserUrl}
@@ -488,7 +488,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
                 >
                   <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>Lihat Barcode</span>
+                  <span>Buka Orderan Prioritas</span>
                 </a>
               </div>
             </div>

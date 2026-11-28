@@ -55,6 +55,9 @@ export interface AdVideoRecord {
   mimeType: string;
   durationSeconds: number;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -67,6 +70,9 @@ export interface AdBannerRecord {
   imageUrl: string;
   mimeType: string;
   fileSizeBytes: number;
+  brandName?: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -218,6 +224,59 @@ export interface DashboardReport {
     viewCount: number;
     compareCount: number;
   }>;
+  brandSalesSummary: BrandSalesSummary;
+  brandSalesReport: BrandSalesRow[];
+}
+
+export interface SalesOrderItemRecord {
+  productId: number;
+  productName: string;
+  brand: string;
+  categorySlug: CategorySlug | string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface SalesOrderRecord {
+  id?: number;
+  storeId: number;
+  receiptNumber: string;
+  sessionId: string;
+  customerName: string;
+  whatsappNumber: string;
+  subtotalAmount: number;
+  priorityFee: number;
+  totalAmount: number;
+  isPriorityOrder: boolean;
+  items: SalesOrderItemRecord[];
+  createdAt: string;
+}
+
+export interface BrandSalesProductBreakdown {
+  productId: number;
+  productName: string;
+  categorySlug: string;
+  unitsSold: number;
+  totalRevenue: number;
+}
+
+export interface BrandSalesRow {
+  brand: string;
+  unitsSold: number;
+  transactionCount: number;
+  totalRevenue: number;
+  sharePct: number;
+  products: BrandSalesProductBreakdown[];
+}
+
+export interface BrandSalesSummary {
+  totalTransactions: number;
+  totalUnitsSold: number;
+  totalRevenue: number;
+  totalPriorityOrders: number;
+  topBrandName: string;
+  topBrandUnits: number;
 }
 
 export type DevTab = 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
