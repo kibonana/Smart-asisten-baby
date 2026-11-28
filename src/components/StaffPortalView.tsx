@@ -12,13 +12,16 @@ import {
   Film,
   FolderKanban,
   HardDrive,
+  Image as ImageIcon,
   Loader2,
   Lock,
   LogOut,
   Package,
   PackageCheck,
+  Paintbrush,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   Tag,
@@ -35,13 +38,19 @@ import {
 } from '../constants/categories';
 import {
   bindDeviceToStore,
+  clearDeviceCustomBackground,
   deleteDeviceProduct,
   exportStoreBackupJson,
   getAllDeviceProducts,
+  getDeviceCustomBackground,
   getDeviceStorageSummary,
   importStoreBackupJson,
+  replaceDeviceProductRecord,
+  saveDeviceCustomBackground,
+  saveOfflineStoreVerifier,
   updateDeviceProductInventory,
   upsertDeviceProduct,
+  verifyOfflineStoreLogin,
 } from '../storage/deviceStoreDb';
 import type {
   AIStaffLookupResult,
@@ -60,9 +69,10 @@ interface StaffPortalViewProps {
   onBackHome: () => void;
   onStoreAuthenticated?: (store: StorePublicInfo) => void;
   onAdsChanged?: () => void;
+  onBackgroundChanged?: (dataUrl: string) => void;
 }
 
-type StaffTab = 'products' | 'inventory' | 'dashboard' | 'ads';
+type StaffTab = 'products' | 'inventory' | 'dashboard' | 'ads' | 'background';
 
 const TIER_LABELS: Record<PriceTier, { label: string }> = {
   GOLD: { label: 'Gold' },
@@ -146,24 +156,54 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
   });
 }
 
+async function compressBackgroundToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar background.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Format gambar background tidak valid.'));
+      img.onload = () => {
+        const maxDim = 1920;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function isRealValue(val: string | undefined): val is string {
   return Boolean(val && val.trim() && val.trim() !== 'Belum ditemukan');
 }
 
 export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
-  selectedStore,
+  selectedStore: _selectedStore,
   onBackHome,
   onStoreAuthenticated,
   onAdsChanged,
+  onBackgroundChanged,
 }) => {
   // In-memory staff token ONLY (never localStorage/sessionStorage)
   const [staffToken, setStaffToken] = useState<string | null>(null);
   const [loggedInStore, setLoggedInStore] = useState<StorePublicInfo | null>(null);
-  const [userIdInput, setUserIdInput] = useState(selectedStore?.userId || '');
+  const [userIdInput, setUserIdInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
+  const [savingBackground, setSavingBackground] = useState(false);
 
   const [activeTab, setActiveTab] = useState<StaffTab>('products');
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -214,10 +254,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (selectedStore && !staffToken) {
-      setUserIdInput(selectedStore.userId);
+    if (!loggedInStore?.id) {
+      setCustomBackgroundUrl('');
+      return;
     }
-  }, [selectedStore, staffToken]);
+    getDeviceCustomBackground(loggedInStore.id)
+      .then((url) => setCustomBackgroundUrl(url))
+      .catch(() => setCustomBackgroundUrl(''));
+  }, [loggedInStore?.id]);
 
   const loadProducts = useCallback(async (storeIdToLoad?: number) => {
     const targetStoreId = storeIdToLoad ?? loggedInStore?.id;
@@ -260,20 +304,44 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     }
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/staff/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: userIdInput.trim(), password: passwordInput }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'User ID atau password salah.');
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (isOnlineNow) {
+        try {
+          const res = await fetch('/api/staff/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: userIdInput.trim(), password: passwordInput }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'User ID atau password salah.');
 
-      const boundStore = await bindDeviceToStore(data.store as StorePublicInfo);
-      setStaffToken(data.token);
-      setLoggedInStore(boundStore);
+          const boundStore = await bindDeviceToStore(data.store as StorePublicInfo);
+          await saveOfflineStoreVerifier(boundStore, passwordInput);
+          setStaffToken(data.token);
+          setLoggedInStore(boundStore);
+          setActiveTab('products');
+          setPasswordInput('');
+          onStoreAuthenticated?.(boundStore);
+          return;
+        } catch (err: any) {
+          const isNetErr =
+            err instanceof TypeError ||
+            String(err?.message || '')
+              .toLowerCase()
+              .includes('fetch');
+          if (!isNetErr) throw err;
+        }
+      }
+
+      const offlineRes = await verifyOfflineStoreLogin(userIdInput.trim(), passwordInput);
+      if (!offlineRes.ok || !offlineRes.store) {
+        throw new Error(offlineRes.error || 'Gagal masuk dalam mode offline.');
+      }
+      setStaffToken('offline-staff');
+      setLoggedInStore(offlineRes.store);
       setActiveTab('products');
       setPasswordInput('');
-      onStoreAuthenticated?.(boundStore);
+      onStoreAuthenticated?.(offlineRes.store);
     } catch (err: any) {
       setAuthError(err?.message || 'Gagal masuk.');
     } finally {
@@ -464,7 +532,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const lookup = lookupData.lookup as AIStaffLookupResult;
 
       // Step 2: Persist updated photo + AI-updated fields directly into this store's device storage
-      await upsertDeviceProduct({
+      const updatedPayload = {
         id: product.id,
         storeId: loggedInStore?.id ?? product.storeId,
         categorySlug: product.categorySlug,
@@ -496,7 +564,40 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         backPackagingUrl: product.backPackagingUrl,
         storePrice: product.storePrice,
         stockQty: product.stockQty,
-      });
+      };
+      const localSaved = await upsertDeviceProduct(updatedPayload);
+
+      // Sync to server so external mobile barcode consumers see updated product info
+      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          const putRes = await fetch(`/api/staff/products/${product.id}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify(updatedPayload),
+          });
+          if (putRes.status === 404) {
+            const postRes = await fetch('/api/staff/products', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${staffToken}`,
+              },
+              body: JSON.stringify(updatedPayload),
+            });
+            if (postRes.ok) {
+              const postData = await postRes.json();
+              if (postData?.product) {
+                await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+              }
+            }
+          }
+        } catch {
+          // Offline or transient failure: local IndexedDB remains authoritative on device
+        }
+      }
 
       setBannerMessage({
         type: 'ok',
@@ -581,7 +682,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setModalNotice(null);
     try {
       const isEdit = Boolean(form.id);
-      await upsertDeviceProduct({
+      const productPayload = {
         id: form.id,
         storeId: loggedInStore.id,
         categorySlug: form.categorySlug,
@@ -605,7 +706,57 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         backPackagingUrl: form.backPackagingUrl,
         storePrice: Number(form.storePrice) || 0,
         stockQty: Number(form.stockQty) || 0,
-      });
+      };
+      const localSaved = await upsertDeviceProduct(productPayload);
+
+      // Sync to server when online so consumers scanning the barcode always see latest data
+      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          if (isEdit && form.id) {
+            const putRes = await fetch(`/api/staff/products/${form.id}`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${staffToken}`,
+              },
+              body: JSON.stringify(productPayload),
+            });
+            if (putRes.status === 404) {
+              const postRes = await fetch('/api/staff/products', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${staffToken}`,
+                },
+                body: JSON.stringify(productPayload),
+              });
+              if (postRes.ok) {
+                const postData = await postRes.json();
+                if (postData?.product) {
+                  await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+                }
+              }
+            }
+          } else {
+            const postRes = await fetch('/api/staff/products', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${staffToken}`,
+              },
+              body: JSON.stringify(productPayload),
+            });
+            if (postRes.ok) {
+              const postData = await postRes.json();
+              if (postData?.product) {
+                await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+              }
+            }
+          }
+        } catch {
+          // Offline safe: product remains saved in local IndexedDB
+        }
+      }
 
       setFormOpen(false);
       setBannerMessage({
@@ -631,13 +782,47 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       [productId]: { ...prev[productId], saving: true },
     }));
     try {
+      const nextPrice = Number(entry.price) || 0;
+      const nextStock = Number(entry.stock) || 0;
       const updated = await updateDeviceProductInventory(
         loggedInStore.id,
         productId,
-        Number(entry.price) || 0,
-        Number(entry.stock) || 0
+        nextPrice,
+        nextStock
       );
       if (!updated) throw new Error('Produk tidak ditemukan di perangkat.');
+
+      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          const patchRes = await fetch(`/api/staff/products/${productId}/inventory`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify({ storePrice: nextPrice, stockQty: nextStock }),
+          });
+          if (patchRes.status === 404) {
+            const postRes = await fetch('/api/staff/products', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${staffToken}`,
+              },
+              body: JSON.stringify(updated),
+            });
+            if (postRes.ok) {
+              const postData = await postRes.json();
+              if (postData?.product) {
+                await replaceDeviceProductRecord(updated.id, postData.product as ProductRecord);
+              }
+            }
+          }
+        } catch {
+          // Offline safe
+        }
+      }
+
       setBannerMessage({ type: 'ok', text: `Harga & stok "${updated.name}" diperbarui.` });
       await loadProducts(loggedInStore.id);
     } catch (err: any) {
@@ -649,8 +834,17 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (!loggedInStore || !deleteTarget) return;
     setDeleting(true);
     try {
-      const ok = await deleteDeviceProduct(loggedInStore.id, deleteTarget.id);
+      const targetId = deleteTarget.id;
+      const ok = await deleteDeviceProduct(loggedInStore.id, targetId);
       if (!ok) throw new Error('Produk tidak ditemukan.');
+
+      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        fetch(`/api/staff/products/${targetId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${staffToken}` },
+        }).catch(() => {});
+      }
+
       setBannerMessage({ type: 'ok', text: `Produk "${deleteTarget.name}" telah dihapus dari perangkat.` });
       setDeleteTarget(null);
       await loadProducts(loggedInStore.id);
@@ -752,7 +946,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   type="text"
                   value={userIdInput}
                   onChange={(e) => setUserIdInput(e.target.value)}
-                  placeholder="Contoh: ceria01"
+                  placeholder="Masukkan User ID Toko"
+                  autoComplete="off"
                   className="w-full min-h-[48px] px-4 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono"
                   required
                 />
@@ -944,12 +1139,30 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 Iklan Berbayar
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('background')}
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                activeTab === 'background'
+                  ? 'bg-[#1D63DC] text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <Paintbrush className="w-4 h-4" />
+              Customize Background
+            </button>
           </div>
 
           <div className="flex items-center gap-2 self-end lg:self-auto">
             <button
               type="button"
-              onClick={() => setStaffToken(null)}
+              onClick={() => {
+                setStaffToken(null);
+                setLoggedInStore(null);
+                setUserIdInput('');
+                setPasswordInput('');
+              }}
               className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-4 h-4" />
@@ -1262,11 +1475,147 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           subtitle="Semua video dan banner gambar tersimpan langsung di perangkat toko ini. Video (16:9 suara otomatis) tayang di atas & bawah hero beranda, sedangkan banner tampil di bagian paling bawah beranda."
           storageMode="device"
           storeId={loggedInStore.id}
+          authToken={staffToken || ''}
           onAdsChanged={() => {
             loadProducts(loggedInStore.id);
             onAdsChanged?.();
           }}
         />
+      )}
+
+      {/* TAB 5: CUSTOMIZE BACKGROUND */}
+      {activeTab === 'background' && loggedInStore && (
+        <section className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+            <div>
+              <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                Customize Background Aplikasi
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                Upload gambar untuk mengganti latar belakang seluruh halaman aplikasi ({loggedInStore.name}).
+                Gambar tersimpan langsung di perangkat toko ini.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <label
+                className={`min-h-[46px] px-5 py-2.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer ${
+                  savingBackground ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                <Upload className="w-4 h-4" />
+                <span>{savingBackground ? 'Memproses...' : 'Upload Gambar Background'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={savingBackground}
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setSavingBackground(true);
+                    setBannerMessage(null);
+                    try {
+                      const dataUrl = await compressBackgroundToDataUrl(file);
+                      await saveDeviceCustomBackground(loggedInStore.id, dataUrl);
+                      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                        fetch('/api/staff/background', {
+                          method: 'PUT',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${staffToken}`,
+                          },
+                          body: JSON.stringify({ backgroundUrl: dataUrl }),
+                        }).catch(() => {});
+                      }
+                      setCustomBackgroundUrl(dataUrl);
+                      onBackgroundChanged?.(dataUrl);
+                      setBannerMessage({
+                        type: 'ok',
+                        text: 'Background aplikasi berhasil diperbarui untuk semua halaman.',
+                      });
+                    } catch (err: any) {
+                      setBannerMessage({
+                        type: 'err',
+                        text: err?.message || 'Gagal mengunggah gambar background.',
+                      });
+                    } finally {
+                      setSavingBackground(false);
+                    }
+                  }}
+                />
+              </label>
+
+              {customBackgroundUrl && (
+                <button
+                  type="button"
+                  disabled={savingBackground}
+                  onClick={async () => {
+                    setSavingBackground(true);
+                    setBannerMessage(null);
+                    try {
+                      await clearDeviceCustomBackground(loggedInStore.id);
+                      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                        fetch('/api/staff/background', {
+                          method: 'DELETE',
+                          headers: { Authorization: `Bearer ${staffToken}` },
+                        }).catch(() => {});
+                      }
+                      setCustomBackgroundUrl('');
+                      onBackgroundChanged?.('');
+                      setBannerMessage({
+                        type: 'ok',
+                        text: 'Background dikembalikan ke tampilan default aplikasi.',
+                      });
+                    } finally {
+                      setSavingBackground(false);
+                    }
+                  }}
+                  className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Reset Default</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold text-slate-700">Pratinjau Background Saat Ini</p>
+            <div className="relative w-full aspect-[16/9] max-h-[380px] rounded-2xl border border-slate-200 overflow-hidden bg-[#F6F9FC] flex items-center justify-center">
+              {customBackgroundUrl ? (
+                <>
+                  <img
+                    src={customBackgroundUrl}
+                    alt="Pratinjau background aplikasi toko"
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-white/55 flex items-center justify-center p-6">
+                    <div className="bg-white/95 rounded-2xl border border-slate-200 px-6 py-4 text-center shadow-sm max-w-sm">
+                      <p className="font-display font-bold text-slate-900">
+                        Background Kustom Aktif
+                      </p>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Gambar ini otomatis tampil di beranda, katalog, perbandingan, checkout, penilaian, dan portal pegawai.
+                      </p>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="text-center p-8 space-y-2">
+                  <ImageIcon className="w-12 h-12 text-slate-300 mx-auto" />
+                  <p className="font-display font-bold text-slate-800">
+                    Background Default Aktif
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                    Belum ada gambar background kustom. Klik tombol Upload Gambar Background di atas untuk mengganti latar belakang semua halaman aplikasi.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
       )}
 
       {/* ADD / EDIT PRODUCT MODAL + GEMINI AI ASSISTANT */}

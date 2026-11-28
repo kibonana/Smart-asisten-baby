@@ -19,13 +19,16 @@ import {
   deleteProduct,
   deleteStorePermanently,
   expireStoreSubscriptionNow,
+  exportDeveloperStoreBackupRows,
   getAllProducts,
   getDashboardReport,
+  getDeveloperState,
   getHomeAdVideos,
   getProductById,
   getProductsByCategory,
   getProductsByIds,
   getStoreById,
+  getStoreCustomBackground,
   hasSessionRated,
   initDatabase,
   listAdBanners,
@@ -39,9 +42,12 @@ import {
   renewStoreSubscription,
   resolveSafeBannerPath,
   resolveSafeVideoPath,
+  restoreDeveloperStoreRows,
   saveCustomerRating,
   searchProducts,
   setStoreActiveStatus,
+  setStoreCustomBackground,
+  updateDeveloperState,
   updateProduct,
   updateProductInventory,
   updateStoreDetails,
@@ -215,9 +221,48 @@ async function startServer() {
 
   app.get('/api/stores', (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ stores: listPublicStores() });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat daftar toko.' });
+    }
+  });
+
+  app.get('/api/stores/:id', (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const store = getStoreById(storeId);
+      if (!store) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ store });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat info toko.' });
+    }
+  });
+
+  app.get('/api/stores/:id/background', (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const store = getStoreById(storeId);
+      if (!store) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ backgroundUrl: getStoreCustomBackground(storeId) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat background toko.' });
     }
   });
 
@@ -225,6 +270,7 @@ async function startServer() {
     try {
       const rawId = Number(req.query.storeId);
       const storeId = Number.isInteger(rawId) && rawId > 0 ? rawId : null;
+      res.setHeader('Cache-Control', 'no-store');
       res.json(getHomeAdVideos(storeId));
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat iklan beranda.' });
@@ -233,6 +279,7 @@ async function startServer() {
 
   app.get('/api/ads/developer', (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         videos: listAdVideos('developer', null),
         banners: listAdBanners('developer', null),
@@ -513,7 +560,53 @@ async function startServer() {
     }
   });
 
-  // --- REVISED STAFF AUTHENTICATION (USER ID + PASSWORD) ---
+  // --- UNIFIED STARTUP AUTH & STAFF AUTHENTICATION (USER ID + PASSWORD) ---
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!userId || !password) {
+        res.status(400).json({ error: 'User ID dan password wajib diisi.' });
+        return;
+      }
+
+      if (userId === '280308') {
+        const cleanPass = password.trim();
+        const envDevPass = (process.env.DEVELOPER_PASSWORD || '').trim();
+        const valid = envDevPass
+          ? timingSafeComparePlain(cleanPass, envDevPass)
+          : verifyDeveloperPassword(cleanPass);
+
+        if (!valid) {
+          res.status(401).json({ error: 'User ID atau password salah.' });
+          return;
+        }
+        const token = signToken({ role: 'developer' });
+        res.json({ role: 'developer', token });
+        return;
+      }
+
+      const authResult = verifyStoreStaffLogin(userId, password);
+      if (!authResult.ok || !authResult.store) {
+        const status =
+          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
+            ? 403
+            : 401;
+        res.status(status).json({ error: authResult.error || 'User ID atau password salah.' });
+        return;
+      }
+
+      const token = signToken({
+        role: 'staff',
+        storeId: authResult.store.id,
+        userId: authResult.store.userId,
+      });
+      res.json({ role: 'staff', token, store: authResult.store });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memproses login.' });
+    }
+  });
 
   app.post('/api/staff/login', (req, res) => {
     try {
@@ -541,6 +634,34 @@ async function startServer() {
       res.json({ token, store: authResult.store });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi pegawai.' });
+    }
+  });
+
+  app.put('/api/staff/background', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const rawUrl = typeof req.body?.backgroundUrl === 'string' ? req.body.backgroundUrl.trim() : '';
+      const cleanUrl = sanitizePhotoUrl(rawUrl);
+      if (!cleanUrl || !cleanUrl.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Format gambar background tidak valid (JPG/PNG/WebP).' });
+        return;
+      }
+      if (cleanUrl.length > 8 * 1024 * 1024) {
+        res.status(400).json({ error: 'Ukuran gambar background terlalu besar.' });
+        return;
+      }
+      setStoreCustomBackground(req.staffStoreId!, cleanUrl);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan background toko.' });
+    }
+  });
+
+  app.delete('/api/staff/background', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      setStoreCustomBackground(req.staffStoreId!, '');
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mereset background toko.' });
     }
   });
 
@@ -1054,8 +1175,67 @@ async function startServer() {
     }
   });
 
+  app.get('/api/dev/sync', requireDevAuth, (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        stores: listAllStoresForAdmin(),
+        videos: listAdVideos('developer', null),
+        banners: listAdBanners('developer', null),
+        state: getDeveloperState(),
+        storeBackupRows: exportDeveloperStoreBackupRows(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyinkronkan data pengembang.' });
+    }
+  });
+
+  app.put('/api/dev/activity', requireDevAuth, (req, res) => {
+    try {
+      const lastTab = typeof req.body?.lastTab === 'string' ? req.body.lastTab.trim() : undefined;
+      const lastActivityText =
+        typeof req.body?.lastActivityText === 'string'
+          ? req.body.lastActivityText.trim()
+          : undefined;
+      const state = updateDeveloperState({ lastTab, lastActivityText });
+      res.json({ state });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan aktivitas pengembang.' });
+    }
+  });
+
+  app.post('/api/dev/restore-snapshot', requireDevAuth, (req, res) => {
+    try {
+      const rows = Array.isArray(req.body?.storeBackupRows) ? req.body.storeBackupRows : [];
+      const restoredStoresCount = restoreDeveloperStoreRows(rows);
+      let state = getDeveloperState();
+      if (req.body?.state && typeof req.body.state === 'object') {
+        state = updateDeveloperState({
+          lastTab:
+            typeof req.body.state.lastTab === 'string' ? req.body.state.lastTab : undefined,
+          lastActivityText:
+            typeof req.body.state.lastActivityText === 'string'
+              ? req.body.state.lastActivityText
+              : `Memulihkan ${restoredStoresCount} data toko dari perangkat pengembang`,
+          lastUpdatedAt:
+            typeof req.body.state.lastUpdatedAt === 'string'
+              ? req.body.state.lastUpdatedAt
+              : undefined,
+        });
+      }
+      res.json({
+        restoredStoresCount,
+        stores: listAllStoresForAdmin(),
+        state,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memulihkan snapshot pengembang.' });
+    }
+  });
+
   app.get('/api/dev/stores', requireDevAuth, (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ stores: listAllStoresForAdmin() });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat daftar toko pelanggan.' });
@@ -1083,7 +1263,11 @@ async function startServer() {
       }
 
       const store = registerStoreWithPlan({ name, userId, staffPassword, planId });
-      res.status(201).json({ store });
+      const state = updateDeveloperState({
+        lastTab: 'pelanggan',
+        lastActivityText: `Mendaftarkan toko baru "${store.name}" (${store.userId})`,
+      });
+      res.status(201).json({ store, state });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
     }
@@ -1121,7 +1305,11 @@ async function startServer() {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
         return;
       }
-      res.json({ store: updated });
+      const state = updateDeveloperState({
+        lastTab: 'pelanggan',
+        lastActivityText: `Memperbarui data toko "${updated.name}" (${updated.userId})`,
+      });
+      res.json({ store: updated, state });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal memperbarui data toko.' });
     }
@@ -1140,7 +1328,13 @@ async function startServer() {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
         return;
       }
-      res.json({ store: updated });
+      const state = updateDeveloperState({
+        lastTab: 'pelanggan',
+        lastActivityText: updated.isActive
+          ? `Mengaktifkan kembali toko "${updated.name}"`
+          : `Menonaktifkan sementara toko "${updated.name}"`,
+      });
+      res.json({ store: updated, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengubah status toko.' });
     }
@@ -1158,7 +1352,11 @@ async function startServer() {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
         return;
       }
-      res.json({ store: updated });
+      const state = updateDeveloperState({
+        lastTab: 'berhenti',
+        lastActivityText: `Menghentikan masa paket berlangganan "${updated.name}"`,
+      });
+      res.json({ store: updated, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghentikan paket langganan.' });
     }
@@ -1196,7 +1394,11 @@ async function startServer() {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
         return;
       }
-      res.json({ store: updated });
+      const state = updateDeveloperState({
+        lastTab: 'berlangganan',
+        lastActivityText: `Memperpanjang langganan toko "${updated.name}"`,
+      });
+      res.json({ store: updated, state });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal memperpanjang berlangganan.' });
     }
@@ -1216,7 +1418,11 @@ async function startServer() {
           res.status(404).json({ error: 'Toko tidak ditemukan.' });
           return;
         }
-        res.json({ store: updated });
+        const state = updateDeveloperState({
+          lastTab: 'iklan',
+          lastActivityText: `Mengaktifkan Iklan Pengembang untuk "${updated.name}"`,
+        });
+        res.json({ store: updated, state });
         return;
       }
       if (mode === 'store') {
@@ -1230,7 +1436,11 @@ async function startServer() {
           res.status(404).json({ error: 'Toko tidak ditemukan.' });
           return;
         }
-        res.json({ store: updated });
+        const state = updateDeveloperState({
+          lastTab: 'iklan',
+          lastActivityText: `Mengaktifkan paket Iklan Toko untuk "${updated.name}"`,
+        });
+        res.json({ store: updated, state });
         return;
       }
       res.status(400).json({ error: 'Pilihan mode iklan harus store atau developer.' });
@@ -1241,6 +1451,7 @@ async function startServer() {
 
   app.get('/api/dev/ads/videos', requireDevAuth, (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ videos: listAdVideos('developer', null) });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat video iklan pengembang.' });
@@ -1250,6 +1461,12 @@ async function startServer() {
   app.post('/api/dev/ads/upload/:slot', requireDevAuth, videoUploadParser, (req, res) => {
     try {
       handleVideoUpload('developer', null, req, res);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        updateDeveloperState({
+          lastTab: 'iklan',
+          lastActivityText: `Mengunggah video Iklan Pengembang baris #${Number(req.params.slot)}`,
+        });
+      }
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan pengembang.' });
     }
@@ -1263,7 +1480,11 @@ async function startServer() {
         return;
       }
       deleteAdVideoSlot('developer', null, slot);
-      res.json({ ok: true });
+      const state = updateDeveloperState({
+        lastTab: 'iklan',
+        lastActivityText: `Menghapus video Iklan Pengembang baris #${slot}`,
+      });
+      res.json({ ok: true, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan pengembang.' });
     }
@@ -1271,6 +1492,7 @@ async function startServer() {
 
   app.get('/api/dev/ads/banners', requireDevAuth, (_req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ banners: listAdBanners('developer', null) });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat banner iklan pengembang.' });
@@ -1280,6 +1502,12 @@ async function startServer() {
   app.post('/api/dev/ads/banners/upload/:slot', requireDevAuth, bannerUploadParser, (req, res) => {
     try {
       handleBannerUpload('developer', null, req, res);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        updateDeveloperState({
+          lastTab: 'iklan',
+          lastActivityText: `Mengunggah banner Iklan Pengembang baris #${Number(req.params.slot)}`,
+        });
+      }
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan pengembang.' });
     }
@@ -1293,7 +1521,11 @@ async function startServer() {
         return;
       }
       deleteAdBannerSlot('developer', null, slot);
-      res.json({ ok: true });
+      const state = updateDeveloperState({
+        lastTab: 'iklan',
+        lastActivityText: `Menghapus banner Iklan Pengembang baris #${slot}`,
+      });
+      res.json({ ok: true, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan pengembang.' });
     }
@@ -1306,12 +1538,17 @@ async function startServer() {
         res.status(400).json({ error: 'ID toko tidak valid.' });
         return;
       }
+      const existingStore = getStoreById(storeId);
       const deleted = deleteStorePermanently(storeId);
       if (!deleted) {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
         return;
       }
-      res.json({ ok: true });
+      const state = updateDeveloperState({
+        lastTab: 'hapus',
+        lastActivityText: `Menghapus permanen data toko "${existingStore?.name || `#${storeId}`}"`,
+      });
+      res.json({ ok: true, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus toko secara permanen.' });
     }

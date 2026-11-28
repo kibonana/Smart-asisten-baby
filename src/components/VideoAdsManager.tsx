@@ -8,6 +8,13 @@ import {
   saveDeviceAdBanner,
   saveDeviceAdVideo,
 } from '../storage/deviceStoreDb';
+import {
+  deleteDevAdBannerFromDevice,
+  deleteDevAdVideoFromDevice,
+  loadDeveloperDeviceSnapshot,
+  saveDevAdBannerToDevice,
+  saveDevAdVideoToDevice,
+} from '../storage/developerDeviceDb';
 import type { AdBannerRecord, AdVideoRecord } from '../types';
 
 interface VideoAdsManagerProps {
@@ -15,6 +22,7 @@ interface VideoAdsManagerProps {
   subtitle: string;
   storageMode: 'device' | 'server';
   storeId?: number;
+  developerLocalFallback?: boolean;
   // Server endpoints used when storageMode === 'server' (Developer Ads)
   videoListEndpoint?: string;
   videoUploadEndpointBase?: string;
@@ -63,6 +71,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   subtitle,
   storageMode,
   storeId,
+  developerLocalFallback = false,
   videoListEndpoint,
   videoUploadEndpointBase,
   videoDeleteEndpointBase,
@@ -100,30 +109,44 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         ]);
         setVideos(vList);
         setBanners(bList);
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        const snap = await loadDeveloperDeviceSnapshot();
+        setVideos(snap.videos);
+        setBanners(snap.banners);
       } else {
-        const [vRes, bRes] = await Promise.all([
-          videoListEndpoint
-            ? fetch(videoListEndpoint, { headers: { Authorization: `Bearer ${authToken}` } })
-            : Promise.resolve(null),
-          bannerListEndpoint
-            ? fetch(bannerListEndpoint, { headers: { Authorization: `Bearer ${authToken}` } })
-            : Promise.resolve(null),
-        ]);
+        try {
+          const [vRes, bRes] = await Promise.all([
+            videoListEndpoint
+              ? fetch(videoListEndpoint, { headers: { Authorization: `Bearer ${authToken}` } })
+              : Promise.resolve(null),
+            bannerListEndpoint
+              ? fetch(bannerListEndpoint, { headers: { Authorization: `Bearer ${authToken}` } })
+              : Promise.resolve(null),
+          ]);
 
-        if (vRes?.status === 401 || vRes?.status === 403 || bRes?.status === 401 || bRes?.status === 403) {
-          onUnauthorized?.();
-          return;
-        }
+          if (vRes?.status === 401 || vRes?.status === 403 || bRes?.status === 401 || bRes?.status === 403) {
+            onUnauthorized?.();
+            return;
+          }
 
-        if (vRes) {
-          const vData = await vRes.json();
-          if (!vRes.ok) throw new Error(vData.error || 'Gagal memuat video iklan.');
-          setVideos((vData.videos || []) as AdVideoRecord[]);
-        }
-        if (bRes) {
-          const bData = await bRes.json();
-          if (!bRes.ok) throw new Error(bData.error || 'Gagal memuat banner iklan.');
-          setBanners((bData.banners || []) as AdBannerRecord[]);
+          if (vRes) {
+            const vData = await vRes.json();
+            if (!vRes.ok) throw new Error(vData.error || 'Gagal memuat video iklan.');
+            setVideos((vData.videos || []) as AdVideoRecord[]);
+          }
+          if (bRes) {
+            const bData = await bRes.json();
+            if (!bRes.ok) throw new Error(bData.error || 'Gagal memuat banner iklan.');
+            setBanners((bData.banners || []) as AdBannerRecord[]);
+          }
+        } catch (netErr: any) {
+          if (developerLocalFallback) {
+            const snap = await loadDeveloperDeviceSnapshot();
+            setVideos(snap.videos);
+            setBanners(snap.banners);
+          } else {
+            throw netErr;
+          }
         }
       }
     } catch (err: any) {
@@ -134,6 +157,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   }, [
     storageMode,
     storeId,
+    developerLocalFallback,
     videoListEndpoint,
     bannerListEndpoint,
     authToken,
@@ -173,6 +197,19 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung di perangkat.');
         await saveDeviceAdVideo(storeId, slot, file, file.type || 'video/mp4', duration);
+        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          fetch(`/api/staff/ads/upload/${slot}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': file.type || 'video/mp4',
+              'X-Duration-Seconds': String(duration.toFixed(1)),
+            },
+            body: file,
+          }).catch(() => {});
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration);
       } else {
         const res = await fetch(`${videoUploadEndpointBase}/${slot}`, {
           method: 'POST',
@@ -189,6 +226,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal mengunggah video.');
+        if (developerLocalFallback) {
+          await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration).catch(() => {});
+        }
       }
 
       setMessage({
@@ -211,6 +251,14 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung.');
         await deleteDeviceAdVideo(storeId, slot);
+        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          fetch(`/api/staff/ads/videos/${slot}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }).catch(() => {});
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        await deleteDevAdVideoFromDevice(slot);
       } else {
         const res = await fetch(`${videoDeleteEndpointBase}/${slot}`, {
           method: 'DELETE',
@@ -222,6 +270,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal menghapus video.');
+        if (developerLocalFallback) {
+          await deleteDevAdVideoFromDevice(slot).catch(() => {});
+        }
       }
       setMessage({ type: 'ok', text: `Video Baris ${slot} dihapus.` });
       await loadAllAds();
@@ -252,6 +303,18 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung di perangkat.');
         await saveDeviceAdBanner(storeId, slot, file, file.type || 'image/jpeg');
+        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          fetch(`/api/staff/ads/banners/upload/${slot}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': file.type || 'image/jpeg',
+            },
+            body: file,
+          }).catch(() => {});
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg');
       } else {
         const res = await fetch(`${bannerUploadEndpointBase}/${slot}`, {
           method: 'POST',
@@ -267,6 +330,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal mengunggah gambar banner.');
+        if (developerLocalFallback) {
+          await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg').catch(() => {});
+        }
       }
 
       setMessage({
@@ -289,6 +355,14 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung.');
         await deleteDeviceAdBanner(storeId, slot);
+        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          fetch(`/api/staff/ads/banners/${slot}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }).catch(() => {});
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        await deleteDevAdBannerFromDevice(slot);
       } else {
         const res = await fetch(`${bannerDeleteEndpointBase}/${slot}`, {
           method: 'DELETE',
@@ -300,6 +374,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal menghapus banner.');
+        if (developerLocalFallback) {
+          await deleteDevAdBannerFromDevice(slot).catch(() => {});
+        }
       }
       setMessage({ type: 'ok', text: `Banner Baris ${slot} dihapus.` });
       await loadAllAds();

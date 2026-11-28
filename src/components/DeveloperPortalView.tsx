@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
   CreditCard,
+  Download,
   Edit3,
   Film,
+  HardDrive,
   KeyRound,
   Lock,
   LogOut,
@@ -17,6 +20,7 @@ import {
   ShieldCheck,
   Store,
   Trash2,
+  Upload,
   UserX,
   X,
 } from 'lucide-react';
@@ -25,17 +29,59 @@ import {
   formatDateId,
   SUBSCRIPTION_PLANS,
 } from '../constants/categories';
-import type { StoreAdminRecord, SubscriptionPlanId } from '../types';
+import {
+  exportDeveloperBackupJson,
+  getDevMediaBlobsForRestore,
+  importDeveloperBackupJson,
+  loadDeveloperDeviceSnapshot,
+  recordLocalDeveloperActivity,
+  revokeDevMediaUrls,
+  saveOfflineDevVerifier,
+  syncDeveloperDataToDevice,
+  verifyOfflineDevLogin,
+} from '../storage/developerDeviceDb';
+import type {
+  AdBannerRecord,
+  AdVideoRecord,
+  DeveloperStateRecord,
+  DeveloperStoreBackupRow,
+  DevTab,
+  StoreAdminRecord,
+  StorePublicInfo,
+  SubscriptionPlanId,
+} from '../types';
 import { VideoAdsManager } from './VideoAdsManager';
 
 interface DeveloperPortalViewProps {
+  initialDevToken?: string | null;
   onBackHome: () => void;
-  onStoresChanged: () => void;
+  onLogoutDeveloper?: () => void;
+  onStoresChanged: (newlyRegisteredStore?: StorePublicInfo) => void;
   onAdsChanged?: () => void;
 }
 
-type DevTab = 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
 type PostPlanStep = 'form' | 'plan' | 'ads_prompt' | 'ads_store_plan';
+
+const DEV_TAB_LABELS: Record<DevTab, string> = {
+  pelanggan: 'Pelanggan',
+  berlangganan: 'Toko Berlangganan',
+  berhenti: 'Toko Berhenti Berlangganan',
+  iklan: 'Iklan Berbayar',
+  hapus: 'Hapus Konsumen',
+};
+
+function formatDateTimeId(iso?: string): string {
+  if (!iso) return '-';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '-';
+  return dt.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function formatAdStatus(store: StoreAdminRecord): string {
   if (store.adMode === 'store' && store.isAdPackageValid) {
@@ -53,19 +99,30 @@ function formatAdStatus(store: StoreAdminRecord): string {
 }
 
 export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
+  initialDevToken = null,
   onBackHome,
+  onLogoutDeveloper,
   onStoresChanged,
   onAdsChanged,
 }) => {
   // In-memory developer token only
-  const [devToken, setDevToken] = useState<string | null>(null);
+  const [devToken, setDevToken] = useState<string | null>(initialDevToken);
   const [devPasswordInput, setDevPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
+  useEffect(() => {
+    if (initialDevToken) {
+      setDevToken(initialDevToken);
+    }
+  }, [initialDevToken]);
+
   const [activeTab, setActiveTab] = useState<DevTab>('pelanggan');
   const [stores, setStores] = useState<StoreAdminRecord[]>([]);
   const [loadingStores, setLoadingStores] = useState(false);
+  const [lastActivity, setLastActivity] = useState<DeveloperStateRecord | null>(null);
+  const [lastDeviceSyncedAt, setLastDeviceSyncedAt] = useState<string>('');
+  const [backupBusy, setBackupBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Register New Store Flow (Form -> Subscription Plan -> Paid Ads Prompt -> Iklan Toko / Iklan Pengembang)
@@ -101,37 +158,231 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<StoreAdminRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const loadStores = useCallback(async (token: string) => {
-    setLoadingStores(true);
-    try {
-      const res = await fetch('/api/dev/stores', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
-        setDevToken(null);
-        setAuthError('Sesi Pengembang telah berakhir. Silakan masuk kembali.');
-        return;
+  const syncDevPortal = useCallback(
+    async (token: string, options?: { isInitialLoginSync?: boolean }) => {
+      setLoadingStores(true);
+      try {
+        const localSnap = await loadDeveloperDeviceSnapshot().catch(() => null);
+
+        if (token === 'offline-dev') {
+          if (localSnap) {
+            setStores(localSnap.stores);
+            setLastDeviceSyncedAt(localSnap.lastSyncedAt || '');
+            if (options?.isInitialLoginSync && localSnap.state?.lastTab) {
+              setActiveTab(localSnap.state.lastTab);
+            }
+            setLastActivity(
+              localSnap.state?.lastActivityText
+                ? localSnap.state
+                : {
+                    lastTab: localSnap.state?.lastTab || 'pelanggan',
+                    lastActivityText: 'Masuk panel Pengembang (Mode Offline)',
+                    lastUpdatedAt: new Date().toISOString(),
+                  }
+            );
+          }
+          return;
+        }
+
+        const res = await fetch('/api/dev/sync', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          setDevToken(null);
+          setAuthError('Sesi Pengembang telah berakhir. Silakan masuk kembali.');
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Gagal menyinkronkan data pengembang.');
+
+        let serverStores = (data.stores || []) as StoreAdminRecord[];
+        let serverVideos = (data.videos || []) as AdVideoRecord[];
+        let serverBanners = (data.banners || []) as AdBannerRecord[];
+        let serverState = data.state as DeveloperStateRecord | undefined;
+        let serverBackupRows = (data.storeBackupRows || []) as DeveloperStoreBackupRow[];
+
+        // Auto-restore snapshot to server if fresh empty server DB is detected while Developer device already holds data
+        const hasRegisteredServerStores = serverStores.some((s) => s.isRegistered !== false);
+        const hasServerMedia = serverVideos.length > 0 || serverBanners.length > 0;
+        const hasLocalData =
+          Boolean(localSnap) &&
+          (localSnap!.storeBackupRows.length > 0 ||
+            localSnap!.videos.length > 0 ||
+            localSnap!.banners.length > 0);
+
+        if (options?.isInitialLoginSync && !hasRegisteredServerStores && !hasServerMedia && hasLocalData) {
+          const restoreRes = await fetch('/api/dev/restore-snapshot', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              storeBackupRows: localSnap!.storeBackupRows,
+              state: localSnap!.state,
+            }),
+          });
+
+          const localBlobs = await getDevMediaBlobsForRestore();
+          for (const vid of localBlobs.videos) {
+            await fetch(`/api/dev/ads/upload/${vid.slotNumber}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': vid.mimeType || 'video/mp4',
+                'X-Duration-Seconds': String(vid.durationSeconds || 10),
+              },
+              body: vid.blob,
+            }).catch(() => {});
+          }
+          for (const ban of localBlobs.banners) {
+            await fetch(`/api/dev/ads/banners/upload/${ban.slotNumber}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': ban.mimeType || 'image/jpeg',
+              },
+              body: ban.blob,
+            }).catch(() => {});
+          }
+
+          if (restoreRes.ok) {
+            const refreshedRes = await fetch('/api/dev/sync', {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (refreshedRes.ok) {
+              const refreshed = await refreshedRes.json();
+              serverStores = (refreshed.stores || []) as StoreAdminRecord[];
+              serverVideos = (refreshed.videos || []) as AdVideoRecord[];
+              serverBanners = (refreshed.banners || []) as AdBannerRecord[];
+              serverState = refreshed.state as DeveloperStateRecord | undefined;
+              serverBackupRows = (refreshed.storeBackupRows || []) as DeveloperStoreBackupRow[];
+            }
+            setNotice({
+              type: 'ok',
+              text: 'Data toko & iklan Pengembang otomatis dipulihkan dan disinkronkan dari perangkat Pengembang.',
+            });
+          }
+        }
+
+        setStores(serverStores);
+
+        // Determine latest developer activity between server & this device
+        const localTime = Date.parse(localSnap?.state?.lastUpdatedAt || '') || 0;
+        const serverTime = Date.parse(serverState?.lastUpdatedAt || '') || 0;
+        const latestState: DeveloperStateRecord =
+          localSnap?.state && localTime > serverTime && localSnap.state.lastActivityText
+            ? localSnap.state
+            : serverState || {
+                lastTab: 'pelanggan',
+                lastActivityText: '',
+                lastUpdatedAt: new Date().toISOString(),
+              };
+
+        if (options?.isInitialLoginSync) {
+          setActiveTab(latestState.lastTab || 'pelanggan');
+          if (localTime > serverTime && latestState.lastActivityText) {
+            fetch('/api/dev/activity', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                lastTab: latestState.lastTab,
+                lastActivityText: latestState.lastActivityText,
+              }),
+            }).catch(() => {});
+          }
+        }
+        setLastActivity(latestState);
+
+        // Persist all developer data automatically to this developer's own device
+        await syncDeveloperDataToDevice({
+          stores: serverStores,
+          storeBackupRows: serverBackupRows,
+          videos: serverVideos,
+          banners: serverBanners,
+          state: latestState,
+        }).catch(() => {});
+        setLastDeviceSyncedAt(new Date().toISOString());
+      } catch (err: any) {
+        // Network error fallback -> read from Developer's own device DB
+        const localSnap = await loadDeveloperDeviceSnapshot().catch(() => null);
+        if (localSnap && (localSnap.stores.length > 0 || localSnap.state.lastActivityText)) {
+          setStores(localSnap.stores);
+          setLastActivity(localSnap.state);
+          setLastDeviceSyncedAt(localSnap.lastSyncedAt || '');
+          if (options?.isInitialLoginSync && localSnap.state.lastTab) {
+            setActiveTab(localSnap.state.lastTab);
+          }
+        } else {
+          setNotice({ type: 'err', text: err?.message || 'Gagal memuat data pengembang.' });
+        }
+      } finally {
+        setLoadingStores(false);
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memuat daftar toko.');
-      setStores(data.stores || []);
-    } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal memuat daftar toko.' });
-    } finally {
-      setLoadingStores(false);
-    }
-  }, []);
+    },
+    []
+  );
+
+  const loadStores = useCallback(
+    async (token: string) => {
+      await syncDevPortal(token, { isInitialLoginSync: false });
+    },
+    [syncDevPortal]
+  );
+
+  const recordActivity = useCallback(
+    async (tab: DevTab, activityText: string) => {
+      const localState = await recordLocalDeveloperActivity(tab, activityText).catch(() => ({
+        lastTab: tab,
+        lastActivityText: activityText,
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      setLastActivity(localState);
+
+      if (devToken && devToken !== 'offline-dev') {
+        fetch('/api/dev/activity', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${devToken}`,
+          },
+          body: JSON.stringify({ lastTab: tab, lastActivityText: activityText }),
+        })
+          .then(async (r) => {
+            if (r.ok) {
+              const d = await r.json();
+              if (d?.state) setLastActivity(d.state);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [devToken]
+  );
+
+  const handleSelectTab = (tab: DevTab) => {
+    setActiveTab(tab);
+    setRenewTarget(null);
+    recordActivity(tab, `Membuka menu ${DEV_TAB_LABELS[tab]}`);
+  };
 
   useEffect(() => {
     if (devToken) {
-      loadStores(devToken);
+      syncDevPortal(devToken, { isInitialLoginSync: true });
     }
-  }, [devToken, loadStores]);
+    return () => {
+      revokeDevMediaUrls();
+    };
+  }, [devToken, syncDevPortal]);
 
   const handleDevLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (!devPasswordInput.trim()) {
+    const cleanPass = devPasswordInput.trim();
+    if (!cleanPass) {
       setAuthError('Masukkan password pengembang.');
       return;
     }
@@ -140,16 +391,111 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       const res = await fetch('/api/dev/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: devPasswordInput.trim() }),
+        body: JSON.stringify({ password: cleanPass }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Password pengembang salah.');
+      await saveOfflineDevVerifier(cleanPass).catch(() => {});
       setDevToken(data.token);
       setDevPasswordInput('');
     } catch (err: any) {
+      const isNetworkErr =
+        err instanceof TypeError || String(err?.message || '').toLowerCase().includes('fetch');
+      if (isNetworkErr) {
+        const offlineRes = await verifyOfflineDevLogin('280308', cleanPass);
+        if (offlineRes.ok) {
+          setDevToken('offline-dev');
+          setDevPasswordInput('');
+          return;
+        }
+      }
       setAuthError(err?.message || 'Gagal masuk.');
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleExportDevBackup = async () => {
+    setBackupBusy(true);
+    setNotice(null);
+    try {
+      const json = await exportDeveloperBackupJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = `backup-pengembang-${stamp}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setNotice({
+        type: 'ok',
+        text: 'File backup seluruh data Pengembang berhasil diunduh dari perangkat ini.',
+      });
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || 'Gagal membuat file backup Pengembang.' });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportDevBackup = async (file?: File) => {
+    if (!file) return;
+    setBackupBusy(true);
+    setNotice(null);
+    try {
+      const text = await file.text();
+      const imported = await importDeveloperBackupJson(text);
+      if (devToken && devToken !== 'offline-dev') {
+        await fetch('/api/dev/restore-snapshot', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${devToken}`,
+          },
+          body: JSON.stringify({
+            storeBackupRows: imported.backupRows,
+            state: imported.state,
+          }),
+        });
+        const localBlobs = await getDevMediaBlobsForRestore();
+        for (const vid of localBlobs.videos) {
+          await fetch(`/api/dev/ads/upload/${vid.slotNumber}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${devToken}`,
+              'Content-Type': vid.mimeType || 'video/mp4',
+              'X-Duration-Seconds': String(vid.durationSeconds || 10),
+            },
+            body: vid.blob,
+          }).catch(() => {});
+        }
+        for (const ban of localBlobs.banners) {
+          await fetch(`/api/dev/ads/banners/upload/${ban.slotNumber}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${devToken}`,
+              'Content-Type': ban.mimeType || 'image/jpeg',
+            },
+            body: ban.blob,
+          }).catch(() => {});
+        }
+      }
+      if (devToken) {
+        await syncDevPortal(devToken, { isInitialLoginSync: true });
+      }
+      onStoresChanged();
+      onAdsChanged?.();
+      setNotice({
+        type: 'ok',
+        text: `Berhasil memulihkan ${imported.storesCount} data toko dan ${imported.mediaCount} media iklan ke perangkat ini.`,
+      });
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || 'Gagal memulihkan file backup Pengembang.' });
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -203,8 +549,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         type: 'ok',
         text: `Toko "${data.store.name}" berhasil didaftarkan dan aktif! Silakan lanjutkan memilih menu Iklan Berbayar.`,
       });
+      await recordActivity('pelanggan', `Mendaftarkan toko baru "${data.store.name}" (${data.store.userId})`);
       await loadStores(devToken);
-      onStoresChanged();
+      onStoresChanged(data.store as StorePublicInfo);
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message || 'Gagal mendaftarkan toko.' });
     } finally {
@@ -250,6 +597,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           type: 'ok',
           text: `Paket Iklan Toko (${planLabel}) untuk "${data.store.name}" aktif! Menu Iklan Berbayar (10 Video + 10 Banner Gambar) otomatis muncul di portal Pegawai Toko tersebut.`,
         });
+        await recordActivity(
+          stayOnCurrentTab ? activeTab : 'iklan',
+          `Mengaktifkan paket Iklan Toko (${planLabel}) untuk "${data.store.name}"`
+        );
       } else {
         setNotice({
           type: 'ok',
@@ -260,6 +611,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         if (!stayOnCurrentTab) {
           setActiveTab('iklan');
         }
+        await recordActivity(
+          stayOnCurrentTab ? activeTab : 'iklan',
+          `Mengaktifkan Iklan Pengembang untuk "${data.store.name}"`
+        );
       }
 
       await loadStores(devToken);
@@ -322,6 +677,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         type: 'ok',
         text: `Langganan "${data.store.name}" berhasil diperpanjang! Pilih opsi Iklan Berbayar di bawah atau lewati.`,
       });
+      await recordActivity('berhenti', `Memperpanjang langganan toko "${data.store.name}"`);
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
@@ -361,6 +717,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       if (!res.ok) throw new Error(data.error || 'Gagal memperbarui toko.');
       setEditTarget(null);
       setNotice({ type: 'ok', text: `Data toko "${data.store.name}" berhasil diperbarui.` });
+      await recordActivity(activeTab, `Memperbarui data toko "${data.store.name}"`);
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
@@ -389,6 +746,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           ? `Toko "${data.store.name}" diaktifkan kembali.`
           : `Toko "${data.store.name}" dinonaktifkan (tidak dapat diakses sampai diaktifkan).`,
       });
+      await recordActivity(
+        'pelanggan',
+        data.store.isActive
+          ? `Mengaktifkan kembali toko "${data.store.name}"`
+          : `Menonaktifkan sementara toko "${data.store.name}"`
+      );
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
@@ -409,6 +772,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         type: 'ok',
         text: `Masa paket "${data.store.name}" dihentikan dan dipindahkan ke daftar Toko Berhenti Berlangganan.`,
       });
+      await recordActivity('berlangganan', `Menghentikan paket langganan "${data.store.name}"`);
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
@@ -431,6 +795,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         type: 'ok',
         text: `Seluruh data "${deleteTarget.name}" telah dihapus permanen dari penyimpanan.`,
       });
+      await recordActivity('hapus', `Menghapus permanen data toko "${deleteTarget.name}"`);
       setDeleteTarget(null);
       await loadStores(devToken);
       onStoresChanged();
@@ -652,6 +1017,33 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={backupBusy}
+            onClick={handleExportDevBackup}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[#0F4C81] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+            title="Simpan cadangan seluruh data Pengembang ke file"
+          >
+            <Download className="w-4 h-4" />
+            Backup Data
+          </button>
+
+          <label className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            <Upload className="w-4 h-4" />
+            Pulihkan Backup
+            <input
+              type="file"
+              accept="application/json,.json"
+              disabled={backupBusy}
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                handleImportDevBackup(f);
+              }}
+            />
+          </label>
+
+          <button
+            type="button"
             onClick={onBackHome}
             className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
@@ -660,12 +1052,42 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setDevToken(null)}
+            onClick={() => {
+              setDevToken(null);
+              onLogoutDeveloper?.();
+            }}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-4 h-4" />
-            Kunci Pengembang
+            Keluar Pengembang
           </button>
+        </div>
+      </div>
+
+      {/* Developer Device Sync & Last Activity Banner */}
+      <div className="bg-gradient-to-r from-[#EEF5FF] via-white to-[#F4F9FF] rounded-2xl border border-sky-200 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#1D63DC] text-white flex items-center justify-center shrink-0">
+            <HardDrive className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#0F4C81] flex flex-wrap items-center gap-2">
+              <span>Data Pengembang Tersimpan Otomatis di Perangkat Ini</span>
+              {devToken === 'offline-dev' && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-semibold">
+                  Mode Offline
+                </span>
+              )}
+            </p>
+            <p className="text-xs sm:text-sm text-slate-700 mt-0.5 break-words">
+              <span className="font-semibold">Aktivitas Terakhir:</span>{' '}
+              {lastActivity?.lastActivityText || `Membuka menu ${DEV_TAB_LABELS[activeTab]}`}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 text-xs text-slate-600 font-mono shrink-0">
+          <Clock className="w-3.5 h-3.5 text-[#1D63DC]" />
+          <span>{formatDateTimeId(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
         </div>
       </div>
 
@@ -673,10 +1095,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200">
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('pelanggan');
-            setRenewTarget(null);
-          }}
+          onClick={() => handleSelectTab('pelanggan')}
           className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'pelanggan'
               ? 'bg-[#1D63DC] text-white'
@@ -689,10 +1108,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('berlangganan');
-            setRenewTarget(null);
-          }}
+          onClick={() => handleSelectTab('berlangganan')}
           className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'berlangganan'
               ? 'bg-[#1D63DC] text-white'
@@ -705,10 +1121,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('berhenti');
-            setRenewTarget(null);
-          }}
+          onClick={() => handleSelectTab('berhenti')}
           className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'berhenti'
               ? 'bg-[#1D63DC] text-white'
@@ -721,10 +1134,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('iklan');
-            setRenewTarget(null);
-          }}
+          onClick={() => handleSelectTab('iklan')}
           className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'iklan'
               ? 'bg-[#1D63DC] text-white'
@@ -737,10 +1147,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('hapus');
-            setRenewTarget(null);
-          }}
+          onClick={() => handleSelectTab('hapus')}
           className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeTab === 'hapus'
               ? 'bg-red-600 text-white'
@@ -1308,6 +1715,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             title="Iklan Pengembang (10 Video Maks. 60 Detik & 10 Banner Gambar)"
             subtitle="Video (16:9 suara otomatis) tampil di atas dan bawah hero beranda, sedangkan gambar banner tampil di bagian paling bawah beranda bagi toko dengan mode Iklan Pengembang."
             storageMode="server"
+            developerLocalFallback={true}
             videoListEndpoint="/api/dev/ads/videos"
             videoUploadEndpointBase="/api/dev/ads/upload"
             videoDeleteEndpointBase="/api/dev/ads/videos"
@@ -1317,6 +1725,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             authToken={devToken}
             onUnauthorized={() => setDevToken(null)}
             onAdsChanged={() => {
+              recordActivity('iklan', 'Memperbarui media Iklan Pengembang');
+              if (devToken) {
+                loadStores(devToken);
+              }
               onAdsChanged?.();
               onStoresChanged();
             }}

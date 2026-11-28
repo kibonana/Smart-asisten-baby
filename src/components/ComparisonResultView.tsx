@@ -7,6 +7,7 @@ import {
   Crown,
   Loader2,
   RotateCcw,
+  ShoppingBag,
   Star,
   Stethoscope,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface ComparisonResultViewProps {
   selectedProducts: ProductRecord[];
   onBackToCatalog: () => void;
   onRemoveProduct: (product: ProductRecord) => void;
+  onBuyProduct?: (product: ProductRecord) => void;
   onOpenRating: () => void;
 }
 
@@ -31,6 +33,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   selectedProducts,
   onBackToCatalog,
   onRemoveProduct,
+  onBuyProduct,
   onOpenRating,
 }) => {
   const [selectedPriorities, setSelectedPriorities] = useState<string[]>([]);
@@ -303,6 +306,19 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
               <p className="text-sm sm:text-base text-slate-700 leading-relaxed">
                 {result.recommendationReason}
               </p>
+              {recommendedProduct && onBuyProduct && (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    disabled={recommendedProduct.stockQty <= 0}
+                    onClick={() => onBuyProduct(recommendedProduct)}
+                    className="min-h-[46px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <ShoppingBag className="w-4 h-4 shrink-0" />
+                    {recommendedProduct.stockQty <= 0 ? 'Stok Habis' : 'Beli Produk Rekomendasi'}
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 

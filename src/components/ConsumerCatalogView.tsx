@@ -6,6 +6,7 @@ import {
   Info,
   PackageCheck,
   Search,
+  ShoppingBag,
   Sparkles,
   Star,
   X,
@@ -24,10 +25,14 @@ import { ProductVisual } from './ProductVisual';
 interface ConsumerCatalogViewProps {
   store: StorePublicInfo;
   sessionId: string;
+  isBarcodeConsumerMode?: boolean;
   selectedProducts: ProductRecord[];
+  cartCount: number;
   onToggleSelectProduct: (product: ProductRecord) => void;
   onResetSelection: () => void;
   onStartAIComparison: () => void;
+  onBuyProduct: (product: ProductRecord) => void;
+  onOpenCheckout: () => void;
   onOpenRating: () => void;
   onBackHome: () => void;
 }
@@ -72,10 +77,14 @@ const TIER_META: Record<
 export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   store,
   sessionId,
+  isBarcodeConsumerMode = false,
   selectedProducts,
+  cartCount,
   onToggleSelectProduct,
   onResetSelection,
   onStartAIComparison,
+  onBuyProduct,
+  onOpenCheckout,
   onOpenRating,
   onBackHome,
 }) => {
@@ -97,10 +106,35 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     }
 
     let cancelled = false;
-    const loadFromDevice = async () => {
+    const loadProducts = async () => {
       setLoading(true);
       setErrorMsg('');
       try {
+        if (isBarcodeConsumerMode && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          try {
+            const params = new URLSearchParams({
+              storeId: String(store.id),
+              sessionId,
+            });
+            if (activeSearchQuery) {
+              params.set('q', activeSearchQuery);
+            } else if (activeCategory) {
+              params.set('category', activeCategory);
+            }
+            const res = await fetch(`/api/products?${params.toString()}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (!cancelled) {
+                setProducts((data.products || []) as ProductRecord[]);
+                setLoading(false);
+              }
+              return;
+            }
+          } catch {
+            // Fall through to IndexedDB cached products if offline
+          }
+        }
+
         if (activeSearchQuery) {
           const results = await searchDeviceProducts(store.id, activeSearchQuery);
           if (cancelled) return;
@@ -133,11 +167,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       }
     };
 
-    loadFromDevice();
+    loadProducts();
     return () => {
       cancelled = true;
     };
-  }, [store.id, activeCategory, activeSearchQuery, sessionId]);
+  }, [store.id, activeCategory, activeSearchQuery, sessionId, isBarcodeConsumerMode]);
 
   const handleSelectCategory = (slug: CategorySlug) => {
     setActiveSearchQuery('');
@@ -246,12 +280,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             type="button"
             disabled={maxReached}
             onClick={() => onToggleSelectProduct(product)}
-            className={`w-full min-h-[46px] px-4 py-2 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`w-full min-h-[44px] px-4 py-2 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               isSelected
                 ? 'bg-[#1D63DC] text-white hover:bg-[#1754BE]'
                 : maxReached
                   ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                  : 'bg-[#1D63DC] text-white hover:bg-[#1754BE]'
+                  : 'bg-[#EBF3FE] text-[#1D63DC] border border-sky-200 hover:bg-[#DCEAFE]'
             }`}
           >
             {isSelected ? (
@@ -262,8 +296,18 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             ) : maxReached ? (
               'Maksimal 3 Produk'
             ) : (
-              'Pilih'
+              'Pilih untuk Dibandingkan'
             )}
+          </button>
+
+          <button
+            type="button"
+            disabled={outOfStock}
+            onClick={() => onBuyProduct(product)}
+            className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <ShoppingBag className="w-4 h-4 shrink-0" />
+            {outOfStock ? 'Stok Habis' : 'Beli'}
           </button>
         </div>
       </article>
@@ -348,6 +392,17 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               Cari
             </button>
           </form>
+
+          {cartCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenCheckout}
+              className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              Rincian Belanja ({cartCount})
+            </button>
+          )}
 
           <button
             type="button"
@@ -644,19 +699,35 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   </span>
                 </p>
 
-                <button
-                  type="button"
-                  disabled={!selectedIds.has(detailProduct.id) && selectedProducts.length >= 3}
-                  onClick={() => {
-                    onToggleSelectProduct(detailProduct);
-                    setDetailProduct(null);
-                  }}
-                  className="min-h-[48px] px-6 py-3 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] disabled:bg-slate-200 disabled:text-slate-500 text-white font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {selectedIds.has(detailProduct.id)
-                    ? 'Hapus dari Perbandingan'
-                    : 'Pilih untuk Bandingkan'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!selectedIds.has(detailProduct.id) && selectedProducts.length >= 3}
+                    onClick={() => {
+                      onToggleSelectProduct(detailProduct);
+                      setDetailProduct(null);
+                    }}
+                    className="min-h-[48px] px-5 py-3 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 disabled:bg-slate-200 disabled:text-slate-500 text-[#1D63DC] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {selectedIds.has(detailProduct.id)
+                      ? 'Hapus dari Perbandingan'
+                      : 'Pilih untuk Bandingkan'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={detailProduct.stockQty <= 0}
+                    onClick={() => {
+                      const target = detailProduct;
+                      setDetailProduct(null);
+                      onBuyProduct(target);
+                    }}
+                    className="min-h-[48px] px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <ShoppingBag className="w-4 h-4 shrink-0" />
+                    {detailProduct.stockQty <= 0 ? 'Stok Habis' : 'Beli Sekarang'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

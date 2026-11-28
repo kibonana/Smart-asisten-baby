@@ -21,6 +21,14 @@ const STORE_ACTIVITY = 'activityLogs';
 const STORE_SEARCHES = 'searchLogs';
 const STORE_RATINGS = 'ratings';
 
+interface OfflineAuthVerifier {
+  storeId: number;
+  userId: string;
+  salt: string;
+  hash: string;
+  algo: 'pbkdf2' | 'iter-fnv';
+}
+
 interface DeviceMetaRecord {
   key: 'device_binding';
   boundStoreId: number | null;
@@ -30,6 +38,8 @@ interface DeviceMetaRecord {
     videos: AdVideoRecord[];
     banners: AdBannerRecord[];
   };
+  customBackgrounds?: Record<number, string>;
+  offlineAuth?: OfflineAuthVerifier;
   updatedAt: string;
 }
 
@@ -252,9 +262,39 @@ export async function bindDeviceToStore(
     boundStoreId: store.id,
     storeInfo: store,
     seededStoreIds: Array.from(new Set(nextSeededIds)),
+    customBackgrounds: isSwitchingStore ? {} : meta.customBackgrounds || {},
   });
 
   return store;
+}
+
+export async function getDeviceCustomBackground(storeId: number): Promise<string> {
+  const meta = await getDeviceMeta();
+  return meta.customBackgrounds?.[storeId] || '';
+}
+
+export async function saveDeviceCustomBackground(
+  storeId: number,
+  dataUrl: string
+): Promise<void> {
+  const meta = await getDeviceMeta();
+  await saveDeviceMeta({
+    ...meta,
+    customBackgrounds: {
+      ...(meta.customBackgrounds || {}),
+      [storeId]: dataUrl,
+    },
+  });
+}
+
+export async function clearDeviceCustomBackground(storeId: number): Promise<void> {
+  const meta = await getDeviceMeta();
+  const next = { ...(meta.customBackgrounds || {}) };
+  delete next[storeId];
+  await saveDeviceMeta({
+    ...meta,
+    customBackgrounds: next,
+  });
 }
 
 export async function refreshBoundStoreInfo(latestStore: StorePublicInfo): Promise<void> {
@@ -266,6 +306,151 @@ export async function refreshBoundStoreInfo(latestStore: StorePublicInfo): Promi
       storeInfo: latestStore,
     });
   }
+}
+
+async function computeSaltedVerifier(
+  password: string,
+  salt: string,
+  algo: 'pbkdf2' | 'iter-fnv'
+): Promise<string> {
+  if (algo === 'pbkdf2' && typeof crypto !== 'undefined' && crypto.subtle) {
+    const enc = new TextEncoder();
+    const keyMat = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, [
+      'deriveBits',
+    ]);
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(salt),
+        iterations: 50000,
+        hash: 'SHA-256',
+      },
+      keyMat,
+      256
+    );
+    return Array.from(new Uint8Array(bits))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Iterative salted mixing fallback for non-secure contexts
+  let acc = `${salt}:${password}`;
+  for (let round = 0; round < 500; round += 1) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < acc.length; i += 1) {
+      const c = acc.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (c + i) & 0xff;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    acc = `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${salt}`;
+  }
+  return acc;
+}
+
+export async function saveOfflineStoreVerifier(
+  store: StorePublicInfo,
+  plainPassword: string
+): Promise<void> {
+  const randomBytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(randomBytes);
+  } else {
+    for (let i = 0; i < randomBytes.length; i += 1) {
+      randomBytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const salt = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const algo: 'pbkdf2' | 'iter-fnv' =
+    typeof crypto !== 'undefined' && Boolean(crypto.subtle) ? 'pbkdf2' : 'iter-fnv';
+  const hash = await computeSaltedVerifier(plainPassword, salt, algo);
+
+  const meta = await getDeviceMeta();
+  await saveDeviceMeta({
+    ...meta,
+    boundStoreId: store.id,
+    storeInfo: store,
+    offlineAuth: {
+      storeId: store.id,
+      userId: store.userId,
+      salt,
+      hash,
+      algo,
+    },
+  });
+}
+
+export async function verifyOfflineStoreLogin(
+  userId: string,
+  password: string
+): Promise<{ ok: boolean; store?: StorePublicInfo; error?: string }> {
+  const meta = await getDeviceMeta();
+  const verifier = meta.offlineAuth;
+  const store = meta.storeInfo;
+  if (!verifier || !store || store.id !== verifier.storeId) {
+    return {
+      ok: false,
+      error: 'Perangkat sedang offline dan belum memiliki riwayat login toko di perangkat ini.',
+    };
+  }
+  if (verifier.userId.trim().toLowerCase() !== userId.trim().toLowerCase()) {
+    return {
+      ok: false,
+      error: 'User ID tidak cocok dengan toko yang tersimpan di perangkat ini saat offline.',
+    };
+  }
+  const candidate = await computeSaltedVerifier(password, verifier.salt, verifier.algo);
+  if (candidate.length !== verifier.hash.length) {
+    return { ok: false, error: 'Password salah.' };
+  }
+  let diff = 0;
+  for (let i = 0; i < candidate.length; i += 1) {
+    diff |= candidate.charCodeAt(i) ^ verifier.hash.charCodeAt(i);
+  }
+  if (diff !== 0) {
+    return { ok: false, error: 'Password toko salah.' };
+  }
+  if (!store.isSubscriptionValid) {
+    return {
+      ok: false,
+      error: store.blockReason || 'Masa paket toko tidak aktif.',
+    };
+  }
+  return { ok: true, store };
+}
+
+export async function replaceDeviceProductRecord(
+  oldLocalId: number,
+  serverProduct: ProductRecord
+): Promise<void> {
+  const db = await openDeviceDb();
+  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
+  const os = tx.objectStore(STORE_PRODUCTS);
+  if (oldLocalId !== serverProduct.id) {
+    os.delete(oldLocalId);
+  }
+  os.put(serverProduct);
+  await txDone(tx);
+}
+
+export async function syncServerProductsToDevice(
+  storeId: number,
+  serverProducts: ProductRecord[]
+): Promise<void> {
+  const db = await openDeviceDb();
+  const existing = await getAllDeviceProducts(storeId, true);
+  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
+  const os = tx.objectStore(STORE_PRODUCTS);
+  for (const oldItem of existing) {
+    os.delete(oldItem.id);
+  }
+  for (const p of serverProducts) {
+    os.put({ ...p, storeId });
+  }
+  await txDone(tx);
 }
 
 function assignTierLabels(products: ProductRecord[]): ProductRecord[] {
@@ -613,8 +798,23 @@ function splitVideos(videos: AdVideoRecord[]): {
   };
 }
 
-export async function getHomeAdsForDevice(store: StorePublicInfo | null): Promise<HomeAdsPayload> {
+export async function getHomeAdsForDevice(
+  store: StorePublicInfo | null,
+  options?: { preferServer?: boolean }
+): Promise<HomeAdsPayload> {
   revokeDeviceMediaUrls();
+
+  if (options?.preferServer && store?.id) {
+    try {
+      const res = await fetch(`/api/ads/home?storeId=${store.id}`);
+      if (res.ok) {
+        const payload = (await res.json()) as HomeAdsPayload;
+        return payload;
+      }
+    } catch {
+      // Fallback to local device storage if offline
+    }
+  }
 
   if (store && store.adMode === 'store' && store.isAdPackageValid) {
     const [storeVideos, storeBanners] = await Promise.all([
@@ -623,16 +823,29 @@ export async function getHomeAdsForDevice(store: StorePublicInfo | null): Promis
     ]);
     const hasVideoAds = storeVideos.length > 0;
     const hasBannerAds = storeBanners.length > 0;
-    const { topVideos, bottomVideos } = splitVideos(storeVideos);
-    return {
-      hasAds: hasVideoAds || hasBannerAds,
-      hasVideoAds,
-      hasBannerAds,
-      adSource: hasVideoAds || hasBannerAds ? 'store' : 'none',
-      topVideos,
-      bottomVideos,
-      banners: storeBanners,
-    };
+    if (hasVideoAds || hasBannerAds) {
+      const { topVideos, bottomVideos } = splitVideos(storeVideos);
+      return {
+        hasAds: true,
+        hasVideoAds,
+        hasBannerAds,
+        adSource: 'store',
+        topVideos,
+        bottomVideos,
+        banners: storeBanners,
+      };
+    }
+
+    // Fallback: check server store ads (useful if store ads were synced to server or on secondary device)
+    try {
+      const res = await fetch(`/api/ads/home?storeId=${store.id}`);
+      if (res.ok) {
+        const payload = (await res.json()) as HomeAdsPayload;
+        if (payload.hasAds) return payload;
+      }
+    } catch {
+      // Ignore offline error
+    }
   }
 
   // Developer ads mode (or default fallback when adMode === 'developer')
@@ -1030,6 +1243,8 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
       }))
   );
 
+  const customBg = await getDeviceCustomBackground(store.id);
+
   return JSON.stringify(
     {
       format: 'smart-baby-assistant-device-backup-v1',
@@ -1037,6 +1252,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
       storeId: store.id,
       storeName: store.name,
       userId: store.userId,
+      customBackgroundDataUrl: customBg || undefined,
       products: products.filter((p) => p.storeId === store.id),
       adVideos: serializedVideos,
       adBanners: serializedBanners,
@@ -1129,11 +1345,17 @@ export async function importStoreBackupJson(
   await txDone(tx);
 
   const meta = await getDeviceMeta();
+  const restoredBackground =
+    typeof parsed.customBackgroundDataUrl === 'string' &&
+    parsed.customBackgroundDataUrl.startsWith('data:image/')
+      ? { [store.id]: parsed.customBackgroundDataUrl }
+      : {};
   await saveDeviceMeta({
     ...meta,
     boundStoreId: store.id,
     storeInfo: store,
     seededStoreIds: Array.from(new Set([...(meta.seededStoreIds || []), store.id])),
+    customBackgrounds: restoredBackground,
   });
 
   return {

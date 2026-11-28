@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Lock, WifiOff } from 'lucide-react';
+import { AlertTriangle, Loader2, Lock, LogOut, WifiOff } from 'lucide-react';
+import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ComparisonResultView } from './components/ComparisonResultView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
+import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView } from './components/LandingView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
@@ -10,22 +12,54 @@ import { StaffPortalView } from './components/StaffPortalView';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   bindDeviceToStore,
+  getDeviceCustomBackground,
   getDeviceMeta,
   getHomeAdsForDevice,
   hasDeviceSessionRated,
   logDeviceActivity,
   refreshBoundStoreInfo,
   revokeDeviceMediaUrls,
+  syncServerProductsToDevice,
 } from './storage/deviceStoreDb';
-import type { HomeAdsPayload, ProductRecord, StorePublicInfo } from './types';
+import type {
+  CartItem,
+  CustomerOrderInfo,
+  HomeAdsPayload,
+  ProductRecord,
+  StorePublicInfo,
+} from './types';
 
-type AppView = 'landing' | 'catalog' | 'compare' | 'rating' | 'staff' | 'developer';
+type AppView =
+  | 'login'
+  | 'landing'
+  | 'catalog'
+  | 'compare'
+  | 'checkout'
+  | 'rating'
+  | 'staff'
+  | 'developer';
 
 function createSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
   return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getBarcodeStoreIdFromUrl(): number | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawQuery = params.get('b') || params.get('toko');
+  if (rawQuery) {
+    const parsed = Number(rawQuery);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  const pathMatch = window.location.pathname.match(/^\/toko\/(\d+)\/?$/i);
+  if (pathMatch) {
+    const parsedPath = Number(pathMatch[1]);
+    if (Number.isInteger(parsedPath) && parsedPath > 0) return parsedPath;
+  }
+  return null;
 }
 
 const EMPTY_HOME_ADS: HomeAdsPayload = {
@@ -40,70 +74,145 @@ const EMPTY_HOME_ADS: HomeAdsPayload = {
 
 export default function App() {
   const isOnline = useOnlineStatus();
-  const [view, setView] = useState<AppView>('landing');
+  const [barcodeStoreId] = useState<number | null>(() => getBarcodeStoreIdFromUrl());
+  const isBarcodeConsumerMode = barcodeStoreId !== null;
+
+  const [view, setView] = useState<AppView>(() => (barcodeStoreId !== null ? 'landing' : 'login'));
   const [selectedStore, setSelectedStore] = useState<StorePublicInfo | null>(null);
+  const [lastBoundStoreName, setLastBoundStoreName] = useState<string | null>(null);
+  const [initialDevToken, setInitialDevToken] = useState<string | null>(null);
+  const [barcodeBootLoading, setBarcodeBootLoading] = useState<boolean>(isBarcodeConsumerMode);
+  const [barcodeBootError, setBarcodeBootError] = useState('');
+
   const [homeAds, setHomeAds] = useState<HomeAdsPayload>(EMPTY_HOME_ADS);
   const [sessionId, setSessionId] = useState<string>(() => createSessionId());
   const [selectedProducts, setSelectedProducts] = useState<ProductRecord[]>([]);
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(null);
   const [alreadyRated, setAlreadyRated] = useState(false);
+  const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
 
-  const loadStoresAndBind = useCallback(async () => {
-    const meta = await getDeviceMeta().catch(() => null);
-    if (meta?.storeInfo) {
-      setSelectedStore(meta.storeInfo);
-    }
-
-    const urlToko =
-      typeof window !== 'undefined'
-        ? Number(new URLSearchParams(window.location.search).get('toko'))
-        : 0;
-
-    try {
-      const res = await fetch('/api/stores');
-      const data = await res.json();
-      if (!res.ok) return;
-      const list = (data.stores || []) as StorePublicInfo[];
-
-      let targetStore: StorePublicInfo | null = null;
-      if (meta?.boundStoreId) {
-        // Keep device bound to its own store (Toko A stays Toko A, Toko B stays Toko B)
-        targetStore = list.find((s) => s.id === meta.boundStoreId) || meta.storeInfo || null;
-        if (targetStore) {
-          await refreshBoundStoreInfo(targetStore);
-        }
-      } else {
-        targetStore =
-          (Number.isInteger(urlToko) && urlToko > 0
-            ? list.find((s) => s.id === urlToko)
-            : undefined) ||
-          list.find((s) => s.isSubscriptionValid) ||
-          list[0] ||
-          null;
-        if (targetStore) {
-          await bindDeviceToStore(targetStore, { seedFromServerIfEmpty: true });
+  const syncStoreBackground = useCallback(
+    async (storeId: number, preferServer = false) => {
+      if (preferServer) {
+        try {
+          const res = await fetch(`/api/stores/${storeId}/background`);
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data.backgroundUrl === 'string') {
+              setCustomBackgroundUrl(data.backgroundUrl);
+              return;
+            }
+          }
+        } catch {
+          // Offline fallback below
         }
       }
-
-      if (targetStore) {
-        setSelectedStore(targetStore);
+      try {
+        const localBg = await getDeviceCustomBackground(storeId);
+        if (localBg) {
+          setCustomBackgroundUrl(localBg);
+          return;
+        }
+        if (!preferServer) {
+          const res = await fetch(`/api/stores/${storeId}/background`);
+          if (res.ok) {
+            const data = await res.json();
+            setCustomBackgroundUrl(typeof data.backgroundUrl === 'string' ? data.backgroundUrl : '');
+            return;
+          }
+        }
+        setCustomBackgroundUrl('');
+      } catch {
+        setCustomBackgroundUrl('');
       }
-    } catch {
-      // Offline fallback already loaded from device meta
-    }
-  }, []);
+    },
+    []
+  );
+
+  // Initialize either barcode consumer mode (?b=<storeId>) or load local bound store hint for login screen
+  useEffect(() => {
+    let cancelled = false;
+
+    const boot = async () => {
+      if (barcodeStoreId !== null) {
+        setBarcodeBootLoading(true);
+        setBarcodeBootError('');
+        try {
+          const res = await fetch(`/api/stores/${barcodeStoreId}`);
+          const data = await res.json();
+          if (!res.ok || !data?.store) {
+            throw new Error(data?.error || 'Toko dari barcode ini tidak ditemukan.');
+          }
+          const store = data.store as StorePublicInfo;
+          if (!cancelled) {
+            setSelectedStore(store);
+          }
+
+          // Cache products locally too so consumer gets smooth browsing even if signal flickers
+          try {
+            const prodRes = await fetch(`/api/products?storeId=${store.id}`);
+            if (prodRes.ok) {
+              const prodData = await prodRes.json();
+              if (Array.isArray(prodData.products)) {
+                await bindDeviceToStore(store, { seedFromServerIfEmpty: false });
+                await syncServerProductsToDevice(store.id, prodData.products as ProductRecord[]);
+              }
+            }
+          } catch {
+            // Keep working with whatever is cached or live fetch
+          }
+
+          await syncStoreBackground(store.id, true);
+        } catch (err: any) {
+          if (!cancelled) {
+            // Offline fallback if same store was previously cached on this device
+            const meta = await getDeviceMeta().catch(() => null);
+            if (meta?.storeInfo && meta.storeInfo.id === barcodeStoreId) {
+              setSelectedStore(meta.storeInfo);
+              await syncStoreBackground(meta.storeInfo.id, false);
+            } else {
+              setBarcodeBootError(
+                err?.message || 'Gagal memuat toko dari barcode. Periksa koneksi internet Anda.'
+              );
+            }
+          }
+        } finally {
+          if (!cancelled) {
+            setBarcodeBootLoading(false);
+          }
+        }
+        return;
+      }
+
+      // Normal app startup: read local device binding metadata so last store info persists across reboots
+      const meta = await getDeviceMeta().catch(() => null);
+      if (cancelled) return;
+      if (meta?.storeInfo) {
+        setLastBoundStoreName(meta.storeInfo.name);
+        const bg = await getDeviceCustomBackground(meta.storeInfo.id).catch(() => '');
+        if (!cancelled && bg) {
+          setCustomBackgroundUrl(bg);
+        }
+      }
+    };
+
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [barcodeStoreId, syncStoreBackground]);
 
   const loadHomeAds = useCallback(async () => {
     try {
-      const payload = await getHomeAdsForDevice(selectedStore);
+      const payload = await getHomeAdsForDevice(selectedStore, {
+        preferServer: isBarcodeConsumerMode,
+      });
       setHomeAds(payload);
     } catch {
       setHomeAds(EMPTY_HOME_ADS);
     }
-  }, [selectedStore]);
-
-  useEffect(() => {
-    loadStoresAndBind();
-  }, [loadStoresAndBind]);
+  }, [selectedStore, isBarcodeConsumerMode]);
 
   useEffect(() => {
     loadHomeAds();
@@ -112,14 +221,12 @@ export default function App() {
     };
   }, [loadHomeAds]);
 
-  // Persist bound store ID in URL query
   useEffect(() => {
-    if (selectedStore?.id && typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('toko', String(selectedStore.id));
-      window.history.replaceState({}, '', url.toString());
+    if (!selectedStore?.id) {
+      return;
     }
-  }, [selectedStore?.id]);
+    syncStoreBackground(selectedStore.id, isBarcodeConsumerMode);
+  }, [selectedStore?.id, isBarcodeConsumerMode, syncStoreBackground]);
 
   // Log consumer session start in device IndexedDB
   useEffect(() => {
@@ -137,6 +244,32 @@ export default function App() {
       .catch(() => {});
   }, [selectedStore, sessionId]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (isBarcodeConsumerMode && selectedStore?.name) {
+      document.title = `${selectedStore.name} — Smart Baby Assistant`;
+    } else {
+      document.title = 'Smart Baby Assistant — Asisten Belanja Digital Toko Bayi';
+    }
+  }, [isBarcodeConsumerMode, selectedStore?.name]);
+
+  const refreshActiveStoreFromServer = useCallback(async () => {
+    if (!selectedStore?.id) return;
+    try {
+      const res = await fetch(`/api/stores/${selectedStore.id}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.store) {
+        const latest = data.store as StorePublicInfo;
+        await refreshBoundStoreInfo(latest);
+        setSelectedStore(latest);
+        setLastBoundStoreName(latest.name);
+      }
+    } catch {
+      // Keep local device store info if offline
+    }
+  }, [selectedStore?.id]);
+
   const handleToggleSelectProduct = (product: ProductRecord) => {
     setSelectedProducts((prev) => {
       const exists = prev.some((p) => p.id === product.id);
@@ -150,10 +283,51 @@ export default function App() {
     });
   };
 
+  const handleBuyProduct = (product: ProductRecord) => {
+    setCartItems((prev) => {
+      const existing = prev.find((item) => item.product.id === product.id);
+      if (existing) {
+        const maxQty = Math.max(1, product.stockQty || 1);
+        return prev.map((item) =>
+          item.product.id === product.id
+            ? { ...item, quantity: Math.min(maxQty, item.quantity + 1) }
+            : item
+        );
+      }
+      return [...prev, { product, quantity: 1 }];
+    });
+    setView('checkout');
+  };
+
+  const handleUpdateCartQuantity = (productId: number, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((item) => {
+          if (item.product.id !== productId) return item;
+          const maxQty = Math.max(1, item.product.stockQty || 1);
+          const nextQty = Math.min(maxQty, item.quantity + delta);
+          return { ...item, quantity: nextQty };
+        })
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveCartItem = (productId: number) => {
+    setCartItems((prev) => prev.filter((item) => item.product.id !== productId));
+  };
+
+  const handleCompleteCheckoutToRating = useCallback(() => {
+    setCartItems([]);
+    setCustomerOrderInfo(null);
+    setView('rating');
+  }, []);
+
   const handleResetKioskSession = () => {
     const nextSessionId = createSessionId();
     setSessionId(nextSessionId);
     setSelectedProducts([]);
+    setCartItems([]);
+    setCustomerOrderInfo(null);
     setAlreadyRated(false);
     setView('landing');
   };
@@ -166,25 +340,137 @@ export default function App() {
     setView(targetView);
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#F6F9FC] text-slate-900">
-      {/* Top Bar Contract: Zone 1 (Brand) — Zone 2 (Nav Links) — Zone 3 (PWA Install + Action + Pengembang) */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 h-16 flex items-center justify-between gap-3 sm:gap-6">
-          <button
-            type="button"
-            onClick={() => setView('landing')}
-            className="font-display text-base sm:text-xl font-bold tracking-tight text-[#0F4C81] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Smart Baby Assistant
-          </button>
+  const handleLogoutToLogin = () => {
+    setSelectedProducts([]);
+    setCartItems([]);
+    setCustomerOrderInfo(null);
+    setInitialDevToken(null);
+    setView('login');
+  };
 
-          <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium text-slate-600">
+  return (
+    <div
+      className={`relative min-h-screen flex flex-col text-slate-900 ${
+        customBackgroundUrl ? '' : 'bg-[#F6F9FC]'
+      }`}
+    >
+      {customBackgroundUrl && (
+        <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
+          <img src={customBackgroundUrl} alt="" className="w-full h-full object-cover" />
+          <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px]" />
+        </div>
+      )}
+
+      {/* Top Navigation Bar (Hidden on startup login screen) */}
+      {view !== 'login' && (
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+          <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-16 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
               onClick={() => setView('landing')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                view === 'landing' ? 'text-[#1D63DC] font-semibold' : ''
+              className="text-left cursor-pointer shrink-0 min-w-0"
+            >
+              <span className="block font-display text-base sm:text-xl font-bold tracking-tight text-[#0F4C81] whitespace-nowrap leading-tight">
+                {isBarcodeConsumerMode && selectedStore?.name
+                  ? selectedStore.name
+                  : 'Smart Baby Assistant'}
+              </span>
+              {isBarcodeConsumerMode && selectedStore?.name && (
+                <span className="block text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+                  Smart Baby Assistant
+                </span>
+              )}
+            </button>
+
+            <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium text-slate-600">
+              <button
+                type="button"
+                onClick={() => setView('landing')}
+                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'landing' ? 'text-[#1D63DC] font-semibold' : ''
+                }`}
+              >
+                Beranda
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGuardConsumerNav('catalog')}
+                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'catalog' ? 'text-[#1D63DC] font-semibold' : ''
+                }`}
+              >
+                Katalog Produk
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGuardConsumerNav('rating')}
+                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'rating' ? 'text-[#1D63DC] font-semibold' : ''
+                }`}
+              >
+                Penilaian Aplikasi
+              </button>
+              {!isBarcodeConsumerMode && (
+                <button
+                  type="button"
+                  onClick={() => setView('staff')}
+                  className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    view === 'staff' ? 'text-[#1D63DC] font-semibold' : ''
+                  }`}
+                >
+                  Pegawai Toko
+                </button>
+              )}
+            </nav>
+
+            <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+              <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={() => handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog')}
+                className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {view === 'catalog' ? 'Beri Penilaian' : 'Belanja Sekarang'}
+              </button>
+
+              {!isBarcodeConsumerMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setView('developer')}
+                    className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-lg ${
+                      view === 'developer'
+                        ? 'text-slate-900 bg-slate-100 font-semibold'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                    title="Akses Pengembang (Terkunci)"
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span className="hidden sm:inline">Pengembang</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLogoutToLogin}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-lg"
+                    title="Keluar ke Menu Login"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Keluar</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile Quick Navigation Strip (Adapts cleanly for HP / Barcode scans) */}
+          <div className="flex md:hidden items-center justify-around border-t border-slate-100 bg-white px-2 py-1.5 text-xs font-medium text-slate-600">
+            <button
+              type="button"
+              onClick={() => setView('landing')}
+              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                view === 'landing' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
               }`}
             >
               Beranda
@@ -192,104 +478,40 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleGuardConsumerNav('catalog')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                view === 'catalog' ? 'text-[#1D63DC] font-semibold' : ''
+              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                view === 'catalog' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
               }`}
             >
-              Katalog Produk
+              Katalog
             </button>
             <button
               type="button"
               onClick={() => handleGuardConsumerNav('rating')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                view === 'rating' ? 'text-[#1D63DC] font-semibold' : ''
+              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                view === 'rating' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
               }`}
             >
-              Penilaian Aplikasi
+              Penilaian
             </button>
-            <button
-              type="button"
-              onClick={() => setView('staff')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                view === 'staff' ? 'text-[#1D63DC] font-semibold' : ''
-              }`}
-            >
-              Pegawai Toko
-            </button>
-          </nav>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <PWAInstallButton />
-
-            <button
-              type="button"
-              onClick={() => handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog')}
-              className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {view === 'catalog' ? 'Beri Penilaian' : 'Belanja Sekarang'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setView('developer')}
-              className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-lg ${
-                view === 'developer'
-                  ? 'text-slate-900 bg-slate-100 font-semibold'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-              title="Akses Pengembang (Terkunci)"
-            >
-              <Lock className="w-3 h-3" />
-              <span className="hidden sm:inline">Pengembang</span>
-            </button>
+            {!isBarcodeConsumerMode && (
+              <button
+                type="button"
+                onClick={() => setView('staff')}
+                className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                  view === 'staff' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
+                }`}
+              >
+                Pegawai
+              </button>
+            )}
           </div>
-        </div>
-
-        {/* Mobile Quick Navigation Strip for HP screens */}
-        <div className="flex md:hidden items-center justify-around border-t border-slate-100 bg-white px-2 py-1.5 text-xs font-medium text-slate-600">
-          <button
-            type="button"
-            onClick={() => setView('landing')}
-            className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-              view === 'landing' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
-            }`}
-          >
-            Beranda
-          </button>
-          <button
-            type="button"
-            onClick={() => handleGuardConsumerNav('catalog')}
-            className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-              view === 'catalog' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
-            }`}
-          >
-            Katalog
-          </button>
-          <button
-            type="button"
-            onClick={() => handleGuardConsumerNav('rating')}
-            className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-              view === 'rating' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
-            }`}
-          >
-            Penilaian
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('staff')}
-            className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-              view === 'staff' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
-            }`}
-          >
-            Pegawai
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
 
       {!isOnline && (
         <div
           role="status"
-          className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-medium text-amber-900 flex items-center justify-center gap-2"
+          className="relative z-20 bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-medium text-amber-900 flex items-center justify-center gap-2"
         >
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -299,11 +521,52 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1">
-        {view === 'landing' && (
+      <div className="relative z-10 flex-1">
+        {view === 'login' && !isBarcodeConsumerMode && (
+          <InitialLoginView
+            isOnline={isOnline}
+            lastBoundStoreName={lastBoundStoreName}
+            onStoreLoginSuccess={(store) => {
+              setSelectedStore(store);
+              setLastBoundStoreName(store.name);
+              setSelectedProducts([]);
+              setCartItems([]);
+              setCustomerOrderInfo(null);
+              setSessionId(createSessionId());
+              setAlreadyRated(false);
+              setView('landing');
+            }}
+            onDeveloperLoginSuccess={(token) => {
+              setInitialDevToken(token);
+              setView('developer');
+            }}
+          />
+        )}
+
+        {isBarcodeConsumerMode && barcodeBootLoading && (
+          <main className="max-w-md mx-auto px-4 py-16 text-center space-y-3">
+            <Loader2 className="w-8 h-8 text-[#1D63DC] animate-spin mx-auto" />
+            <p className="text-sm font-medium text-slate-700">Membuka katalog toko...</p>
+          </main>
+        )}
+
+        {isBarcodeConsumerMode && !barcodeBootLoading && barcodeBootError && (
+          <main className="max-w-md mx-auto px-4 py-16">
+            <div className="bg-white rounded-3xl border border-red-200 p-6 text-center space-y-3 shadow-sm">
+              <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
+              <h1 className="font-display text-lg font-bold text-slate-900">
+                Toko Tidak Dapat Dibuka
+              </h1>
+              <p className="text-sm text-slate-600">{barcodeBootError}</p>
+            </div>
+          </main>
+        )}
+
+        {view === 'landing' && (!isBarcodeConsumerMode || (!barcodeBootLoading && !barcodeBootError)) && (
           <LandingView
             selectedStore={selectedStore}
             homeAds={homeAds}
+            isBarcodeConsumerMode={isBarcodeConsumerMode}
             onSelectConsumer={() => handleGuardConsumerNav('catalog')}
             onSelectStaff={() => {
               if (!selectedStore || !selectedStore.isSubscriptionValid) return;
@@ -316,10 +579,14 @@ export default function App() {
           <ConsumerCatalogView
             store={selectedStore}
             sessionId={sessionId}
+            isBarcodeConsumerMode={isBarcodeConsumerMode}
             selectedProducts={selectedProducts}
+            cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
             onToggleSelectProduct={handleToggleSelectProduct}
             onResetSelection={() => setSelectedProducts([])}
             onStartAIComparison={() => setView('compare')}
+            onBuyProduct={handleBuyProduct}
+            onOpenCheckout={() => setView('checkout')}
             onOpenRating={() => setView('rating')}
             onBackHome={() => setView('landing')}
           />
@@ -332,7 +599,21 @@ export default function App() {
             selectedProducts={selectedProducts}
             onBackToCatalog={() => setView('catalog')}
             onRemoveProduct={handleToggleSelectProduct}
+            onBuyProduct={handleBuyProduct}
             onOpenRating={() => setView('rating')}
+          />
+        )}
+
+        {view === 'checkout' && selectedStore && selectedStore.isSubscriptionValid && (
+          <CheckoutReceiptView
+            store={selectedStore}
+            cartItems={cartItems}
+            customerInfo={customerOrderInfo}
+            onSaveCustomerInfo={setCustomerOrderInfo}
+            onUpdateQuantity={handleUpdateCartQuantity}
+            onRemoveItem={handleRemoveCartItem}
+            onAddMoreProducts={() => setView('catalog')}
+            onCompleteToRating={handleCompleteCheckoutToRating}
           />
         )}
 
@@ -348,24 +629,51 @@ export default function App() {
           />
         )}
 
-        {view === 'staff' && (
+        {view === 'staff' && !isBarcodeConsumerMode && (
           <StaffPortalView
             selectedStore={selectedStore}
             onBackHome={() => setView('landing')}
             onStoreAuthenticated={(store) => {
               setSelectedStore(store);
+              setLastBoundStoreName(store.name);
               setSelectedProducts([]);
+              setCartItems([]);
+              setCustomerOrderInfo(null);
               setSessionId(createSessionId());
               setAlreadyRated(false);
             }}
             onAdsChanged={loadHomeAds}
+            onBackgroundChanged={setCustomBackgroundUrl}
           />
         )}
 
-        {view === 'developer' && (
+        {view === 'developer' && !isBarcodeConsumerMode && (
           <DeveloperPortalView
-            onBackHome={() => setView('landing')}
-            onStoresChanged={loadStoresAndBind}
+            initialDevToken={initialDevToken}
+            onBackHome={() => {
+              if (selectedStore) {
+                setView('landing');
+              } else {
+                setView('login');
+              }
+            }}
+            onLogoutDeveloper={() => {
+              setInitialDevToken(null);
+              setView('login');
+            }}
+            onStoresChanged={async (newlyRegisteredStore) => {
+              if (newlyRegisteredStore) {
+                const bound = await bindDeviceToStore(newlyRegisteredStore, {
+                  seedFromServerIfEmpty: true,
+                });
+                setSelectedStore(bound);
+                setLastBoundStoreName(bound.name);
+                setSelectedProducts([]);
+                setCartItems([]);
+                setCustomerOrderInfo(null);
+              }
+              await refreshActiveStoreFromServer();
+            }}
             onAdsChanged={loadHomeAds}
           />
         )}

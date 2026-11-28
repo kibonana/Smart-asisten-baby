@@ -25,6 +25,7 @@ export interface StorePublicInfo {
   userId: string;
   name: string;
   isActive: boolean;
+  isRegistered?: boolean;
   isSubscriptionValid: boolean;
   subscriptionPlan: SubscriptionPlanId | null;
   subscriptionEndAt: string | null;
@@ -121,6 +122,16 @@ export interface ProductRecord {
   priceTier?: PriceTier;
 }
 
+export interface CartItem {
+  product: ProductRecord;
+  quantity: number;
+}
+
+export interface CustomerOrderInfo {
+  customerName: string;
+  whatsappNumber: string;
+}
+
 export interface ProductComparisonItemAnalysis {
   productId: number;
   productName: string;
@@ -208,3 +219,33 @@ export interface DashboardReport {
     compareCount: number;
   }>;
 }
+
+export type DevTab = 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
+
+export interface DeveloperStateRecord {
+  lastTab: DevTab;
+  lastActivityText: string;
+  lastUpdatedAt: string;
+}
+
+export interface DeveloperStoreBackupRow {
+  id: number;
+  store_code: string;
+  user_id: string;
+  name: string;
+  staff_password_hash: string;
+  is_active: number;
+  is_registered: number;
+  subscription_plan: string | null;
+  subscription_price: number;
+  subscription_start_at: string | null;
+  subscription_end_at: string | null;
+  ad_mode: string;
+  ad_plan: string | null;
+  ad_price: number;
+  ad_start_at: string | null;
+  ad_end_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+

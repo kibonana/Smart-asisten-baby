@@ -35,6 +35,7 @@ const DB_PATH = path.join(DATA_DIR, 'smart_baby.db');
 const db = new Database(DB_PATH);
 
 db.pragma('journal_mode = WAL');
+db.pragma('busy_timeout = 5000');
 db.pragma('synchronous = FULL');
 db.pragma('foreign_keys = ON');
 
@@ -121,6 +122,13 @@ export function initDatabase(): void {
       password_hash TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS developer_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      last_tab TEXT NOT NULL DEFAULT 'pelanggan',
+      last_activity_text TEXT NOT NULL DEFAULT '',
+      last_updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   // Safe incremental column upgrades on existing stores table
@@ -139,6 +147,13 @@ export function initDatabase(): void {
   if (!hasColumn('stores', 'ad_end_at')) {
     db.exec(`ALTER TABLE stores ADD COLUMN ad_end_at TEXT;`);
   }
+  if (!hasColumn('stores', 'is_registered')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN is_registered INTEGER NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE stores SET is_registered = 1 WHERE LOWER(user_id) != 'toko01';`);
+  }
+  if (!hasColumn('stores', 'custom_background')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN custom_background TEXT NOT NULL DEFAULT '';`);
+  }
 
   // Seed developer auth hash if absent
   const devRow = db.prepare(`SELECT id FROM developer_auth WHERE id = 1`).get();
@@ -146,6 +161,14 @@ export function initDatabase(): void {
     db.prepare(`INSERT INTO developer_auth (id, password_hash) VALUES (1, ?)`).run(
       INITIAL_DEV_PASSWORD_HASH
     );
+  }
+
+  // Seed developer last activity state row if absent
+  const devStateRow = db.prepare(`SELECT id FROM developer_state WHERE id = 1`).get();
+  if (!devStateRow) {
+    db.prepare(
+      `INSERT INTO developer_state (id, last_tab, last_activity_text, last_updated_at) VALUES (1, 'pelanggan', '', ?)`
+    ).run(new Date().toISOString());
   }
 
   // Check if legacy single-store tables exist without store_id
@@ -914,6 +937,7 @@ function mapStorePublic(row: any): StorePublicInfo {
     userId: row.user_id,
     name: row.name,
     isActive: Boolean(row.is_active),
+    isRegistered: Boolean(row.is_registered),
     isSubscriptionValid: check.valid,
     subscriptionPlan: (row.subscription_plan as SubscriptionPlanId) || null,
     subscriptionEndAt: row.subscription_end_at || null,
@@ -942,7 +966,7 @@ function mapStoreAdmin(row: any): StoreAdminRecord {
 export function listPublicStores(): StorePublicInfo[] {
   const rows = db
     .prepare(
-      `SELECT id, user_id, name, is_active, subscription_plan, subscription_end_at,
+      `SELECT id, user_id, name, is_active, is_registered, subscription_plan, subscription_end_at,
               ad_mode, ad_plan, ad_end_at
        FROM stores
        ORDER BY id ASC`
@@ -966,6 +990,22 @@ export function listAllStoresForAdmin(): StoreAdminRecord[] {
 export function getStoreById(storeId: number): StorePublicInfo | null {
   const row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId);
   return row ? mapStorePublic(row) : null;
+}
+
+export function getStoreCustomBackground(storeId: number): string {
+  const row = db
+    .prepare(`SELECT custom_background FROM stores WHERE id = ?`)
+    .get(storeId) as { custom_background?: string } | undefined;
+  return row?.custom_background || '';
+}
+
+export function setStoreCustomBackground(storeId: number, backgroundUrl: string): boolean {
+  const info = db
+    .prepare(
+      `UPDATE stores SET custom_background = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+    )
+    .run(backgroundUrl, storeId);
+  return info.changes > 0;
 }
 
 export function verifyStoreStaffLogin(
@@ -1023,9 +1063,9 @@ export function registerStoreWithPlan(input: {
   const info = db
     .prepare(
       `INSERT INTO stores (
-        store_code, user_id, name, staff_password_hash, is_active,
+        store_code, user_id, name, staff_password_hash, is_active, is_registered,
         subscription_plan, subscription_price, subscription_start_at, subscription_end_at
-      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
     )
     .run(
       storeCode,
@@ -1072,7 +1112,7 @@ export function updateStoreDetails(
 
   db.prepare(
     `UPDATE stores
-     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = ?,
+     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = ?, is_registered = 1,
          updated_at = datetime('now', 'localtime')
      WHERE id = ?`
   ).run(input.name.trim(), cleanUser, passwordHash, isActive, storeId);
@@ -1156,7 +1196,7 @@ export function renewStoreSubscription(
   // ONLY updates store details & subscription dates — preserves 100% of products, inventory, photos, logs!
   db.prepare(
     `UPDATE stores
-     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = 1,
+     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = 1, is_registered = 1,
          subscription_plan = ?, subscription_price = ?,
          subscription_start_at = ?, subscription_end_at = ?,
          updated_at = datetime('now', 'localtime')
@@ -2140,4 +2180,155 @@ export function getDashboardReport(
     },
     productReport,
   };
+}
+
+// --- DEVELOPER LAST ACTIVITY STATE & DEVICE SYNC HELPERS ---
+
+const VALID_DEV_TABS = new Set(['pelanggan', 'berlangganan', 'berhenti', 'iklan', 'hapus']);
+
+export interface DeveloperStateRecord {
+  lastTab: 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
+  lastActivityText: string;
+  lastUpdatedAt: string;
+}
+
+export function getDeveloperState(): DeveloperStateRecord {
+  const row = db
+    .prepare(`SELECT last_tab, last_activity_text, last_updated_at FROM developer_state WHERE id = 1`)
+    .get() as { last_tab?: string; last_activity_text?: string; last_updated_at?: string } | undefined;
+
+  const rawTab = String(row?.last_tab || 'pelanggan');
+  const lastTab = VALID_DEV_TABS.has(rawTab)
+    ? (rawTab as DeveloperStateRecord['lastTab'])
+    : 'pelanggan';
+
+  return {
+    lastTab,
+    lastActivityText: row?.last_activity_text || '',
+    lastUpdatedAt: row?.last_updated_at || new Date().toISOString(),
+  };
+}
+
+export function updateDeveloperState(input: {
+  lastTab?: string;
+  lastActivityText?: string;
+  lastUpdatedAt?: string;
+}): DeveloperStateRecord {
+  const current = getDeveloperState();
+  const nextTab =
+    input.lastTab && VALID_DEV_TABS.has(input.lastTab)
+      ? (input.lastTab as DeveloperStateRecord['lastTab'])
+      : current.lastTab;
+  const nextActivity =
+    typeof input.lastActivityText === 'string'
+      ? input.lastActivityText.trim().slice(0, 400)
+      : current.lastActivityText;
+  const nextUpdated =
+    typeof input.lastUpdatedAt === 'string' && input.lastUpdatedAt.trim()
+      ? input.lastUpdatedAt.trim()
+      : new Date().toISOString();
+
+  db.prepare(
+    `UPDATE developer_state
+     SET last_tab = ?, last_activity_text = ?, last_updated_at = ?
+     WHERE id = 1`
+  ).run(nextTab, nextActivity, nextUpdated);
+
+  return getDeveloperState();
+}
+
+export interface DeveloperStoreBackupRow {
+  id: number;
+  store_code: string;
+  user_id: string;
+  name: string;
+  staff_password_hash: string;
+  is_active: number;
+  is_registered: number;
+  subscription_plan: string | null;
+  subscription_price: number;
+  subscription_start_at: string | null;
+  subscription_end_at: string | null;
+  ad_mode: string;
+  ad_plan: string | null;
+  ad_price: number;
+  ad_start_at: string | null;
+  ad_end_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function exportDeveloperStoreBackupRows(): DeveloperStoreBackupRow[] {
+  return db
+    .prepare(
+      `SELECT id, store_code, user_id, name, staff_password_hash, is_active, is_registered,
+              subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
+              ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
+       FROM stores
+       WHERE is_registered = 1
+       ORDER BY id ASC`
+    )
+    .all() as DeveloperStoreBackupRow[];
+}
+
+export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): number {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  let restoredCount = 0;
+
+  const upsertStmt = db.prepare(`
+    INSERT INTO stores (
+      store_code, user_id, name, staff_password_hash, is_active, is_registered,
+      subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
+      ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      name = excluded.name,
+      staff_password_hash = excluded.staff_password_hash,
+      is_active = excluded.is_active,
+      is_registered = excluded.is_registered,
+      subscription_plan = excluded.subscription_plan,
+      subscription_price = excluded.subscription_price,
+      subscription_start_at = excluded.subscription_start_at,
+      subscription_end_at = excluded.subscription_end_at,
+      ad_mode = excluded.ad_mode,
+      ad_plan = excluded.ad_plan,
+      ad_price = excluded.ad_price,
+      ad_start_at = excluded.ad_start_at,
+      ad_end_at = excluded.ad_end_at,
+      updated_at = excluded.updated_at
+  `);
+
+  const runRestore = db.transaction(() => {
+    for (const r of rows) {
+      if (!r || typeof r.user_id !== 'string' || !r.user_id.trim() || typeof r.name !== 'string') {
+        continue;
+      }
+      if (typeof r.staff_password_hash !== 'string' || !r.staff_password_hash.includes(':')) {
+        continue;
+      }
+      upsertStmt.run(
+        String(r.store_code || `S-${crypto.randomUUID().slice(0, 8)}`),
+        r.user_id.trim(),
+        r.name.trim(),
+        r.staff_password_hash,
+        r.is_active ? 1 : 0,
+        1,
+        r.subscription_plan || null,
+        Number(r.subscription_price) || 0,
+        r.subscription_start_at || null,
+        r.subscription_end_at || null,
+        String(r.ad_mode || 'none'),
+        r.ad_plan || null,
+        Number(r.ad_price) || 0,
+        r.ad_start_at || null,
+        r.ad_end_at || null,
+        r.created_at || new Date().toISOString(),
+        r.updated_at || new Date().toISOString()
+      );
+      restoredCount += 1;
+    }
+  });
+
+  runRestore();
+  return restoredCount;
 }
