@@ -1,0 +1,132 @@
+import type { CategoryInfo, CategorySlug, SubscriptionPlanOption } from '../types';
+
+export const CATEGORIES: CategoryInfo[] = [
+  {
+    slug: 'botol-susu',
+    name: 'Botol Susu',
+    subtitle: 'Botol PP, silikon & sistem anti-kolik',
+    imageUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
+  },
+  {
+    slug: 'susu-bayi',
+    name: 'Susu Bayi',
+    subtitle: 'Formula tahap 1, lanjutan & nutrisi khusus',
+    imageUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
+  },
+  {
+    slug: 'popok',
+    name: 'Popok',
+    subtitle: 'Popok celana & perekat daya serap tinggi',
+    imageUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
+  },
+  {
+    slug: 'skincare-bayi',
+    name: 'Skincare Bayi',
+    subtitle: 'Losion, krim ruam & perawatan kulit lembut',
+    imageUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
+  },
+  {
+    slug: 'dot-bayi',
+    name: 'Dot Bayi',
+    subtitle: 'Dot peristaltik, orthodontic & aliran khusus',
+  },
+  {
+    slug: 'perlengkapan-makan',
+    name: 'Perlengkapan Makan Bayi',
+    subtitle: 'Mangkuk hisap, sendok sensor & celemek MPASI',
+    imageUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
+  },
+  {
+    slug: 'perlengkapan-ibu-bayi',
+    name: 'Perlengkapan Ibu dan Bayi',
+    subtitle: 'Pompa ASI, kantong ASI & kebutuhan menyusui',
+  },
+];
+
+export const CATEGORY_MAP: Record<CategorySlug, CategoryInfo> = CATEGORIES.reduce(
+  (acc, item) => {
+    acc[item.slug] = item;
+    return acc;
+  },
+  {} as Record<CategorySlug, CategoryInfo>
+);
+
+export const HERO_IMAGE_URL = '/src/assets/images/hero_baby_store_1795810588777.jpg';
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+export const QUICK_PRIORITIES = [
+  { id: 'harga-hemat', label: 'Harga Hemat' },
+  { id: 'kualitas-bahan', label: 'Kualitas Bahan' },
+  { id: 'anti-kolik', label: 'Anti Kolik' },
+  { id: 'mudah-dibersihkan', label: 'Mudah Dibersihkan' },
+  { id: 'ukuran-ekonomis', label: 'Ukuran Ekonomis' },
+];
+
+export const SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
+  {
+    id: '3_months',
+    label: 'Paket 3 Bulan',
+    months: 3,
+    price: 450000,
+    priceLabel: 'Rp 450.000',
+  },
+  {
+    id: '6_months',
+    label: 'Paket 6 Bulan',
+    months: 6,
+    price: 800000,
+    priceLabel: 'Rp 800.000',
+  },
+  {
+    id: '12_months',
+    label: 'Paket 12 Bulan',
+    months: 12,
+    price: 1450000,
+    priceLabel: 'Rp 1.450.000',
+  },
+];
+
+export const AD_SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
+  {
+    id: '3_months',
+    label: 'Paket Iklan 3 Bulan',
+    months: 3,
+    price: 2500000,
+    priceLabel: 'Rp 2.500.000',
+  },
+  {
+    id: '6_months',
+    label: 'Paket Iklan 6 Bulan',
+    months: 6,
+    price: 5000000,
+    priceLabel: 'Rp 5.000.000',
+  },
+  {
+    id: '12_months',
+    label: 'Paket Iklan 12 Bulan',
+    months: 12,
+    price: 7500000,
+    priceLabel: 'Rp 7.500.000',
+  },
+];
+
+export function formatDateId(isoOrSqlDate: string | null | undefined): string {
+  if (!isoOrSqlDate) return '-';
+  const normalized = isoOrSqlDate.includes('T')
+    ? isoOrSqlDate
+    : isoOrSqlDate.replace(' ', 'T');
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return isoOrSqlDate;
+  return new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(d);
+}

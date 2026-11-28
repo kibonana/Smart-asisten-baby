@@ -1,0 +1,2143 @@
+import crypto from 'crypto';
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+import type {
+  AdBannerRecord,
+  AdOwnerType,
+  AdVideoRecord,
+  CategorySlug,
+  HomeAdsPayload,
+  PriceTier,
+  ProductRecord,
+  ReportDateFilter,
+  StoreAdminRecord,
+  StorePublicInfo,
+  SubscriptionPlanId,
+} from '../src/types.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+export const VIDEO_UPLOAD_DIR = path.join(DATA_DIR, 'uploads', 'videos');
+if (!fs.existsSync(VIDEO_UPLOAD_DIR)) {
+  fs.mkdirSync(VIDEO_UPLOAD_DIR, { recursive: true });
+}
+
+export const BANNER_UPLOAD_DIR = path.join(DATA_DIR, 'uploads', 'banners');
+if (!fs.existsSync(BANNER_UPLOAD_DIR)) {
+  fs.mkdirSync(BANNER_UPLOAD_DIR, { recursive: true });
+}
+
+const DB_PATH = path.join(DATA_DIR, 'smart_baby.db');
+const db = new Database(DB_PATH);
+
+db.pragma('journal_mode = WAL');
+db.pragma('synchronous = FULL');
+db.pragma('foreign_keys = ON');
+
+// Precomputed salted scrypt hash for initial developer access (overridden if DEVELOPER_PASSWORD env is set)
+const INITIAL_DEV_PASSWORD_HASH =
+  'e94e0e9720679e375f0eec6a7c79115d:2e818542d8d56da808c55bb78a1d97af5d9684392ed9567a94f2ed1c6e64fb8856cbf7c83c207841a0b5aec98f66fc5855dce78dc63060c5b1e4d40ac8abe117';
+
+export const PLAN_CATALOG: Record<SubscriptionPlanId, { months: number; price: number }> = {
+  '3_months': { months: 3, price: 450000 },
+  '6_months': { months: 6, price: 800000 },
+  '12_months': { months: 12, price: 1450000 },
+};
+
+export const AD_PLAN_CATALOG: Record<SubscriptionPlanId, { months: number; price: number }> = {
+  '3_months': { months: 3, price: 2500000 },
+  '6_months': { months: 6, price: 5000000 },
+  '12_months': { months: 12, price: 7500000 },
+};
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPasswordHash(password: string, stored: string): boolean {
+  const [salt, keyHex] = stored.split(':');
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+function addMonthsSqlDatetime(months: number): { start: string; end: string } {
+  const now = new Date();
+  const end = new Date(now.getTime());
+  end.setMonth(end.getMonth() + months);
+  return {
+    start: now.toISOString(),
+    end: end.toISOString(),
+  };
+}
+
+function hasColumn(tableName: string, columnName: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  return cols.some((c) => c.name === columnName);
+}
+
+function tableExists(tableName: string): boolean {
+  const row = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`)
+    .get(tableName);
+  return Boolean(row);
+}
+
+/**
+ * Initialize or safely migrate the multi-store SQLite database.
+ */
+export function initDatabase(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_code TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      staff_password_hash TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      subscription_plan TEXT,
+      subscription_price INTEGER NOT NULL DEFAULT 0,
+      subscription_start_at TEXT,
+      subscription_end_at TEXT,
+      ad_mode TEXT NOT NULL DEFAULT 'none',
+      ad_plan TEXT,
+      ad_price INTEGER NOT NULL DEFAULT 0,
+      ad_start_at TEXT,
+      ad_end_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS developer_auth (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      password_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+  `);
+
+  // Safe incremental column upgrades on existing stores table
+  if (!hasColumn('stores', 'ad_mode')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN ad_mode TEXT NOT NULL DEFAULT 'none';`);
+  }
+  if (!hasColumn('stores', 'ad_plan')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN ad_plan TEXT;`);
+  }
+  if (!hasColumn('stores', 'ad_price')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN ad_price INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!hasColumn('stores', 'ad_start_at')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN ad_start_at TEXT;`);
+  }
+  if (!hasColumn('stores', 'ad_end_at')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN ad_end_at TEXT;`);
+  }
+
+  // Seed developer auth hash if absent
+  const devRow = db.prepare(`SELECT id FROM developer_auth WHERE id = 1`).get();
+  if (!devRow) {
+    db.prepare(`INSERT INTO developer_auth (id, password_hash) VALUES (1, ?)`).run(
+      INITIAL_DEV_PASSWORD_HASH
+    );
+  }
+
+  // Check if legacy single-store tables exist without store_id
+  const productsTableExists = tableExists('products');
+  const needsMigration = productsTableExists && !hasColumn('products', 'store_id');
+
+  if (needsMigration) {
+    migrateLegacySingleStoreData();
+  } else {
+    createMultiStoreTables();
+  }
+
+  // Safe incremental column upgrades on product_specs table
+  if (!hasColumn('product_specs', 'ai_price_tier')) {
+    db.exec(`ALTER TABLE product_specs ADD COLUMN ai_price_tier TEXT;`);
+  }
+  if (!hasColumn('product_specs', 'competitor_price_note')) {
+    db.exec(`ALTER TABLE product_specs ADD COLUMN competitor_price_note TEXT NOT NULL DEFAULT '';`);
+  }
+
+  // Ensure at least 1 default store exists when database is fresh
+  const storeCount = db.prepare(`SELECT COUNT(*) as cnt FROM stores`).get() as { cnt: number };
+  if (storeCount.cnt === 0) {
+    const dates = addMonthsSqlDatetime(12);
+    const defaultStaffHash = hashPassword(crypto.randomBytes(12).toString('hex'));
+    const info = db
+      .prepare(
+        `INSERT INTO stores (
+          store_code, user_id, name, staff_password_hash, is_active,
+          subscription_plan, subscription_price, subscription_start_at, subscription_end_at
+        ) VALUES (?, ?, ?, ?, 1, '12_months', 1450000, ?, ?)`
+      )
+      .run(
+        `S-${crypto.randomUUID().slice(0, 8)}`,
+        'toko01',
+        'Toko Bayi Bunda',
+        defaultStaffHash,
+        dates.start,
+        dates.end
+      );
+    const defaultStoreId = Number(info.lastInsertRowid);
+    seedInitialProductsForStore(defaultStoreId);
+  }
+}
+
+function createMultiStoreTables(): void {
+  db.exec(`
+    -- 1. Data utama produk (terpisah per store_id)
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      category_slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      brand TEXT NOT NULL,
+      variant TEXT NOT NULL DEFAULT '',
+      size_volume TEXT NOT NULL DEFAULT '',
+      barcode TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    -- 2. Informasi dan spesifikasi produk
+    CREATE TABLE IF NOT EXISTS product_specs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      composition TEXT NOT NULL DEFAULT '',
+      specifications TEXT NOT NULL DEFAULT '',
+      benefits TEXT NOT NULL DEFAULT '',
+      usage_instructions TEXT NOT NULL DEFAULT '',
+      age_recommendation TEXT NOT NULL DEFAULT '',
+      verified_source TEXT NOT NULL DEFAULT '',
+      ai_verified INTEGER NOT NULL DEFAULT 0,
+      ai_price_tier TEXT,
+      competitor_price_note TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+
+    -- 3. Foto produk
+    CREATE TABLE IF NOT EXISTS product_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL UNIQUE,
+      primary_photo_url TEXT NOT NULL DEFAULT '',
+      front_packaging_url TEXT NOT NULL DEFAULT '',
+      back_packaging_url TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+
+    -- 4. Harga dan stok toko
+    CREATE TABLE IF NOT EXISTS store_inventory (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL UNIQUE,
+      store_price INTEGER NOT NULL DEFAULT 0,
+      stock_qty INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+
+    -- 5. Riwayat pencarian dan perbandingan (terpisah per store_id)
+    CREATE TABLE IF NOT EXISTS search_comparison_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      event_type TEXT NOT NULL CHECK(event_type IN ('search', 'compare')),
+      query_text TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL DEFAULT '',
+      result_count INTEGER NOT NULL DEFAULT 0,
+      compared_product_ids TEXT NOT NULL DEFAULT '[]',
+      user_needs_json TEXT NOT NULL DEFAULT '{}',
+      ai_recommendation_summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    -- 6. Penilaian kepuasan konsumen (1 penilaian per sesi per toko)
+    CREATE TABLE IF NOT EXISTS customer_ratings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      rating INTEGER NOT NULL CHECK(rating IN (1, 2, 3)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(store_id, session_id),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    -- 7. Laporan aktivitas (terpisah per store_id)
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      target_id INTEGER,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    -- 8. Video Iklan Berbayar (10 slot per toko atau per pengembang)
+    CREATE TABLE IF NOT EXISTS ad_videos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      store_id INTEGER,
+      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
+      title TEXT NOT NULL DEFAULT '',
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      duration_seconds REAL NOT NULL DEFAULT 0,
+      file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_videos_slot
+      ON ad_videos(owner_type, COALESCE(store_id, 0), slot_number);
+
+    -- 9. Gambar Banner Iklan Berbayar (10 slot per toko atau per pengembang)
+    CREATE TABLE IF NOT EXISTS ad_banners (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      store_id INTEGER,
+      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_banners_slot
+      ON ad_banners(owner_type, COALESCE(store_id, 0), slot_number);
+    CREATE INDEX IF NOT EXISTS idx_products_store_cat ON products(store_id, category_slug);
+    CREATE INDEX IF NOT EXISTS idx_history_store_created ON search_comparison_history(store_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ratings_store_created ON customer_ratings(store_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_logs_store_created ON activity_logs(store_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_logs_action ON activity_logs(action_type);
+  `);
+}
+
+function migrateLegacySingleStoreData(): void {
+  db.pragma('foreign_keys = OFF');
+  const runMigration = db.transaction(() => {
+    // Carry over old staff password hash if present, else generate random placeholder
+    let legacyStaffHash = hashPassword(crypto.randomBytes(12).toString('hex'));
+    if (tableExists('staff_auth')) {
+      const oldAuth = db.prepare(`SELECT password_hash FROM staff_auth WHERE id = 1`).get() as
+        | { password_hash: string }
+        | undefined;
+      if (oldAuth?.password_hash) {
+        legacyStaffHash = oldAuth.password_hash;
+      }
+    }
+
+    const dates = addMonthsSqlDatetime(12);
+    const storeInfo = db
+      .prepare(
+        `INSERT INTO stores (
+          store_code, user_id, name, staff_password_hash, is_active,
+          subscription_plan, subscription_price, subscription_start_at, subscription_end_at
+        ) VALUES ('TOKO-01', 'toko01', 'Toko Bayi Bunda', ?, 1, '12_months', 1450000, ?, ?)`
+      )
+      .run(legacyStaffHash, dates.start, dates.end);
+    const defaultStoreId = Number(storeInfo.lastInsertRowid);
+
+    db.exec(`ALTER TABLE products RENAME TO products_legacy;`);
+    db.exec(`ALTER TABLE search_comparison_history RENAME TO history_legacy;`);
+    db.exec(`ALTER TABLE customer_ratings RENAME TO ratings_legacy;`);
+    db.exec(`ALTER TABLE activity_logs RENAME TO logs_legacy;`);
+
+    // Rename child tables so foreign keys point cleanly to the new products table
+    db.exec(`ALTER TABLE product_specs RENAME TO product_specs_legacy;`);
+    db.exec(`ALTER TABLE product_photos RENAME TO product_photos_legacy;`);
+    db.exec(`ALTER TABLE store_inventory RENAME TO store_inventory_legacy;`);
+
+    createMultiStoreTables();
+
+    db.prepare(
+      `INSERT INTO products (id, store_id, category_slug, name, brand, variant, size_volume, barcode, is_active, created_at, updated_at)
+       SELECT id, ?, category_slug, name, brand, variant, size_volume, barcode, is_active, created_at, updated_at FROM products_legacy`
+    ).run(defaultStoreId);
+
+    db.exec(`
+      INSERT INTO product_specs (id, product_id, description, composition, specifications, benefits, usage_instructions, age_recommendation, verified_source, ai_verified, updated_at)
+      SELECT id, product_id, description, composition, specifications, benefits, usage_instructions, age_recommendation, verified_source, ai_verified, updated_at FROM product_specs_legacy;
+
+      INSERT INTO product_photos (id, product_id, primary_photo_url, front_packaging_url, back_packaging_url, updated_at)
+      SELECT id, product_id, primary_photo_url, front_packaging_url, back_packaging_url, updated_at FROM product_photos_legacy;
+
+      INSERT INTO store_inventory (id, product_id, store_price, stock_qty, updated_at)
+      SELECT id, product_id, store_price, stock_qty, updated_at FROM store_inventory_legacy;
+    `);
+
+    db.prepare(
+      `INSERT INTO search_comparison_history (id, store_id, session_id, event_type, query_text, category_slug, result_count, compared_product_ids, user_needs_json, ai_recommendation_summary, created_at)
+       SELECT id, ?, session_id, event_type, query_text, category_slug, result_count, compared_product_ids, user_needs_json, ai_recommendation_summary, created_at FROM history_legacy`
+    ).run(defaultStoreId);
+
+    db.prepare(
+      `INSERT INTO customer_ratings (id, store_id, session_id, rating, created_at)
+       SELECT id, ?, session_id, rating, created_at FROM ratings_legacy`
+    ).run(defaultStoreId);
+
+    db.prepare(
+      `INSERT INTO activity_logs (id, store_id, session_id, action_type, target_id, metadata_json, created_at)
+       SELECT id, ?, session_id, action_type, target_id, metadata_json, created_at FROM logs_legacy`
+    ).run(defaultStoreId);
+
+    db.exec(`
+      DROP TABLE products_legacy;
+      DROP TABLE product_specs_legacy;
+      DROP TABLE product_photos_legacy;
+      DROP TABLE store_inventory_legacy;
+      DROP TABLE history_legacy;
+      DROP TABLE ratings_legacy;
+      DROP TABLE logs_legacy;
+    `);
+  });
+
+  runMigration();
+  db.pragma('foreign_keys = ON');
+}
+
+interface SeedProduct {
+  categorySlug: CategorySlug;
+  name: string;
+  brand: string;
+  variant: string;
+  sizeVolume: string;
+  barcode: string;
+  description: string;
+  composition: string;
+  specifications: string;
+  benefits: string;
+  usageInstructions: string;
+  ageRecommendation: string;
+  verifiedSource: string;
+  primaryPhotoUrl: string;
+  storePrice: number;
+  stockQty: number;
+}
+
+function seedInitialProductsForStore(storeId: number): void {
+  const seeds: SeedProduct[] = [
+    {
+      categorySlug: 'susu-bayi',
+      name: 'Lactogen 1 Happynutri',
+      brand: 'Nestle',
+      variant: 'Tahap 1 (Plain)',
+      sizeVolume: '750 g',
+      barcode: '8992696410121',
+      description: 'Susu formula bayi bubuk untuk membantu memenuhi kebutuhan nutrisi awal si kecil apabila diperlukan pendampingan sesuai anjuran tenaga kesehatan.',
+      composition: 'Laktosa, minyak nabati, susu bubuk skim, whey terdemineralisasi, prebiotik GOS/FOS, DHA, ARA, vitamin & mineral.',
+      specifications: 'Kemasan dus karton berlapis aluminium foil, berat bersih 750 g, dilengkapi sendok takar higienis.',
+      benefits: 'Mendukung asupan energi harian, zat besi, kalsium, dan probiotik L. reuteri untuk pencernaan nyaman.',
+      usageInstructions: 'Cuci tangan dan sterilkan botol. Larutkan sesuai takaran pada kemasan dengan air matang hangat (~40°C).',
+      ageRecommendation: '0–6 bulan (konsultasikan dengan tenaga kesehatan sebelum penggunaan)',
+      verifiedSource: 'Label Kemasan Resmi Nestle Indonesia & BPOM RI',
+      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
+      storePrice: 118000,
+      stockQty: 14,
+    },
+    {
+      categorySlug: 'susu-bayi',
+      name: 'Bebelove 1 Formula Bayi',
+      brand: 'Nutricia',
+      variant: 'Tahap 1',
+      sizeVolume: '800 g',
+      barcode: '8993351112045',
+      description: 'Formula bayi dalam kemasan kaleng higienis dengan kombinasi prebiotik FOS:GOS dan nutrisi esensial.',
+      composition: 'Susu skim bubuk, laktosa, minyak nabati, galakto-oligosakarida (GOS), frukto-oligosakarida (FOS), DHA, AA, 14 vitamin & 9 mineral.',
+      specifications: 'Kemasan kaleng 800 g dengan tutup rapat higienis, sendok takar di dalam kaleng.',
+      benefits: 'Membantu memenuhi kebutuhan zat besi, kalsium, prebiotik untuk saluran cerna, dan asam lemak esensial.',
+      usageInstructions: 'Gunakan air matang yang sudah didinginkan hingga hangat suam-suam kuku. Aduk hingga larut sempurna dan sajikan segera.',
+      ageRecommendation: '0–6 bulan (sesuai petunjuk dokter/tenaga kesehatan)',
+      verifiedSource: 'Situs Resmi Nutricia Indonesia & Informasi Kemasan Produk',
+      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
+      storePrice: 159000,
+      stockQty: 11,
+    },
+    {
+      categorySlug: 'susu-bayi',
+      name: 'S-26 Promil Gold Tahap 1',
+      brand: 'Wyeth Nutrition',
+      variant: 'Gold Tahap 1',
+      sizeVolume: '900 g',
+      barcode: '8992696523012',
+      description: 'Formula bayi premium dengan protein alfa-laktalbumin, DHA, kolin, dan lutein untuk mendukung fase tumbuh kembang awal.',
+      composition: 'Susu skim, laktosa, whey protein kaya alfa-laktalbumin, minyak nabati, oligofruktosa, DHA, AA, nukleotida, lutein, vitamin & mineral.',
+      specifications: 'Kaleng logam 900 g dengan tutup pengunci mudah buka dan pengait sendok takar.',
+      benefits: 'Mengandung nutrisi lengkap makro dan mikro termasuk kolin, zat besi, dan nukleotida.',
+      usageInstructions: 'Ikuti tabel takaran usia pada kaleng. Jangan panaskan di microwave. Habiskan dalam 4 minggu setelah dibuka.',
+      ageRecommendation: '0–6 bulan (konsultasikan kepada dokter anak untuk kebutuhan khusus)',
+      verifiedSource: 'Kemasan Resmi Wyeth Nutrition S-26 Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
+      storePrice: 335000,
+      stockQty: 8,
+    },
+    {
+      categorySlug: 'popok',
+      name: 'Sweety Bronze Dry X-Pert',
+      brand: 'Sweety',
+      variant: 'Pants M',
+      sizeVolume: 'M 32 pcs',
+      barcode: '8993189270123',
+      description: 'Popok celana harian dengan teknologi Smart Leak Lock yang menyerap cepat dan menjaga permukaan tetap kering.',
+      composition: 'Non-woven lembut, pulp selulosa, polimer penyerap super (SAP), lapisan pelindung breathable, karet pinggang elastis.',
+      specifications: 'Ukuran M (7–12 kg), isi 32 buah, tipe celana sekali pakai.',
+      benefits: 'Daya serap hingga 12 jam untuk pemakaian siang dan malam dengan sirkulasi udara baik.',
+      usageInstructions: 'Kenakan seperti celana, rapikan pelindung samping agar tidak terlipat. Ganti setiap 3–4 jam atau setelah BAB.',
+      ageRecommendation: 'Berat badan bayi 7–12 kg',
+      verifiedSource: 'Kemasan Resmi Sweety Care Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
+      storePrice: 52000,
+      stockQty: 26,
+    },
+    {
+      categorySlug: 'popok',
+      name: 'MamyPoko Pants X-tra Kering',
+      brand: 'MamyPoko',
+      variant: 'Pants M',
+      sizeVolume: 'M 32 pcs',
+      barcode: '8993189440210',
+      description: 'Popok celana dengan bantalan X-tra Kering yang mampu menyerap berkali-kali tanpa mudah menggembung.',
+      composition: 'Serat kapas sintetis lembut, gel penyerap tinggi, karet pinggang fleksibel, lapisan luar berpori.',
+      specifications: 'Ukuran M (7–12 kg), isi 32 pcs, dilengkapi garis penanda bagian depan/belakang.',
+      benefits: 'Menjaga kulit bayi tetap kering lebih lama dan mengurangi risiko lembap di area lipatan paha.',
+      usageInstructions: 'Pastikan karet paha tidak menekuk ke dalam. Robek bagian samping saat melepas popok.',
+      ageRecommendation: 'Berat badan bayi 7–12 kg',
+      verifiedSource: 'Situs Resmi Unicharm MamyPoko Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
+      storePrice: 64000,
+      stockQty: 22,
+    },
+    {
+      categorySlug: 'popok',
+      name: 'Makuku Air Diapers Slim',
+      brand: 'Makuku',
+      variant: 'SAP Core Slim M',
+      sizeVolume: 'M 32 pcs',
+      barcode: '6973872190124',
+      description: 'Popok super tipis 1,6 mm dengan inti struktur SAP murni tanpa pulp kayu sehingga anti gumpal dan tidak mudah bocor.',
+      composition: '100% Super Absorbent Polymer (SAP) inti tipis, serat halus ramah kulit sensitif, indikator urin.',
+      specifications: 'Ukuran M (6–11 kg), isi 32 pcs, ketebalan inti ±1,6 mm, fitur indikator kebasahan.',
+      benefits: 'Tidak menggembung saat penuh, permukaan tetap rata, membantu mengurangi risiko ruam popok akibat gesekan.',
+      usageInstructions: 'Periksa garis indikator kuning; bila berubah biru menandakan popok siap diganti.',
+      ageRecommendation: 'Berat badan bayi 6–11 kg',
+      verifiedSource: 'Spesifikasi Produk Resmi Makuku Family Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
+      storePrice: 99000,
+      stockQty: 15,
+    },
+    {
+      categorySlug: 'skincare-bayi',
+      name: "Johnson's Milk + Rice Baby Lotion",
+      brand: "Johnson's Baby",
+      variant: 'Milk + Rice',
+      sizeVolume: '200 ml',
+      barcode: '8991111105121',
+      description: 'Losion pelembap harian untuk menjaga kelembutan kulit bayi dengan ekstrak protein susu dan beras.',
+      composition: 'Aqua, Glycerin, Isopropyl Palmitate, Hydrolyzed Milk Protein, Oryza Sativa (Rice) Bran Extract, Vitamin E.',
+      specifications: 'Botol pump 200 ml, pH seimbang, hypoallergenic, tanpa tambahan paraben dan pewarna.',
+      benefits: 'Membantu melembapkan kulit kering bayi hingga 24 jam dengan tekstur ringan cepat meresap.',
+      usageInstructions: 'Usapkan lembut ke seluruh tubuh bayi setelah mandi. Hanya untuk pemakaian luar.',
+      ageRecommendation: 'Bayi baru lahir hingga balita',
+      verifiedSource: "Kemasan Resmi Johnson's Baby Indonesia",
+      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
+      storePrice: 36000,
+      stockQty: 24,
+    },
+    {
+      categorySlug: 'skincare-bayi',
+      name: 'Cetaphil Baby Daily Lotion',
+      brand: 'Cetaphil',
+      variant: 'With Organic Calendula',
+      sizeVolume: '400 ml',
+      barcode: '9318637043125',
+      description: 'Losion wajah dan tubuh bayi dengan Calendula organik, minyak almond manis, dan minyak biji bunga matahari.',
+      composition: 'Aqua, Helianthus Annuus Seed Oil, Sorbitol, Prunus Amygdalus Dulcis Oil, Calendula Officinalis Flower Extract, Panthenol.',
+      specifications: 'Botol besar 400 ml, teruji dermatologis, bebas minyak mineral dan paraben.',
+      benefits: 'Menenangkan kulit sensitif bayi sekaligus memperkuat lapisan pelindung kelembapan alami kulit.',
+      usageInstructions: 'Oleskan secukupnya pada wajah dan tubuh bayi setelah mandi atau saat kulit terasa kering.',
+      ageRecommendation: '0 bulan ke atas (kulit normal hingga sensitif)',
+      verifiedSource: 'Situs Resmi Cetaphil Indonesia & BPOM',
+      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
+      storePrice: 138000,
+      stockQty: 12,
+    },
+    {
+      categorySlug: 'skincare-bayi',
+      name: 'Mustela Hydra Bebe Body Lotion',
+      brand: 'Mustela',
+      variant: 'Avocado Perseose',
+      sizeVolume: '300 ml',
+      barcode: '3504105035822',
+      description: 'Losion perawatan kulit bayi dengan 97% bahan alami termasuk paten Avocado Perseose untuk hidrasi intensif.',
+      composition: 'Aqua, Helianthus Annuus Seed Oil, Glycerin, Persea Gratissima (Avocado) Fruit Extract, Jojoba Esters, Vitamin E.',
+      specifications: 'Botol pump 300 ml buatan Prancis, teruji klinis aman sejak hari pertama kelahiran.',
+      benefits: 'Memberikan kelembapan langsung dan jangka panjang serta menjaga kekayaan sel kulit bayi.',
+      usageInstructions: 'Tekan pump secukupnya, aplikasikan pagi dan malam pada kulit tubuh yang bersih dan kering.',
+      ageRecommendation: 'Sejak bayi baru lahir',
+      verifiedSource: 'Data Produk Resmi Mustela Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
+      storePrice: 215000,
+      stockQty: 9,
+    },
+    {
+      categorySlug: 'botol-susu',
+      name: 'Pigeon Nursing Bottle PP Standard',
+      brand: 'Pigeon',
+      variant: 'Peristaltic Plus 120ml',
+      sizeVolume: '120 ml',
+      barcode: '4902508003421',
+      description: 'Botol susu berbahan Polypropylene (PP) bebas BPA yang ringan dengan dot silikon lembut untuk hisapan alami.',
+      composition: 'Badan botol Polypropylene (BPA-free, tahan panas hingga 110°C), dot silikon food-grade.',
+      specifications: 'Kapasitas 120 ml, leher standar, termasuk dot ukuran SS (newborn).',
+      benefits: 'Ringan digenggam, ekonomis, dan sistem katup udara dasar membantu mengurangi tersedak.',
+      usageInstructions: 'Cuci dengan sabun khusus botol dan sterilkan dengan air mendidih 3–5 menit atau alat steril uap.',
+      ageRecommendation: '0–3 bulan (dot SS bawaan)',
+      verifiedSource: 'Katalog Resmi Pigeon Baby Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
+      storePrice: 48000,
+      stockQty: 30,
+    },
+    {
+      categorySlug: 'botol-susu',
+      name: "Dr. Brown's Options+ Anti-Colic",
+      brand: "Dr. Brown's",
+      variant: 'Wide-Neck 150ml',
+      sizeVolume: '150 ml',
+      barcode: '072239318522',
+      description: 'Botol susu dengan sistem ventilasi internal paten untuk memisahkan udara dari susu sehingga mengurangi risiko kolik dan gas.',
+      composition: 'Polypropylene bebas BPA, sistem ventilasi internal TPE & PP food-grade, dot silikon tingkat 1.',
+      specifications: 'Kapasitas 150 ml, leher lebar, disertai sikat kecil pembersih pipa ventilasi.',
+      benefits: 'Membantu mengurangi perut kembung, gumoh, dan menjaga kestabilan nutrisi susu dari oksidasi gelembung udara.',
+      usageInstructions: 'Pasang pipa ventilasi internal hingga rapat sebelum menutup botol.',
+      ageRecommendation: '0 bulan ke atas',
+      verifiedSource: "Panduan Resmi Dr. Brown's Medical & Baby",
+      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
+      storePrice: 185000,
+      stockQty: 10,
+    },
+    {
+      categorySlug: 'botol-susu',
+      name: 'Comotomo Silicone Baby Bottle',
+      brand: 'Comotomo',
+      variant: 'Soft Silicone 150ml',
+      sizeVolume: '150 ml',
+      barcode: '886074000017',
+      description: 'Botol susu berbahan 100% silikon medis lembut menyerupai kulit dengan mulut ekstra lebar yang mudah dibersihkan tanpa sikat.',
+      composition: 'Silikon medis higienis 100% bebas BPA, PVC, dan phthalate; ring pengunci PP tahan panas.',
+      specifications: 'Kapasitas 150 ml, dual anti-colic vents pada dot, tahan suhu hingga 180°C.',
+      benefits: 'Sangat lembut diremas bayi, meminimalkan bingung puting, serta paling mudah dicuci dengan tangan.',
+      usageInstructions: 'Cuci bersih dengan air sabun hangat. Hindari benda tajam agar tidak menggores dinding silikon.',
+      ageRecommendation: '0–3 bulan (dot slow flow 1 lubang)',
+      verifiedSource: 'Spesifikasi Resmi Comotomo Baby',
+      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
+      storePrice: 265000,
+      stockQty: 7,
+    },
+    {
+      categorySlug: 'dot-bayi',
+      name: 'Huki Orthodontic Silicone Nipple',
+      brand: 'Baby Huki',
+      variant: 'Orthodontic Size S (Isi 2)',
+      sizeVolume: 'Isi 2 pcs (Size S)',
+      barcode: '8992721004512',
+      description: 'Dot berbentuk gepeng menyerupai puting ibu saat menyusui untuk membantu menjaga bentuk rahang dan gusi bayi.',
+      composition: 'Silikon cair jernih food-grade, bebas BPA dan zat pewarna.',
+      specifications: 'Ukuran S (lubang kecil), bentuk orthodontic, isi 2 pcs.',
+      benefits: 'Membantu mencegah perubahan posisi gigi depan saat bayi mulai tumbuh gigi.',
+      usageInstructions: 'Sterilkan 3 menit sebelum pemakaian pertama.',
+      ageRecommendation: '0–3 bulan',
+      verifiedSource: 'Data Produk Resmi Baby Huki Indonesia',
+      primaryPhotoUrl: '',
+      storePrice: 28000,
+      stockQty: 40,
+    },
+    {
+      categorySlug: 'dot-bayi',
+      name: 'Pigeon Peristaltic Nipple Pack',
+      brand: 'Pigeon',
+      variant: 'Silikon Lembut Size M (Isi 2)',
+      sizeVolume: 'Isi 2 pcs (Size M)',
+      barcode: '4902508011228',
+      description: 'Dot pengganti berbahan silikon elastis lembut dengan desain alur peristaltik untuk mendukung gerakan lidah alami.',
+      composition: '100% silikon food-grade bebas BPA, tahan panas hingga 120°C.',
+      specifications: 'Ukuran M (lubang Y-cut untuk usia 3–6 bulan), isi 2 buah per kemasan.',
+      benefits: 'Katup udara anti-sedak menjaga aliran tetap stabil tanpa dot mengempis.',
+      usageInstructions: 'Ganti dot setiap 1–2 bulan atau jika sudah terlihat buram/robek.',
+      ageRecommendation: '3–6 bulan',
+      verifiedSource: 'Kemasan Resmi Pigeon Indonesia',
+      primaryPhotoUrl: '',
+      storePrice: 38000,
+      stockQty: 34,
+    },
+    {
+      categorySlug: 'dot-bayi',
+      name: 'Philips Avent Natural Response Teat',
+      brand: 'Philips Avent',
+      variant: 'Flow 3 (Isi 2)',
+      sizeVolume: 'Isi 2 pcs (Flow 3)',
+      barcode: '8710103989028',
+      description: 'Dot pengganti untuk seri Natural Response dengan bukaan J-slit yang mencegah susu menetes saat botol dimiringkan.',
+      composition: 'Silikon medis bebas BPA dengan tekstur permukaan lembut anti-selip.',
+      specifications: 'Aliran Sedang (Flow 3), isi 2 pcs, kompatibel khusus dengan botol Philips Avent Natural.',
+      benefits: 'Bayi dapat minum, menelan, dan bernapas sesuai ritme alami tanpa tersedak aliran berlebih.',
+      usageInstructions: 'Periksa kondisi ujung dot sebelum sterilisasi.',
+      ageRecommendation: '1 bulan ke atas',
+      verifiedSource: 'Panduan Resmi Philips Avent',
+      primaryPhotoUrl: '',
+      storePrice: 95000,
+      stockQty: 18,
+    },
+    {
+      categorySlug: 'perlengkapan-makan',
+      name: 'Baby Safe Spoon & Fork Set',
+      brand: 'BabySafe',
+      variant: 'Heat Indicator',
+      sizeVolume: '1 Set (Sendok + Garpu)',
+      barcode: '8994162003119',
+      description: 'Set sendok dan garpu MPASI dengan ujung sensor suhu yang berubah warna jika makanan terlalu panas.',
+      composition: 'Polypropylene & TPE food-grade, bebas BPA, PVC, dan ftalat.',
+      specifications: 'Panjang 14 cm, ujung lunak aman untuk gusi sensitif, disertai kotak penyimpanan.',
+      benefits: 'Membantu orang tua memastikan suhu MPASI aman (>40°C ujung sendok memudar menjadi putih).',
+      usageInstructions: 'Cuci dengan sabun lembut dan air hangat. Jangan direbus.',
+      ageRecommendation: '6 bulan ke atas (awal MPASI)',
+      verifiedSource: 'Kemasan Resmi BabySafe Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
+      storePrice: 32000,
+      stockQty: 25,
+    },
+    {
+      categorySlug: 'perlengkapan-makan',
+      name: 'Sugar Baby Silicone Suction Bowl Set',
+      brand: 'Sugar Baby',
+      variant: 'Suction Bowl + Spoon',
+      sizeVolume: 'Mangkuk 350 ml + Sendok',
+      barcode: '8997221640182',
+      description: 'Mangkuk makan MPASI berbahan 100% food-grade silicone dengan alas hisap kuat agar tidak mudah tumpah.',
+      composition: '100% FDA Food-Grade Silicone bebas BPA, tahan suhu -20°C hingga 220°C.',
+      specifications: 'Kapasitas 350 ml, aman masuk microwave, freezer, dan sterilizer uap.',
+      benefits: 'Menempel erat di meja kursi makan bayi sehingga mendukung latihan makan mandiri (BLW).',
+      usageInstructions: 'Tekan dasar mangkuk di permukaan meja datar dan kering agar hisapan menempel maksimal.',
+      ageRecommendation: '6 bulan ke atas',
+      verifiedSource: 'Katalog Resmi Sugar Baby Indonesia',
+      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
+      storePrice: 89000,
+      stockQty: 17,
+    },
+    {
+      categorySlug: 'perlengkapan-makan',
+      name: 'Mushie Silicone Feeding Set Complete',
+      brand: 'Mushie',
+      variant: 'Bib + Suction Plate + Spoon',
+      sizeVolume: '3-Piece Set',
+      barcode: '810052461023',
+      description: 'Paket peralatan makan premium berbahan silikon lembut bebas bahan kimia berbahaya dengan desain ergonomis Skandinavia.',
+      composition: '100% Platinum Food-Grade Silicone, bebas BPA, BPS, phthalate, dan PVC.',
+      specifications: '1 piring sekat suction, 1 celemek kantong penadah, 1 sendok lembut.',
+      benefits: 'Tahan noda, sangat awet, kantong celemek menadah makanan jatuh.',
+      usageInstructions: 'Cuci dengan air hangat dan sabun lembut tanpa pewangi tajam setelah setiap pemakaian.',
+      ageRecommendation: '6–36 bulan',
+      verifiedSource: 'Spesifikasi Resmi Mushie Goods',
+      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
+      storePrice: 295000,
+      stockQty: 6,
+    },
+    {
+      categorySlug: 'perlengkapan-ibu-bayi',
+      name: 'Gabag Kantong ASI Thermal 100ml',
+      brand: 'Gabag',
+      variant: 'Isi 30 Kantong',
+      sizeVolume: '30 pcs @ 100 ml',
+      barcode: '8997035611021',
+      description: 'Kantong penyimpanan ASI perah pre-steril dengan double zipper anti bocor dan sensor indikator suhu.',
+      composition: 'LDPE & PET food-grade pre-steril sinar gamma, bebas BPA.',
+      specifications: 'Kapasitas 100 ml per kantong, isi 30 lembar, dapat berdiri tegak saat diisi.',
+      benefits: 'Indikator suhu memudahkan ibu mengetahui kapan ASI hangat siap diminum.',
+      usageInstructions: 'Tulis tanggal dan jam perah di label atas. Sisakan ruang udara ±2 cm sebelum dibekukan.',
+      ageRecommendation: 'Untuk ibu menyusui',
+      verifiedSource: 'Kemasan Resmi Gabag Indonesia',
+      primaryPhotoUrl: '',
+      storePrice: 39000,
+      stockQty: 28,
+    },
+    {
+      categorySlug: 'perlengkapan-ibu-bayi',
+      name: 'Mooimom Silicone Breast Pump',
+      brand: 'Mooimom',
+      variant: 'Manual Hands-Free 100ml',
+      sizeVolume: '100 ml + Tutup Penahan Debu',
+      barcode: '8997210481024',
+      description: 'Penampung ASI silikon lembut yang bekerja dengan hisapan alami untuk menampung ASI saat menyusui.',
+      composition: '100% Food-Grade Liquid Silicone, bebas BPA, PVC, dan ftalat.',
+      specifications: 'Kapasitas 100 ml, bagian alas dilengkapi suction cup agar tidak mudah terguling.',
+      benefits: 'Praktis tanpa listrik dan tanpa suara bising; menghemat tetesan ASI.',
+      usageInstructions: 'Remas bagian badan silikon, tempelkan corong ke payudara, lalu lepaskan remasan.',
+      ageRecommendation: 'Untuk ibu menyusui',
+      verifiedSource: 'Panduan Resmi Mooimom Indonesia',
+      primaryPhotoUrl: '',
+      storePrice: 129000,
+      stockQty: 13,
+    },
+    {
+      categorySlug: 'perlengkapan-ibu-bayi',
+      name: 'Spectra Q+ Electric Breast Pump',
+      brand: 'Spectra',
+      variant: 'Single Electric Portable',
+      sizeVolume: '1 Unit Mesin + Botol 160ml',
+      barcode: '8809108013451',
+      description: 'Pompa ASI elektrik berukuran ringkas dengan sistem tertutup (closed system) dan 5 tingkat pijatan.',
+      composition: 'Unit motor ABS, corong dan botol PP bebas BPA, selang silikon food-grade, backflow protector.',
+      specifications: 'Berat mesin 160 g, daya USB micro/adaptor, tingkat kebisingan rendah (<45 dB).',
+      benefits: 'Sistem tertutup mencegah ASI masuk ke mesin sehingga higienis; nyaman dibawa bepergian.',
+      usageInstructions: 'Mulai dengan mode pijat (massage) 2–3 menit sebelum beralih ke mode hisap.',
+      ageRecommendation: 'Untuk ibu menyusui',
+      verifiedSource: 'Buku Manual Resmi Spectra Baby Indonesia',
+      primaryPhotoUrl: '',
+      storePrice: 890000,
+      stockQty: 4,
+    },
+  ];
+
+  const insertProduct = db.prepare(`
+    INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  const insertSpecs = db.prepare(`
+    INSERT INTO product_specs (
+      product_id, description, composition, specifications, benefits,
+      usage_instructions, age_recommendation, verified_source, ai_verified
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  const insertPhotos = db.prepare(`
+    INSERT INTO product_photos (product_id, primary_photo_url, front_packaging_url, back_packaging_url)
+    VALUES (?, ?, '', '')
+  `);
+  const insertInventory = db.prepare(`
+    INSERT INTO store_inventory (product_id, store_price, stock_qty)
+    VALUES (?, ?, ?)
+  `);
+
+  const runSeed = db.transaction(() => {
+    for (const item of seeds) {
+      const info = insertProduct.run(
+        storeId,
+        item.categorySlug,
+        item.name,
+        item.brand,
+        item.variant,
+        item.sizeVolume,
+        item.barcode
+      );
+      const productId = Number(info.lastInsertRowid);
+      insertSpecs.run(
+        productId,
+        item.description,
+        item.composition,
+        item.specifications,
+        item.benefits,
+        item.usageInstructions,
+        item.ageRecommendation,
+        item.verifiedSource
+      );
+      insertPhotos.run(productId, item.primaryPhotoUrl);
+      insertInventory.run(productId, item.storePrice, item.stockQty);
+    }
+  });
+
+  runSeed();
+}
+
+// --- DEVELOPER AUTH & STORE MANAGEMENT ---
+
+export function verifyDeveloperPassword(password: string): boolean {
+  const row = db.prepare(`SELECT password_hash FROM developer_auth WHERE id = 1`).get() as
+    | { password_hash: string }
+    | undefined;
+  if (!row) return false;
+  return verifyPasswordHash(password, row.password_hash);
+}
+
+function isStoreSubscriptionValid(row: any): { valid: boolean; reason: string } {
+  if (!row) {
+    return { valid: false, reason: 'Toko tidak ditemukan.' };
+  }
+  if (!row.is_active) {
+    return {
+      valid: false,
+      reason: 'Akun toko sedang dinonaktifkan oleh pengembang/pemilik aplikasi.',
+    };
+  }
+  if (!row.subscription_end_at) {
+    return {
+      valid: false,
+      reason: 'Toko belum memiliki paket berlangganan aktif.',
+    };
+  }
+  const endTs = new Date(row.subscription_end_at).getTime();
+  if (Number.isNaN(endTs) || endTs <= Date.now()) {
+    return {
+      valid: false,
+      reason: 'Masa paket berlangganan toko telah habis. Silakan perpanjang melalui Pengembang.',
+    };
+  }
+  return { valid: true, reason: '' };
+}
+
+function isAdPackageValid(row: any): boolean {
+  if (!row || !row.is_active) return false;
+  if (row.ad_mode !== 'store') return false;
+  if (!row.ad_end_at) return false;
+  const endTs = new Date(row.ad_end_at).getTime();
+  return !Number.isNaN(endTs) && endTs > Date.now();
+}
+
+function mapStorePublic(row: any): StorePublicInfo {
+  const check = isStoreSubscriptionValid(row);
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    isActive: Boolean(row.is_active),
+    isSubscriptionValid: check.valid,
+    subscriptionPlan: (row.subscription_plan as SubscriptionPlanId) || null,
+    subscriptionEndAt: row.subscription_end_at || null,
+    blockReason: check.reason,
+    adMode: (row.ad_mode as AdOwnerType) || 'none',
+    adPlan: (row.ad_plan as SubscriptionPlanId) || null,
+    adEndAt: row.ad_end_at || null,
+    isAdPackageValid: isAdPackageValid(row),
+  };
+}
+
+function mapStoreAdmin(row: any): StoreAdminRecord {
+  const base = mapStorePublic(row);
+  return {
+    ...base,
+    subscriptionPrice: Number(row.subscription_price ?? 0),
+    subscriptionStartAt: row.subscription_start_at || null,
+    adPrice: Number(row.ad_price ?? 0),
+    adStartAt: row.ad_start_at || null,
+    productCount: Number(row.product_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listPublicStores(): StorePublicInfo[] {
+  const rows = db
+    .prepare(
+      `SELECT id, user_id, name, is_active, subscription_plan, subscription_end_at,
+              ad_mode, ad_plan, ad_end_at
+       FROM stores
+       ORDER BY id ASC`
+    )
+    .all();
+  return rows.map(mapStorePublic);
+}
+
+export function listAllStoresForAdmin(): StoreAdminRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*,
+        (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s
+       ORDER BY s.id DESC`
+    )
+    .all();
+  return rows.map(mapStoreAdmin);
+}
+
+export function getStoreById(storeId: number): StorePublicInfo | null {
+  const row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId);
+  return row ? mapStorePublic(row) : null;
+}
+
+export function verifyStoreStaffLogin(
+  userId: string,
+  password: string
+): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  const normalizedUser = userId.trim().toLowerCase();
+  const row = db
+    .prepare(`SELECT * FROM stores WHERE LOWER(user_id) = ?`)
+    .get(normalizedUser) as any;
+
+  if (!row) {
+    return { ok: false, error: 'User ID toko tidak ditemukan.' };
+  }
+
+  const check = isStoreSubscriptionValid(row);
+  if (!check.valid) {
+    return { ok: false, error: check.reason };
+  }
+
+  if (
+    typeof row.staff_password_hash !== 'string' ||
+    !verifyPasswordHash(password, row.staff_password_hash)
+  ) {
+    return { ok: false, error: 'Password pegawai toko salah.' };
+  }
+
+  return { ok: true, store: mapStorePublic(row) };
+}
+
+export function registerStoreWithPlan(input: {
+  name: string;
+  userId: string;
+  staffPassword: string;
+  planId: SubscriptionPlanId;
+}): StoreAdminRecord {
+  const cleanName = input.name.trim();
+  const cleanUserId = input.userId.trim();
+  const plan = PLAN_CATALOG[input.planId];
+  if (!plan) {
+    throw new Error('Pilihan paket berlangganan tidak valid.');
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ?`)
+    .get(cleanUserId.toLowerCase());
+  if (existing) {
+    throw new Error('User ID toko sudah digunakan oleh toko lain.');
+  }
+
+  const storeCode = `S-${crypto.randomUUID().slice(0, 8)}`;
+  const dates = addMonthsSqlDatetime(plan.months);
+  const passwordHash = hashPassword(input.staffPassword);
+
+  const info = db
+    .prepare(
+      `INSERT INTO stores (
+        store_code, user_id, name, staff_password_hash, is_active,
+        subscription_plan, subscription_price, subscription_start_at, subscription_end_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    )
+    .run(
+      storeCode,
+      cleanUserId,
+      cleanName,
+      passwordHash,
+      input.planId,
+      plan.price,
+      dates.start,
+      dates.end
+    );
+
+  const createdId = Number(info.lastInsertRowid);
+  const createdRow = db
+    .prepare(
+      `SELECT s.*, 0 as product_count FROM stores s WHERE s.id = ?`
+    )
+    .get(createdId);
+  return mapStoreAdmin(createdRow);
+}
+
+export function updateStoreDetails(
+  storeId: number,
+  input: { name: string; userId: string; newStaffPassword?: string; isActive?: boolean }
+): StoreAdminRecord | null {
+  const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
+  if (!existing) return null;
+
+  const cleanUser = input.userId.trim();
+  const conflict = db
+    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ? AND id != ?`)
+    .get(cleanUser.toLowerCase(), storeId);
+  if (conflict) {
+    throw new Error('User ID toko sudah dipakai oleh toko lain.');
+  }
+
+  const passwordHash =
+    input.newStaffPassword && input.newStaffPassword.trim().length > 0
+      ? hashPassword(input.newStaffPassword.trim())
+      : existing.staff_password_hash;
+
+  const isActive =
+    typeof input.isActive === 'boolean' ? (input.isActive ? 1 : 0) : existing.is_active;
+
+  db.prepare(
+    `UPDATE stores
+     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = ?,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(input.name.trim(), cleanUser, passwordHash, isActive, storeId);
+
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function setStoreActiveStatus(storeId: number, isActive: boolean): StoreAdminRecord | null {
+  const info = db
+    .prepare(
+      `UPDATE stores SET is_active = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+    )
+    .run(isActive ? 1 : 0, storeId);
+  if (info.changes === 0) return null;
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function expireStoreSubscriptionNow(storeId: number): StoreAdminRecord | null {
+  const pastIso = new Date(Date.now() - 60_000).toISOString();
+  const info = db
+    .prepare(
+      `UPDATE stores
+       SET subscription_end_at = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    )
+    .run(pastIso, storeId);
+  if (info.changes === 0) return null;
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function renewStoreSubscription(
+  storeId: number,
+  input: {
+    name?: string;
+    userId?: string;
+    newStaffPassword?: string;
+    planId: SubscriptionPlanId;
+  }
+): StoreAdminRecord | null {
+  const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
+  if (!existing) return null;
+
+  const plan = PLAN_CATALOG[input.planId];
+  if (!plan) throw new Error('Paket langganan tidak valid.');
+
+  const cleanName = input.name?.trim() || existing.name;
+  const cleanUser = input.userId?.trim() || existing.user_id;
+
+  const conflict = db
+    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ? AND id != ?`)
+    .get(cleanUser.toLowerCase(), storeId);
+  if (conflict) {
+    throw new Error('User ID toko sudah dipakai oleh toko lain.');
+  }
+
+  const passwordHash =
+    input.newStaffPassword && input.newStaffPassword.trim().length > 0
+      ? hashPassword(input.newStaffPassword.trim())
+      : existing.staff_password_hash;
+
+  const dates = addMonthsSqlDatetime(plan.months);
+
+  // ONLY updates store details & subscription dates — preserves 100% of products, inventory, photos, logs!
+  db.prepare(
+    `UPDATE stores
+     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = 1,
+         subscription_plan = ?, subscription_price = ?,
+         subscription_start_at = ?, subscription_end_at = ?,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(
+    cleanName,
+    cleanUser,
+    passwordHash,
+    input.planId,
+    plan.price,
+    dates.start,
+    dates.end,
+    storeId
+  );
+
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function activateStoreAdPlan(
+  storeId: number,
+  planId: SubscriptionPlanId
+): StoreAdminRecord | null {
+  const existing = db.prepare(`SELECT id FROM stores WHERE id = ?`).get(storeId);
+  if (!existing) return null;
+  const plan = AD_PLAN_CATALOG[planId];
+  if (!plan) throw new Error('Paket iklan toko tidak valid.');
+  const dates = addMonthsSqlDatetime(plan.months);
+  db.prepare(
+    `UPDATE stores
+     SET ad_mode = 'store', ad_plan = ?, ad_price = ?, ad_start_at = ?, ad_end_at = ?,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(planId, plan.price, dates.start, dates.end, storeId);
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function assignDeveloperAdMode(storeId: number): StoreAdminRecord | null {
+  const existing = db.prepare(`SELECT id FROM stores WHERE id = ?`).get(storeId);
+  if (!existing) return null;
+  db.prepare(
+    `UPDATE stores
+     SET ad_mode = 'developer', ad_plan = NULL, ad_price = 0, ad_start_at = NULL, ad_end_at = NULL,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(storeId);
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
+export function resolveSafeVideoPath(fileName: string): string | null {
+  const base = path.basename(fileName);
+  if (!base || base !== fileName || base.includes('..')) return null;
+  const resolved = path.resolve(VIDEO_UPLOAD_DIR, base);
+  if (!resolved.startsWith(VIDEO_UPLOAD_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function removeVideoFileSilently(fileName: string): void {
+  const target = resolveSafeVideoPath(fileName);
+  if (target && fs.existsSync(target)) {
+    try {
+      fs.unlinkSync(target);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+function mapAdVideo(row: any): AdVideoRecord {
+  return {
+    id: row.id,
+    ownerType: row.owner_type,
+    storeId: row.store_id ?? null,
+    slotNumber: Number(row.slot_number),
+    videoUrl: `/api/videos/${encodeURIComponent(row.file_name)}`,
+    mimeType: row.mime_type,
+    durationSeconds: Number(row.duration_seconds ?? 0),
+    fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function resolveSafeBannerPath(fileName: string): string | null {
+  const base = path.basename(fileName);
+  if (!base || base !== fileName || base.includes('..')) return null;
+  const resolved = path.resolve(BANNER_UPLOAD_DIR, base);
+  if (!resolved.startsWith(BANNER_UPLOAD_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function removeBannerFileSilently(fileName: string): void {
+  const target = resolveSafeBannerPath(fileName);
+  if (target && fs.existsSync(target)) {
+    try {
+      fs.unlinkSync(target);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+function mapAdBanner(row: any): AdBannerRecord {
+  return {
+    id: row.id,
+    ownerType: row.owner_type,
+    storeId: row.store_id ?? null,
+    slotNumber: Number(row.slot_number),
+    imageUrl: `/api/banners/${encodeURIComponent(row.file_name)}`,
+    mimeType: row.mime_type,
+    fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listAdBanners(
+  ownerType: 'store' | 'developer',
+  storeId: number | null
+): AdBannerRecord[] {
+  const rows =
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT * FROM ad_banners WHERE owner_type = 'store' AND store_id = ? ORDER BY slot_number ASC`
+          )
+          .all(storeId)
+      : db
+          .prepare(
+            `SELECT * FROM ad_banners WHERE owner_type = 'developer' ORDER BY slot_number ASC`
+          )
+          .all();
+  return rows.map(mapAdBanner);
+}
+
+export function upsertAdBanner(input: {
+  ownerType: 'store' | 'developer';
+  storeId: number | null;
+  slotNumber: number;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+}): AdBannerRecord {
+  const scopeId = input.ownerType === 'store' ? input.storeId : null;
+  const existing = (
+    input.ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+          )
+          .get(scopeId, input.slotNumber)
+      : db
+          .prepare(
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`
+          )
+          .get(input.slotNumber)
+  ) as { id: number; file_name: string } | undefined;
+
+  if (existing) {
+    removeBannerFileSilently(existing.file_name);
+    db.prepare(
+      `UPDATE ad_banners
+       SET file_name = ?, mime_type = ?, file_size_bytes = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(input.fileName, input.mimeType, input.fileSizeBytes, existing.id);
+    const updated = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(existing.id);
+    return mapAdBanner(updated);
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO ad_banners (owner_type, store_id, slot_number, file_name, mime_type, file_size_bytes)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.ownerType,
+      scopeId,
+      input.slotNumber,
+      input.fileName,
+      input.mimeType,
+      input.fileSizeBytes
+    );
+  const created = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(info.lastInsertRowid);
+  return mapAdBanner(created);
+}
+
+export function deleteAdBannerSlot(
+  ownerType: 'store' | 'developer',
+  storeId: number | null,
+  slotNumber: number
+): boolean {
+  const existing = (
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+          )
+          .get(storeId, slotNumber)
+      : db
+          .prepare(
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`
+          )
+          .get(slotNumber)
+  ) as { id: number; file_name: string } | undefined;
+
+  if (!existing) return false;
+  removeBannerFileSilently(existing.file_name);
+  db.prepare(`DELETE FROM ad_banners WHERE id = ?`).run(existing.id);
+  return true;
+}
+
+export function listAdVideos(
+  ownerType: 'store' | 'developer',
+  storeId: number | null
+): AdVideoRecord[] {
+  const rows =
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT * FROM ad_videos WHERE owner_type = 'store' AND store_id = ? ORDER BY slot_number ASC`
+          )
+          .all(storeId)
+      : db
+          .prepare(
+            `SELECT * FROM ad_videos WHERE owner_type = 'developer' ORDER BY slot_number ASC`
+          )
+          .all();
+  return rows.map(mapAdVideo);
+}
+
+export function upsertAdVideo(input: {
+  ownerType: 'store' | 'developer';
+  storeId: number | null;
+  slotNumber: number;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  durationSeconds: number;
+  fileSizeBytes: number;
+}): AdVideoRecord {
+  const scopeId = input.ownerType === 'store' ? input.storeId : null;
+  const existing = (
+    input.ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+          )
+          .get(scopeId, input.slotNumber)
+      : db
+          .prepare(
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`
+          )
+          .get(input.slotNumber)
+  ) as { id: number; file_name: string } | undefined;
+
+  if (existing) {
+    removeVideoFileSilently(existing.file_name);
+    db.prepare(
+      `UPDATE ad_videos
+       SET title = ?, file_name = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(
+      input.title,
+      input.fileName,
+      input.mimeType,
+      input.durationSeconds,
+      input.fileSizeBytes,
+      existing.id
+    );
+    const updated = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(existing.id);
+    return mapAdVideo(updated);
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO ad_videos (
+         owner_type, store_id, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.ownerType,
+      scopeId,
+      input.slotNumber,
+      input.title,
+      input.fileName,
+      input.mimeType,
+      input.durationSeconds,
+      input.fileSizeBytes
+    );
+  const created = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(info.lastInsertRowid);
+  return mapAdVideo(created);
+}
+
+export function deleteAdVideoSlot(
+  ownerType: 'store' | 'developer',
+  storeId: number | null,
+  slotNumber: number
+): boolean {
+  const existing = (
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+          )
+          .get(storeId, slotNumber)
+      : db
+          .prepare(
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`
+          )
+          .get(slotNumber)
+  ) as { id: number; file_name: string } | undefined;
+
+  if (!existing) return false;
+  removeVideoFileSilently(existing.file_name);
+  db.prepare(`DELETE FROM ad_videos WHERE id = ?`).run(existing.id);
+  return true;
+}
+
+export function getHomeAdVideos(storeId: number | null): HomeAdsPayload {
+  let chosenVideos: AdVideoRecord[] = [];
+  let chosenBanners: AdBannerRecord[] = [];
+  let adSource: 'store' | 'developer' | 'none' = 'none';
+
+  if (storeId && Number.isInteger(storeId)) {
+    const storeRow = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
+    if (storeRow && isAdPackageValid(storeRow)) {
+      const storeVideos = listAdVideos('store', storeId);
+      const storeBanners = listAdBanners('store', storeId);
+      if (storeVideos.length > 0 || storeBanners.length > 0) {
+        chosenVideos = storeVideos;
+        chosenBanners = storeBanners;
+        adSource = 'store';
+      }
+    }
+  }
+
+  if (chosenVideos.length === 0 && chosenBanners.length === 0) {
+    const devVideos = listAdVideos('developer', null);
+    const devBanners = listAdBanners('developer', null);
+    if (devVideos.length > 0 || devBanners.length > 0) {
+      chosenVideos = devVideos;
+      chosenBanners = devBanners;
+      adSource = 'developer';
+    }
+  }
+
+  if (chosenVideos.length === 0 && chosenBanners.length === 0) {
+    return {
+      hasAds: false,
+      hasVideoAds: false,
+      hasBannerAds: false,
+      adSource: 'none',
+      topVideos: [],
+      bottomVideos: [],
+      banners: [],
+    };
+  }
+
+  const topSlotVideos = chosenVideos.filter((v) => v.slotNumber <= 5);
+  const bottomSlotVideos = chosenVideos.filter((v) => v.slotNumber >= 6);
+
+  let topVideos = topSlotVideos;
+  let bottomVideos = bottomSlotVideos;
+
+  if (topVideos.length > 0 && bottomVideos.length === 0 && chosenVideos.length >= 2) {
+    const mid = Math.ceil(chosenVideos.length / 2);
+    topVideos = chosenVideos.slice(0, mid);
+    bottomVideos = chosenVideos.slice(mid);
+  } else if (bottomVideos.length > 0 && topVideos.length === 0 && chosenVideos.length >= 2) {
+    const mid = Math.ceil(chosenVideos.length / 2);
+    topVideos = chosenVideos.slice(0, mid);
+    bottomVideos = chosenVideos.slice(mid);
+  }
+
+  return {
+    hasAds: true,
+    hasVideoAds: chosenVideos.length > 0,
+    hasBannerAds: chosenBanners.length > 0,
+    adSource,
+    topVideos,
+    bottomVideos,
+    banners: chosenBanners,
+  };
+}
+
+export function deleteStorePermanently(storeId: number): boolean {
+  const storeVideos = db
+    .prepare(`SELECT file_name FROM ad_videos WHERE store_id = ?`)
+    .all(storeId) as Array<{ file_name: string }>;
+  for (const v of storeVideos) {
+    removeVideoFileSilently(v.file_name);
+  }
+  const storeBanners = db
+    .prepare(`SELECT file_name FROM ad_banners WHERE store_id = ?`)
+    .all(storeId) as Array<{ file_name: string }>;
+  for (const b of storeBanners) {
+    removeBannerFileSilently(b.file_name);
+  }
+  const info = db.prepare(`DELETE FROM stores WHERE id = ?`).run(storeId);
+  return info.changes > 0;
+}
+
+// --- STORE-SCOPED PRODUCT QUERIES ---
+
+function mapProductRow(row: any): ProductRecord {
+  return {
+    id: row.id,
+    storeId: row.store_id,
+    categorySlug: row.category_slug as CategorySlug,
+    name: row.name,
+    brand: row.brand,
+    variant: row.variant,
+    sizeVolume: row.size_volume,
+    barcode: row.barcode,
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    description: row.description ?? '',
+    composition: row.composition ?? '',
+    specifications: row.specifications ?? '',
+    benefits: row.benefits ?? '',
+    usageInstructions: row.usage_instructions ?? '',
+    ageRecommendation: row.age_recommendation ?? '',
+    verifiedSource: row.verified_source ?? '',
+    aiVerified: Boolean(row.ai_verified),
+    aiPriceTier:
+      row.ai_price_tier === 'GOLD' ||
+      row.ai_price_tier === 'PLATINUM' ||
+      row.ai_price_tier === 'PREMIUM'
+        ? (row.ai_price_tier as PriceTier)
+        : null,
+    competitorPriceNote: row.competitor_price_note ?? '',
+    primaryPhotoUrl: row.primary_photo_url ?? '',
+    frontPackagingUrl: row.front_packaging_url ?? '',
+    backPackagingUrl: row.back_packaging_url ?? '',
+    storePrice: Number(row.store_price ?? 0),
+    stockQty: Number(row.stock_qty ?? 0),
+  };
+}
+
+export function assignCategoryPriceTiers(products: ProductRecord[]): ProductRecord[] {
+  if (products.length === 0) return [];
+  const sorted = [...products].sort((a, b) => a.storePrice - b.storePrice);
+
+  const minPrice = sorted[0].storePrice;
+  const maxPrice = sorted[sorted.length - 1].storePrice;
+  const span = maxPrice - minPrice;
+
+  return sorted.map((p, index) => {
+    // Prefer AI competitor-based classification when available
+    if (p.aiPriceTier) {
+      return { ...p, priceTier: p.aiPriceTier };
+    }
+    let tier: PriceTier;
+    if (sorted.length === 1 || span === 0) {
+      tier = 'GOLD';
+    } else if (sorted.length === 2) {
+      tier = index === 0 ? 'GOLD' : 'PREMIUM';
+    } else {
+      const ratio = (p.storePrice - minPrice) / span;
+      if (ratio <= 0.333 || index === 0) {
+        tier = 'GOLD';
+      } else if (ratio >= 0.667 || index === sorted.length - 1) {
+        tier = 'PREMIUM';
+      } else {
+        tier = 'PLATINUM';
+      }
+    }
+    return { ...p, priceTier: tier };
+  });
+}
+
+const BASE_PRODUCT_SELECT = `
+  SELECT
+    p.id, p.store_id, p.category_slug, p.name, p.brand, p.variant, p.size_volume, p.barcode, p.is_active,
+    p.created_at, p.updated_at,
+    ps.description, ps.composition, ps.specifications, ps.benefits,
+    ps.usage_instructions, ps.age_recommendation, ps.verified_source, ps.ai_verified,
+    ps.ai_price_tier, ps.competitor_price_note,
+    pp.primary_photo_url, pp.front_packaging_url, pp.back_packaging_url,
+    si.store_price, si.stock_qty
+  FROM products p
+  LEFT JOIN product_specs ps ON ps.product_id = p.id
+  LEFT JOIN product_photos pp ON pp.product_id = p.id
+  LEFT JOIN store_inventory si ON si.product_id = p.id
+`;
+
+export function getProductsByCategory(
+  storeId: number,
+  categorySlug: string,
+  includeInactive = false
+): ProductRecord[] {
+  const rows = db
+    .prepare(
+      `${BASE_PRODUCT_SELECT}
+       WHERE p.store_id = ? AND p.category_slug = ? ${includeInactive ? '' : 'AND p.is_active = 1'}
+       ORDER BY si.store_price ASC, p.id ASC`
+    )
+    .all(storeId, categorySlug);
+
+  return assignCategoryPriceTiers(rows.map(mapProductRow));
+}
+
+export function getAllProducts(storeId: number, includeInactive = true): ProductRecord[] {
+  const rows = db
+    .prepare(
+      `${BASE_PRODUCT_SELECT}
+       WHERE p.store_id = ? ${includeInactive ? '' : 'AND p.is_active = 1'}
+       ORDER BY p.category_slug ASC, si.store_price ASC, p.id ASC`
+    )
+    .all(storeId);
+
+  const mapped = rows.map(mapProductRow);
+  const byCategory = new Map<string, ProductRecord[]>();
+  for (const item of mapped) {
+    const list = byCategory.get(item.categorySlug) ?? [];
+    list.push(item);
+    byCategory.set(item.categorySlug, list);
+  }
+  const tiered: ProductRecord[] = [];
+  for (const list of byCategory.values()) {
+    tiered.push(...assignCategoryPriceTiers(list));
+  }
+  return tiered;
+}
+
+export function searchProducts(storeId: number, query: string): ProductRecord[] {
+  const term = `%${query.trim().toLowerCase()}%`;
+  const rows = db
+    .prepare(
+      `${BASE_PRODUCT_SELECT}
+       WHERE p.store_id = ? AND p.is_active = 1 AND (
+         LOWER(p.name) LIKE ? OR
+         LOWER(p.brand) LIKE ? OR
+         LOWER(p.variant) LIKE ? OR
+         LOWER(ps.description) LIKE ? OR
+         LOWER(ps.benefits) LIKE ? OR
+         LOWER(p.barcode) LIKE ?
+       )
+       ORDER BY si.store_price ASC, p.id ASC`
+    )
+    .all(storeId, term, term, term, term, term, term);
+
+  return rows.map(mapProductRow);
+}
+
+export function getProductsByIds(storeId: number, ids: number[]): ProductRecord[] {
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `${BASE_PRODUCT_SELECT}
+       WHERE p.store_id = ? AND p.id IN (${placeholders}) AND p.is_active = 1`
+    )
+    .all(storeId, ...ids);
+  return rows.map(mapProductRow);
+}
+
+export function getProductById(storeId: number, id: number): ProductRecord | null {
+  const row = db
+    .prepare(`${BASE_PRODUCT_SELECT} WHERE p.store_id = ? AND p.id = ?`)
+    .get(storeId, id);
+  return row ? mapProductRow(row) : null;
+}
+
+export interface ProductUpsertInput {
+  storeId: number;
+  categorySlug: CategorySlug;
+  name: string;
+  brand: string;
+  variant: string;
+  sizeVolume: string;
+  barcode: string;
+  description: string;
+  composition: string;
+  specifications: string;
+  benefits: string;
+  usageInstructions: string;
+  ageRecommendation: string;
+  verifiedSource: string;
+  aiVerified: boolean;
+  aiPriceTier?: PriceTier | null;
+  competitorPriceNote?: string;
+  primaryPhotoUrl: string;
+  frontPackagingUrl: string;
+  backPackagingUrl: string;
+  storePrice: number;
+  stockQty: number;
+}
+
+export function createProduct(input: ProductUpsertInput): ProductRecord {
+  const runCreate = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+      )
+      .run(
+        input.storeId,
+        input.categorySlug,
+        input.name,
+        input.brand,
+        input.variant,
+        input.sizeVolume,
+        input.barcode
+      );
+    const productId = Number(info.lastInsertRowid);
+
+    db.prepare(
+      `INSERT INTO product_specs (
+        product_id, description, composition, specifications, benefits,
+        usage_instructions, age_recommendation, verified_source, ai_verified,
+        ai_price_tier, competitor_price_note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      productId,
+      input.description,
+      input.composition,
+      input.specifications,
+      input.benefits,
+      input.usageInstructions,
+      input.ageRecommendation,
+      input.verifiedSource,
+      input.aiVerified ? 1 : 0,
+      input.aiPriceTier ?? null,
+      input.competitorPriceNote ?? ''
+    );
+
+    db.prepare(
+      `INSERT INTO product_photos (product_id, primary_photo_url, front_packaging_url, back_packaging_url)
+       VALUES (?, ?, ?, ?)`
+    ).run(
+      productId,
+      input.primaryPhotoUrl,
+      input.frontPackagingUrl,
+      input.backPackagingUrl
+    );
+
+    db.prepare(
+      `INSERT INTO store_inventory (product_id, store_price, stock_qty)
+       VALUES (?, ?, ?)`
+    ).run(productId, input.storePrice, input.stockQty);
+
+    return productId;
+  });
+
+  const createdId = runCreate();
+  return getProductById(input.storeId, createdId)!;
+}
+
+export function updateProduct(id: number, input: ProductUpsertInput): ProductRecord | null {
+  const existing = getProductById(input.storeId, id);
+  if (!existing) return null;
+
+  const runUpdate = db.transaction(() => {
+    db.prepare(
+      `UPDATE products
+       SET category_slug = ?, name = ?, brand = ?, variant = ?, size_volume = ?, barcode = ?,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ? AND store_id = ?`
+    ).run(
+      input.categorySlug,
+      input.name,
+      input.brand,
+      input.variant,
+      input.sizeVolume,
+      input.barcode,
+      id,
+      input.storeId
+    );
+
+    db.prepare(
+      `UPDATE product_specs
+       SET description = ?, composition = ?, specifications = ?, benefits = ?,
+           usage_instructions = ?, age_recommendation = ?, verified_source = ?, ai_verified = ?,
+           ai_price_tier = ?, competitor_price_note = ?,
+           updated_at = datetime('now', 'localtime')
+       WHERE product_id = ?`
+    ).run(
+      input.description,
+      input.composition,
+      input.specifications,
+      input.benefits,
+      input.usageInstructions,
+      input.ageRecommendation,
+      input.verifiedSource,
+      input.aiVerified ? 1 : 0,
+      input.aiPriceTier ?? existing.aiPriceTier ?? null,
+      input.competitorPriceNote ?? existing.competitorPriceNote ?? '',
+      id
+    );
+
+    db.prepare(
+      `UPDATE product_photos
+       SET primary_photo_url = ?, front_packaging_url = ?, back_packaging_url = ?,
+           updated_at = datetime('now', 'localtime')
+       WHERE product_id = ?`
+    ).run(
+      input.primaryPhotoUrl,
+      input.frontPackagingUrl,
+      input.backPackagingUrl,
+      id
+    );
+
+    db.prepare(
+      `UPDATE store_inventory
+       SET store_price = ?, stock_qty = ?, updated_at = datetime('now', 'localtime')
+       WHERE product_id = ?`
+    ).run(input.storePrice, input.stockQty, id);
+  });
+
+  runUpdate();
+  return getProductById(input.storeId, id);
+}
+
+export function updateProductInventory(
+  storeId: number,
+  id: number,
+  storePrice: number,
+  stockQty: number
+): ProductRecord | null {
+  const existing = getProductById(storeId, id);
+  if (!existing) return null;
+
+  db.prepare(
+    `UPDATE store_inventory
+     SET store_price = ?, stock_qty = ?, updated_at = datetime('now', 'localtime')
+     WHERE product_id = ?`
+  ).run(storePrice, stockQty, id);
+
+  return getProductById(storeId, id);
+}
+
+export function deleteProduct(storeId: number, id: number): boolean {
+  const info = db.prepare(`DELETE FROM products WHERE id = ? AND store_id = ?`).run(id, storeId);
+  return info.changes > 0;
+}
+
+// --- STORE-SCOPED ACTIVITY, RATINGS & DASHBOARD ---
+
+export function logActivity(
+  storeId: number,
+  sessionId: string,
+  actionType: string,
+  targetId: number | null = null,
+  metadata: Record<string, unknown> = {}
+): void {
+  db.prepare(
+    `INSERT INTO activity_logs (store_id, session_id, action_type, target_id, metadata_json)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(storeId, sessionId, actionType, targetId, JSON.stringify(metadata));
+}
+
+export function logSearchHistory(
+  storeId: number,
+  sessionId: string,
+  queryText: string,
+  categorySlug: string,
+  resultCount: number
+): void {
+  db.prepare(
+    `INSERT INTO search_comparison_history (store_id, session_id, event_type, query_text, category_slug, result_count)
+     VALUES (?, ?, 'search', ?, ?, ?)`
+  ).run(storeId, sessionId, queryText.trim(), categorySlug, resultCount);
+}
+
+export function logComparisonHistory(
+  storeId: number,
+  sessionId: string,
+  productIds: number[],
+  userNeeds: Record<string, unknown>,
+  aiSummary: string
+): void {
+  db.prepare(
+    `INSERT INTO search_comparison_history (
+       store_id, session_id, event_type, compared_product_ids, user_needs_json, ai_recommendation_summary
+     ) VALUES (?, ?, 'compare', ?, ?, ?)`
+  ).run(storeId, sessionId, JSON.stringify(productIds), JSON.stringify(userNeeds), aiSummary);
+}
+
+export function saveCustomerRating(
+  storeId: number,
+  sessionId: string,
+  rating: 1 | 2 | 3
+): { saved: boolean; duplicate: boolean } {
+  const existing = db
+    .prepare(`SELECT id FROM customer_ratings WHERE store_id = ? AND session_id = ?`)
+    .get(storeId, sessionId);
+  if (existing) {
+    return { saved: false, duplicate: true };
+  }
+  db.prepare(`INSERT INTO customer_ratings (store_id, session_id, rating) VALUES (?, ?, ?)`).run(
+    storeId,
+    sessionId,
+    rating
+  );
+  logActivity(storeId, sessionId, 'submit_rating', null, { rating });
+  return { saved: true, duplicate: false };
+}
+
+export function hasSessionRated(storeId: number, sessionId: string): boolean {
+  const row = db
+    .prepare(`SELECT id FROM customer_ratings WHERE store_id = ? AND session_id = ?`)
+    .get(storeId, sessionId);
+  return Boolean(row);
+}
+
+function getDateFilterSql(filter: ReportDateFilter, customDate: string): { clause: string; params: string[] } {
+  if (filter === 'today') {
+    return { clause: `date(created_at) = date('now', 'localtime')`, params: [] };
+  }
+  if (filter === 'week') {
+    return { clause: `date(created_at) >= date('now', 'localtime', '-6 days')`, params: [] };
+  }
+  if (filter === 'month') {
+    return { clause: `strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now', 'localtime')`, params: [] };
+  }
+  if (filter === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
+    return { clause: `date(created_at) = ?`, params: [customDate] };
+  }
+  return { clause: `1 = 1`, params: [] };
+}
+
+export function getDashboardReport(
+  storeId: number,
+  filter: ReportDateFilter,
+  customDate = ''
+): any {
+  const { clause, params } = getDateFilterSql(filter, customDate);
+
+  const sessionsRow = db
+    .prepare(
+      `SELECT COUNT(DISTINCT session_id) as cnt FROM activity_logs WHERE store_id = ? AND ${clause}`
+    )
+    .get(storeId, ...params) as { cnt: number };
+
+  const viewsRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM activity_logs WHERE store_id = ? AND action_type = 'product_view' AND ${clause}`
+    )
+    .get(storeId, ...params) as { cnt: number };
+
+  const searchesRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM search_comparison_history WHERE store_id = ? AND event_type = 'search' AND ${clause}`
+    )
+    .get(storeId, ...params) as { cnt: number };
+
+  const comparisonsRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM search_comparison_history WHERE store_id = ? AND event_type = 'compare' AND ${clause}`
+    )
+    .get(storeId, ...params) as { cnt: number };
+
+  const zeroResultSearches = db
+    .prepare(
+      `SELECT query_text as queryText, COUNT(*) as searchCount, MAX(created_at) as lastSearchedAt
+       FROM search_comparison_history
+       WHERE store_id = ? AND event_type = 'search' AND result_count = 0 AND query_text != '' AND ${clause}
+       GROUP BY LOWER(query_text)
+       ORDER BY searchCount DESC, lastSearchedAt DESC
+       LIMIT 15`
+    )
+    .all(storeId, ...params);
+
+  const comparisonRows = db
+    .prepare(
+      `SELECT compared_product_ids FROM search_comparison_history WHERE store_id = ? AND event_type = 'compare' AND ${clause}`
+    )
+    .all(storeId, ...params) as Array<{ compared_product_ids: string }>;
+
+  const compareCountMap = new Map<number, number>();
+  for (const row of comparisonRows) {
+    try {
+      const ids = JSON.parse(row.compared_product_ids) as number[];
+      for (const pid of ids) {
+        compareCountMap.set(pid, (compareCountMap.get(pid) ?? 0) + 1);
+      }
+    } catch {
+      // ignore malformed
+    }
+  }
+
+  const viewRows = db
+    .prepare(
+      `SELECT target_id, COUNT(*) as cnt FROM activity_logs
+       WHERE store_id = ? AND action_type = 'product_view' AND target_id IS NOT NULL AND ${clause}
+       GROUP BY target_id`
+    )
+    .all(storeId, ...params) as Array<{ target_id: number; cnt: number }>;
+
+  const viewCountMap = new Map<number, number>();
+  for (const row of viewRows) {
+    viewCountMap.set(row.target_id, row.cnt);
+  }
+
+  const allProducts = getAllProducts(storeId, true);
+  const productReport = allProducts
+    .map((p) => ({
+      productId: p.id,
+      name: p.name,
+      brand: p.brand,
+      categorySlug: p.categorySlug,
+      storePrice: p.storePrice,
+      stockQty: p.stockQty,
+      viewCount: viewCountMap.get(p.id) ?? 0,
+      compareCount: compareCountMap.get(p.id) ?? 0,
+    }))
+    .sort((a, b) => b.compareCount + b.viewCount - (a.compareCount + a.viewCount));
+
+  const mostComparedProducts = [...productReport]
+    .filter((p) => p.compareCount > 0)
+    .sort((a, b) => b.compareCount - a.compareCount)
+    .slice(0, 6)
+    .map((p) => ({
+      productId: p.productId,
+      name: p.name,
+      brand: p.brand,
+      compareCount: p.compareCount,
+    }));
+
+  const ratingCounts = db
+    .prepare(
+      `SELECT rating, COUNT(*) as cnt FROM customer_ratings WHERE store_id = ? AND ${clause} GROUP BY rating`
+    )
+    .all(storeId, ...params) as Array<{ rating: number; cnt: number }>;
+
+  let star1Count = 0;
+  let star2Count = 0;
+  let star3Count = 0;
+  for (const row of ratingCounts) {
+    if (row.rating === 1) star1Count = row.cnt;
+    if (row.rating === 2) star2Count = row.cnt;
+    if (row.rating === 3) star3Count = row.cnt;
+  }
+  const totalRatings = star1Count + star2Count + star3Count;
+  const pct = (n: number) => (totalRatings > 0 ? Math.round((n / totalRatings) * 1000) / 10 : 0);
+  const averageRating =
+    totalRatings > 0
+      ? Math.round(((star1Count * 1 + star2Count * 2 + star3Count * 3) / totalRatings) * 100) / 100
+      : 0;
+
+  return {
+    filter,
+    customDate,
+    consumerActivity: {
+      totalAppSessions: sessionsRow.cnt,
+      totalSearches: searchesRow.cnt,
+      totalProductViews: viewsRow.cnt,
+      totalComparisons: comparisonsRow.cnt,
+      mostComparedProducts,
+      zeroResultSearches,
+    },
+    satisfaction: {
+      totalRatings,
+      star1Count,
+      star2Count,
+      star3Count,
+      star1Pct: pct(star1Count),
+      star2Pct: pct(star2Count),
+      star3Pct: pct(star3Count),
+      averageRating,
+    },
+    productReport,
+  };
+}

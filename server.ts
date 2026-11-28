@@ -1,0 +1,1344 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express, { NextFunction, Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  classifyProductTierWithAI,
+  compareProductsWithAI,
+  lookupProductInfoWithAI,
+} from './server/ai.ts';
+import {
+  activateStoreAdPlan,
+  assignDeveloperAdMode,
+  BANNER_UPLOAD_DIR,
+  createProduct,
+  deleteAdBannerSlot,
+  deleteAdVideoSlot,
+  deleteProduct,
+  deleteStorePermanently,
+  expireStoreSubscriptionNow,
+  getAllProducts,
+  getDashboardReport,
+  getHomeAdVideos,
+  getProductById,
+  getProductsByCategory,
+  getProductsByIds,
+  getStoreById,
+  hasSessionRated,
+  initDatabase,
+  listAdBanners,
+  listAdVideos,
+  listAllStoresForAdmin,
+  listPublicStores,
+  logActivity,
+  logComparisonHistory,
+  logSearchHistory,
+  registerStoreWithPlan,
+  renewStoreSubscription,
+  resolveSafeBannerPath,
+  resolveSafeVideoPath,
+  saveCustomerRating,
+  searchProducts,
+  setStoreActiveStatus,
+  updateProduct,
+  updateProductInventory,
+  updateStoreDetails,
+  upsertAdBanner,
+  upsertAdVideo,
+  verifyDeveloperPassword,
+  verifyStoreStaffLogin,
+  VIDEO_UPLOAD_DIR,
+} from './server/db.ts';
+import type {
+  CategorySlug,
+  PriceTier,
+  ProductRecord,
+  ReportDateFilter,
+  SubscriptionPlanId,
+} from './src/types.ts';
+
+dotenv.config();
+
+initDatabase();
+
+const PORT = 3000;
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+const VALID_CATEGORIES = new Set<CategorySlug>([
+  'susu-bayi',
+  'popok',
+  'skincare-bayi',
+  'botol-susu',
+  'dot-bayi',
+  'perlengkapan-makan',
+  'perlengkapan-ibu-bayi',
+]);
+
+const VALID_PLANS = new Set<SubscriptionPlanId>(['3_months', '6_months', '12_months']);
+
+const CATEGORY_LABELS: Record<CategorySlug, string> = {
+  'susu-bayi': 'Susu Bayi',
+  popok: 'Popok',
+  'skincare-bayi': 'Skincare Bayi',
+  'botol-susu': 'Botol Susu',
+  'dot-bayi': 'Dot Bayi',
+  'perlengkapan-makan': 'Perlengkapan Makan Bayi',
+  'perlengkapan-ibu-bayi': 'Perlengkapan Ibu dan Bayi',
+};
+
+interface StaffRequest extends Request {
+  staffStoreId?: number;
+}
+
+function sanitizePhotoUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function timingSafeComparePlain(a: string, b: string): boolean {
+  const bufA = crypto.createHash('sha256').update(a).digest();
+  const bufB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function signToken(payloadObj: Record<string, unknown>): string {
+  const payload = Buffer.from(
+    JSON.stringify({ ...payloadObj, exp: Date.now() + 12 * 60 * 60 * 1000 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token: string): Record<string, any> | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const bufSig = Buffer.from(sig);
+  const bufExpected = Buffer.from(expectedSig);
+  if (bufSig.length !== bufExpected.length || !crypto.timingSafeEqual(bufSig, bufExpected)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<
+      string,
+      any
+    >;
+    if (typeof data.exp !== 'number' || data.exp <= Date.now()) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sesi pegawai tidak ditemukan. Silakan masuk terlebih dahulu.' });
+    return;
+  }
+  const data = verifyToken(header.slice(7).trim());
+  if (!data || data.role !== 'staff' || !Number.isInteger(data.storeId)) {
+    res.status(401).json({ error: 'Sesi pegawai telah berakhir. Silakan masuk kembali.' });
+    return;
+  }
+  const store = getStoreById(Number(data.storeId));
+  if (!store || !store.isSubscriptionValid) {
+    res.status(403).json({
+      error: store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+    });
+    return;
+  }
+  req.staffStoreId = store.id;
+  next();
+}
+
+function requireDevAuth(req: Request, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Akses Pengembang terkunci. Silakan masukkan password.' });
+    return;
+  }
+  const data = verifyToken(header.slice(7).trim());
+  if (!data || data.role !== 'developer') {
+    res.status(401).json({ error: 'Sesi Pengembang telah berakhir. Silakan masuk kembali.' });
+    return;
+  }
+  next();
+}
+
+function validateStoreForConsumer(rawStoreId: unknown, res: Response): number | null {
+  const storeId = Number(rawStoreId);
+  if (!Number.isInteger(storeId) || storeId <= 0) {
+    res.status(400).json({ error: 'Pilih toko yang valid terlebih dahulu.' });
+    return null;
+  }
+  const store = getStoreById(storeId);
+  if (!store) {
+    res.status(404).json({ error: 'Toko tidak ditemukan.' });
+    return null;
+  }
+  if (!store.isSubscriptionValid) {
+    res.status(403).json({ error: store.blockReason });
+    return null;
+  }
+  return store.id;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  // --- PUBLIC STORES & HOME ADS ---
+
+  app.get('/api/stores', (_req, res) => {
+    try {
+      res.json({ stores: listPublicStores() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar toko.' });
+    }
+  });
+
+  app.get('/api/ads/home', (req, res) => {
+    try {
+      const rawId = Number(req.query.storeId);
+      const storeId = Number.isInteger(rawId) && rawId > 0 ? rawId : null;
+      res.json(getHomeAdVideos(storeId));
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat iklan beranda.' });
+    }
+  });
+
+  app.get('/api/ads/developer', (_req, res) => {
+    try {
+      res.json({
+        videos: listAdVideos('developer', null),
+        banners: listAdBanners('developer', null),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat iklan pengembang.' });
+    }
+  });
+
+  app.get('/api/banners/:fileName', (req, res) => {
+    try {
+      const fileName = String(req.params.fileName || '');
+      const safePath = resolveSafeBannerPath(fileName);
+      if (!safePath || !fs.existsSync(safePath)) {
+        res.status(404).json({ error: 'Banner tidak ditemukan.' });
+        return;
+      }
+      const ext = path.extname(safePath).toLowerCase();
+      const mimeType =
+        ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      fs.createReadStream(safePath).pipe(res);
+    } catch {
+      res.status(500).json({ error: 'Gagal memuat gambar banner.' });
+    }
+  });
+
+  app.get('/api/videos/:fileName', (req, res) => {
+    try {
+      const fileName = String(req.params.fileName || '');
+      const safePath = resolveSafeVideoPath(fileName);
+      if (!safePath || !fs.existsSync(safePath)) {
+        res.status(404).json({ error: 'Video tidak ditemukan.' });
+        return;
+      }
+      const stat = fs.statSync(safePath);
+      const fileSize = stat.size;
+      const ext = path.extname(safePath).toLowerCase();
+      const mimeType =
+        ext === '.webm'
+          ? 'video/webm'
+          : ext === '.mov'
+            ? 'video/quicktime'
+            : 'video/mp4';
+
+      const range = req.headers.range;
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        if (Number.isNaN(start) || start >= fileSize || end >= fileSize || start > end) {
+          res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
+          return;
+        }
+        const chunkSize = end - start + 1;
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunkSize,
+          'Content-Type': mimeType,
+        });
+        fs.createReadStream(safePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': fileSize,
+          'Content-Type': mimeType,
+          'Accept-Ranges': 'bytes',
+        });
+        fs.createReadStream(safePath).pipe(res);
+      }
+    } catch {
+      res.status(500).json({ error: 'Gagal memutar video.' });
+    }
+  });
+
+  // --- STORE-SCOPED PUBLIC CONSUMER ENDPOINTS ---
+
+  app.get('/api/products', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.query.storeId, res);
+      if (!storeId) return;
+
+      const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+
+      if (q) {
+        const results = searchProducts(storeId, q);
+        if (sessionId) {
+          logSearchHistory(storeId, sessionId, q, category, results.length);
+          logActivity(storeId, sessionId, 'search_product', null, { query: q, count: results.length });
+        }
+        res.json({ products: results });
+        return;
+      }
+
+      if (category) {
+        if (!VALID_CATEGORIES.has(category as CategorySlug)) {
+          res.status(400).json({ error: 'Kategori tidak valid.' });
+          return;
+        }
+        const products = getProductsByCategory(storeId, category, false);
+        if (sessionId) {
+          logActivity(storeId, sessionId, 'browse_category', null, { category });
+        }
+        res.json({ products });
+        return;
+      }
+
+      res.json({ products: getAllProducts(storeId, false) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar produk.' });
+    }
+  });
+
+  app.post('/api/activity/session-start', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      if (!storeId) return;
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      if (!sessionId) {
+        res.status(400).json({ error: 'sessionId wajib diisi.' });
+        return;
+      }
+      logActivity(storeId, sessionId, 'app_session_start', null, {});
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mencatat sesi.' });
+    }
+  });
+
+  app.post('/api/activity/product-view', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      if (!storeId) return;
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const productId = Number(req.body?.productId);
+      if (!sessionId || !Number.isInteger(productId) || productId <= 0) {
+        res.status(400).json({ error: 'Data tampilan produk tidak valid.' });
+        return;
+      }
+      const product = getProductById(storeId, productId);
+      if (!product) {
+        res.status(404).json({ error: 'Produk tidak ditemukan di toko ini.' });
+        return;
+      }
+      logActivity(storeId, sessionId, 'product_view', productId, {});
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mencatat aktivitas.' });
+    }
+  });
+
+  app.post('/api/ai/compare', async (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      if (!storeId) return;
+
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const rawProducts = Array.isArray(req.body?.products) ? req.body.products : null;
+
+      let products: ProductRecord[] = [];
+      let productIds: number[] = [];
+
+      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 3) {
+        products = rawProducts.map((p: any, idx: number) => ({
+          id: Number(p?.id) || idx + 1,
+          storeId,
+          categorySlug: (String(p?.categorySlug || 'susu-bayi') as CategorySlug),
+          name: String(p?.name || 'Produk'),
+          brand: String(p?.brand || '-'),
+          variant: String(p?.variant || ''),
+          sizeVolume: String(p?.sizeVolume || ''),
+          barcode: String(p?.barcode || ''),
+          isActive: true,
+          createdAt: '',
+          updatedAt: '',
+          description: String(p?.description || ''),
+          composition: String(p?.composition || ''),
+          specifications: String(p?.specifications || ''),
+          benefits: String(p?.benefits || ''),
+          usageInstructions: String(p?.usageInstructions || ''),
+          ageRecommendation: String(p?.ageRecommendation || ''),
+          verifiedSource: String(p?.verifiedSource || ''),
+          aiVerified: Boolean(p?.aiVerified),
+          aiPriceTier: (p?.aiPriceTier || p?.priceTier || null) as PriceTier | null,
+          competitorPriceNote: String(p?.competitorPriceNote || ''),
+          primaryPhotoUrl: '',
+          frontPackagingUrl: '',
+          backPackagingUrl: '',
+          storePrice: Math.max(0, Number(p?.storePrice) || 0),
+          stockQty: Math.max(0, Number(p?.stockQty) || 0),
+          priceTier: (p?.priceTier || p?.aiPriceTier || undefined) as PriceTier | undefined,
+        }));
+        productIds = products.map((p) => p.id);
+      } else {
+        const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+        productIds = Array.from(
+          new Set(rawIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0))
+        ) as number[];
+
+        if (productIds.length < 2 || productIds.length > 3) {
+          res.status(400).json({ error: 'Pilih minimal 2 dan maksimal 3 produk untuk dibandingkan.' });
+          return;
+        }
+        products = getProductsByIds(storeId, productIds);
+        if (products.length < 2) {
+          res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan pada toko ini.' });
+          return;
+        }
+      }
+
+      const priorities = Array.isArray(req.body?.priorities)
+        ? req.body.priorities.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const customNeed = typeof req.body?.customNeed === 'string' ? req.body.customNeed : '';
+
+      const result = await compareProductsWithAI(products, priorities, customNeed);
+
+      if (sessionId && !rawProducts) {
+        logComparisonHistory(
+          storeId,
+          sessionId,
+          productIds,
+          { priorities, customNeed },
+          result.recommendedProductName
+        );
+        logActivity(storeId, sessionId, 'compare_ai', result.recommendedProductId, {
+          productIds,
+          priorities,
+        });
+      }
+
+      res.json({ comparison: result });
+    } catch (err: any) {
+      res.status(500).json({
+        error: err?.message || 'Gagal memproses perbandingan AI. Silakan coba lagi.',
+      });
+    }
+  });
+
+  app.get('/api/ratings/status', (req, res) => {
+    const storeId = Number(req.query.storeId);
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (!Number.isInteger(storeId) || storeId <= 0 || !sessionId) {
+      res.json({ rated: false });
+      return;
+    }
+    res.json({ rated: hasSessionRated(storeId, sessionId) });
+  });
+
+  app.post('/api/ratings', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      if (!storeId) return;
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const rating = Number(req.body?.rating);
+      if (!sessionId || ![1, 2, 3].includes(rating)) {
+        res.status(400).json({ error: 'Penilaian tidak valid.' });
+        return;
+      }
+      const result = saveCustomerRating(storeId, sessionId, rating as 1 | 2 | 3);
+      if (result.duplicate) {
+        res.status(409).json({
+          error: 'Sesi ini sudah mengirim penilaian sebelumnya untuk toko ini.',
+          duplicate: true,
+        });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan penilaian.' });
+    }
+  });
+
+  // --- REVISED STAFF AUTHENTICATION (USER ID + PASSWORD) ---
+
+  app.post('/api/staff/login', (req, res) => {
+    try {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!userId || !password) {
+        res.status(400).json({ error: 'User ID toko dan password wajib diisi.' });
+        return;
+      }
+
+      const authResult = verifyStoreStaffLogin(userId, password);
+      if (!authResult.ok || !authResult.store) {
+        const status = authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
+          ? 403
+          : 401;
+        res.status(status).json({ error: authResult.error || 'Gagal masuk.' });
+        return;
+      }
+
+      const token = signToken({
+        role: 'staff',
+        storeId: authResult.store.id,
+        userId: authResult.store.userId,
+      });
+      res.json({ token, store: authResult.store });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi pegawai.' });
+    }
+  });
+
+  // --- STORE-SCOPED PROTECTED STAFF & OWNER ROUTES ---
+
+  app.get('/api/staff/products', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      res.json({ products: getAllProducts(req.staffStoreId!, true) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat produk.' });
+    }
+  });
+
+  app.post('/api/staff/products', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const body = req.body ?? {};
+      const categorySlug = String(body.categorySlug || '').trim() as CategorySlug;
+      const name = String(body.name || '').trim();
+      const brand = String(body.brand || '').trim();
+
+      if (!VALID_CATEGORIES.has(categorySlug)) {
+        res.status(400).json({ error: 'Kategori produk tidak valid.' });
+        return;
+      }
+      if (!name || !brand) {
+        res.status(400).json({ error: 'Nama produk dan merek wajib diisi.' });
+        return;
+      }
+
+      const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
+      const stockQty = Math.max(0, Math.round(Number(body.stockQty) || 0));
+
+      const rawTier = String(body.aiPriceTier || '').trim().toUpperCase();
+      const aiPriceTier: PriceTier | null =
+        rawTier === 'GOLD' || rawTier === 'PLATINUM' || rawTier === 'PREMIUM'
+          ? (rawTier as PriceTier)
+          : null;
+
+      const created = createProduct({
+        storeId,
+        categorySlug,
+        name,
+        brand,
+        variant: String(body.variant || '').trim(),
+        sizeVolume: String(body.sizeVolume || '').trim(),
+        barcode: String(body.barcode || '').trim(),
+        description: String(body.description || '').trim(),
+        composition: String(body.composition || '').trim(),
+        specifications: String(body.specifications || '').trim(),
+        benefits: String(body.benefits || '').trim(),
+        usageInstructions: String(body.usageInstructions || '').trim(),
+        ageRecommendation: String(body.ageRecommendation || '').trim(),
+        verifiedSource: String(body.verifiedSource || '').trim(),
+        aiVerified: Boolean(body.aiVerified),
+        aiPriceTier,
+        competitorPriceNote: String(body.competitorPriceNote || '').trim(),
+        primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
+        frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
+        backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
+        storePrice,
+        stockQty,
+      });
+
+      res.status(201).json({ product: created });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan produk baru.' });
+    }
+  });
+
+  app.put('/api/staff/products/:id', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID produk tidak valid.' });
+        return;
+      }
+      const body = req.body ?? {};
+      const categorySlug = String(body.categorySlug || '').trim() as CategorySlug;
+      const name = String(body.name || '').trim();
+      const brand = String(body.brand || '').trim();
+
+      if (!VALID_CATEGORIES.has(categorySlug) || !name || !brand) {
+        res.status(400).json({ error: 'Kategori, nama produk, dan merek wajib diisi.' });
+        return;
+      }
+
+      const rawTier = String(body.aiPriceTier || '').trim().toUpperCase();
+      const aiPriceTier: PriceTier | undefined =
+        rawTier === 'GOLD' || rawTier === 'PLATINUM' || rawTier === 'PREMIUM'
+          ? (rawTier as PriceTier)
+          : undefined;
+
+      const updated = updateProduct(id, {
+        storeId,
+        categorySlug,
+        name,
+        brand,
+        variant: String(body.variant || '').trim(),
+        sizeVolume: String(body.sizeVolume || '').trim(),
+        barcode: String(body.barcode || '').trim(),
+        description: String(body.description || '').trim(),
+        composition: String(body.composition || '').trim(),
+        specifications: String(body.specifications || '').trim(),
+        benefits: String(body.benefits || '').trim(),
+        usageInstructions: String(body.usageInstructions || '').trim(),
+        ageRecommendation: String(body.ageRecommendation || '').trim(),
+        verifiedSource: String(body.verifiedSource || '').trim(),
+        aiVerified: Boolean(body.aiVerified),
+        aiPriceTier,
+        competitorPriceNote:
+          typeof body.competitorPriceNote === 'string'
+            ? body.competitorPriceNote.trim()
+            : undefined,
+        primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
+        frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
+        backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
+        storePrice: Math.max(0, Math.round(Number(body.storePrice) || 0)),
+        stockQty: Math.max(0, Math.round(Number(body.stockQty) || 0)),
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
+        return;
+      }
+      res.json({ product: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui produk.' });
+    }
+  });
+
+  app.patch('/api/staff/products/:id/inventory', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID produk tidak valid.' });
+        return;
+      }
+      const storePrice = Math.max(0, Math.round(Number(req.body?.storePrice) || 0));
+      const stockQty = Math.max(0, Math.round(Number(req.body?.stockQty) || 0));
+      const updated = updateProductInventory(storeId, id, storePrice, stockQty);
+      if (!updated) {
+        res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
+        return;
+      }
+      res.json({ product: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui harga dan stok.' });
+    }
+  });
+
+  app.delete('/api/staff/products/:id', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID produk tidak valid.' });
+        return;
+      }
+      const deleted = deleteProduct(storeId, id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus produk.' });
+    }
+  });
+
+  app.post('/api/ai/staff-lookup', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      const body = req.body ?? {};
+      const name = String(body.name || '').trim();
+      const brand = String(body.brand || '').trim();
+      const categorySlug = String(body.categorySlug || 'susu-bayi') as CategorySlug;
+      const categoryName = CATEGORY_LABELS[categorySlug] || 'Perlengkapan Bayi';
+      const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
+
+      const extractBase64 = (dataUrl: unknown): { base64?: string; mime?: string } => {
+        if (typeof dataUrl !== 'string') return {};
+        const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+        if (!match) return {};
+        const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+        return { mime, base64: match[2] };
+      };
+
+      const primary = extractBase64(body.primaryPhotoUrl);
+      const front = extractBase64(body.frontPackagingUrl);
+      const back = extractBase64(body.backPackagingUrl);
+
+      if (!name && !brand && !primary.base64 && !front.base64 && !back.base64) {
+        res.status(400).json({
+          error:
+            'Masukkan nama/merek produk atau unggah foto produk/kemasan terlebih dahulu.',
+        });
+        return;
+      }
+
+      const result = await lookupProductInfoWithAI({
+        name,
+        brand,
+        variant: String(body.variant || '').trim(),
+        categoryName,
+        barcode: String(body.barcode || '').trim(),
+        storePrice,
+        primaryPhotoBase64: primary.base64,
+        primaryPhotoMime: primary.mime,
+        frontPackagingBase64: front.base64,
+        frontPackagingMime: front.mime,
+        backPackagingBase64: back.base64,
+        backPackagingMime: back.mime,
+      });
+
+      res.json({ lookup: result });
+    } catch (err: any) {
+      res.status(500).json({
+        error: err?.message || 'Pencarian informasi AI gagal. Silakan coba lagi.',
+      });
+    }
+  });
+
+  app.post('/api/ai/classify-tier', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      const body = req.body ?? {};
+      const name = String(body.name || '').trim();
+      const brand = String(body.brand || '').trim();
+      const categorySlug = String(body.categorySlug || 'susu-bayi') as CategorySlug;
+      const categoryName = CATEGORY_LABELS[categorySlug] || 'Perlengkapan Bayi';
+      const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
+
+      if (!name || !brand) {
+        res.status(400).json({ error: 'Nama produk dan merek diperlukan untuk klasifikasi AI.' });
+        return;
+      }
+
+      const classification = await classifyProductTierWithAI({
+        name,
+        brand,
+        categoryName,
+        sizeVolume: String(body.sizeVolume || '').trim(),
+        storePrice,
+      });
+      res.json({ classification });
+    } catch (err: any) {
+      res.status(500).json({
+        error: err?.message || 'Klasifikasi tier harga kompetitor AI gagal.',
+      });
+    }
+  });
+
+  // --- STAFF PAID ADS (IKLAN BERBAYAR TOKO - 10 SLOTS) ---
+
+  app.get('/api/staff/ads/videos', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
+        return;
+      }
+      res.json({ videos: listAdVideos('store', store.id) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat video iklan toko.' });
+    }
+  });
+
+  const videoUploadParser = express.raw({
+    type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
+    limit: '80mb',
+  });
+
+  function handleVideoUpload(
+    ownerType: 'store' | 'developer',
+    storeId: number | null,
+    req: Request,
+    res: Response
+  ) {
+    const slotNumber = Number(req.params.slot);
+    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 10) {
+      res.status(400).json({ error: 'Nomor baris video harus antara 1 sampai 10.' });
+      return;
+    }
+
+    const durationSeconds = Number(req.headers['x-duration-seconds'] || 0);
+    if (Number.isNaN(durationSeconds) || durationSeconds <= 0 || durationSeconds > 60.5) {
+      res.status(400).json({
+        error: 'Durasi video wajib maksimal 60 detik.',
+      });
+      return;
+    }
+
+    const buffer = req.body as Buffer;
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      res.status(400).json({ error: 'File video kosong atau format tidak didukung.' });
+      return;
+    }
+
+    const rawMime = String(req.headers['content-type'] || 'video/mp4').split(';')[0].trim().toLowerCase();
+    const allowedMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v']);
+    const mimeType = allowedMimes.has(rawMime) ? rawMime : 'video/mp4';
+    const ext = mimeType === 'video/webm' ? '.webm' : mimeType === 'video/quicktime' ? '.mov' : '.mp4';
+
+    const rawTitle = String(req.headers['x-video-title'] || `Video Iklan ${slotNumber}`);
+    let title = rawTitle;
+    try {
+      title = decodeURIComponent(rawTitle);
+    } catch {
+      title = rawTitle;
+    }
+    title = title.trim().slice(0, 100) || `Video Iklan ${slotNumber}`;
+
+    const fileName = `${ownerType}-${storeId ?? 'dev'}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const targetPath = path.resolve(VIDEO_UPLOAD_DIR, fileName);
+    if (!targetPath.startsWith(VIDEO_UPLOAD_DIR + path.sep)) {
+      res.status(400).json({ error: 'Nama file tidak valid.' });
+      return;
+    }
+
+    fs.writeFileSync(targetPath, buffer);
+
+    const record = upsertAdVideo({
+      ownerType,
+      storeId,
+      slotNumber,
+      title,
+      fileName,
+      mimeType,
+      durationSeconds: Math.round(durationSeconds * 10) / 10,
+      fileSizeBytes: buffer.length,
+    });
+
+    res.status(201).json({ video: record });
+  }
+
+  app.post(
+    '/api/staff/ads/upload/:slot',
+    requireStaffAuth,
+    videoUploadParser,
+    (req: StaffRequest, res) => {
+      try {
+        const store = getStoreById(req.staffStoreId!);
+        if (!store || !store.isAdPackageValid) {
+          res.status(403).json({ error: 'Paket Iklan Toko belum aktif untuk mengunggah video.' });
+          return;
+        }
+        handleVideoUpload('store', store.id, req, res);
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan toko.' });
+      }
+    }
+  );
+
+  const bannerUploadParser = express.raw({
+    type: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
+    limit: '15mb',
+  });
+
+  function handleBannerUpload(
+    ownerType: 'store' | 'developer',
+    storeId: number | null,
+    req: Request,
+    res: Response
+  ) {
+    const slotNumber = Number(req.params.slot);
+    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 10) {
+      res.status(400).json({ error: 'Nomor baris banner harus antara 1 sampai 10.' });
+      return;
+    }
+
+    const buffer = req.body as Buffer;
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      res.status(400).json({ error: 'File gambar banner kosong atau format tidak didukung.' });
+      return;
+    }
+
+    const rawMime = String(req.headers['content-type'] || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+    const mimeType = allowedMimes.has(rawMime)
+      ? rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : rawMime
+      : 'image/jpeg';
+    const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
+
+    const fileName = `${ownerType}-${storeId ?? 'dev'}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const targetPath = path.resolve(BANNER_UPLOAD_DIR, fileName);
+    if (!targetPath.startsWith(BANNER_UPLOAD_DIR + path.sep)) {
+      res.status(400).json({ error: 'Nama file banner tidak valid.' });
+      return;
+    }
+
+    fs.writeFileSync(targetPath, buffer);
+
+    const record = upsertAdBanner({
+      ownerType,
+      storeId,
+      slotNumber,
+      fileName,
+      mimeType,
+      fileSizeBytes: buffer.length,
+    });
+
+    res.status(201).json({ banner: record });
+  }
+
+  app.get('/api/staff/ads/banners', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
+        return;
+      }
+      res.json({ banners: listAdBanners('store', store.id) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat banner iklan toko.' });
+    }
+  });
+
+  app.post(
+    '/api/staff/ads/banners/upload/:slot',
+    requireStaffAuth,
+    bannerUploadParser,
+    (req: StaffRequest, res) => {
+      try {
+        const store = getStoreById(req.staffStoreId!);
+        if (!store || !store.isAdPackageValid) {
+          res.status(403).json({ error: 'Paket Iklan Toko belum aktif untuk mengunggah banner.' });
+          return;
+        }
+        handleBannerUpload('store', store.id, req, res);
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan toko.' });
+      }
+    }
+  );
+
+  app.delete('/api/staff/ads/banners/:slot', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
+        return;
+      }
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+        res.status(400).json({ error: 'Nomor baris tidak valid.' });
+        return;
+      }
+      deleteAdBannerSlot('store', store.id, slot);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan.' });
+    }
+  });
+
+  app.delete('/api/staff/ads/videos/:slot', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
+        return;
+      }
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+        res.status(400).json({ error: 'Nomor baris tidak valid.' });
+        return;
+      }
+      deleteAdVideoSlot('store', store.id, slot);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan.' });
+    }
+  });
+
+  app.get('/api/dashboard/report', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const rawFilter = String(req.query.filter || 'today');
+      const filter: ReportDateFilter = ['today', 'week', 'month', 'custom'].includes(rawFilter)
+        ? (rawFilter as ReportDateFilter)
+        : 'today';
+      const customDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const report = getDashboardReport(storeId, filter, customDate);
+      res.json({ report });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat laporan dashboard.' });
+    }
+  });
+
+  // --- DEVELOPER / SUPER ADMIN ("PENGEMBANG") ROUTES ---
+
+  app.post('/api/dev/login', (req, res) => {
+    try {
+      const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+      const envDevPass = (process.env.DEVELOPER_PASSWORD || '').trim();
+      const valid = envDevPass
+        ? timingSafeComparePlain(password, envDevPass)
+        : verifyDeveloperPassword(password);
+
+      if (!valid) {
+        res.status(401).json({ error: 'Password pengembang salah.' });
+        return;
+      }
+
+      const token = signToken({ role: 'developer' });
+      res.json({ token });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memverifikasi akses pengembang.' });
+    }
+  });
+
+  app.get('/api/dev/stores', requireDevAuth, (_req, res) => {
+    try {
+      res.json({ stores: listAllStoresForAdmin() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar toko pelanggan.' });
+    }
+  });
+
+  app.post('/api/dev/stores/register', requireDevAuth, (req, res) => {
+    try {
+      const name = String(req.body?.name || '').trim();
+      const userId = String(req.body?.userId || '').trim();
+      const staffPassword = String(req.body?.staffPassword || '').trim();
+      const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
+
+      if (!name || !userId || !staffPassword) {
+        res.status(400).json({ error: 'Nama toko, User ID toko, dan password pegawai wajib diisi.' });
+        return;
+      }
+      if (staffPassword.length < 4) {
+        res.status(400).json({ error: 'Password pegawai minimal 4 karakter.' });
+        return;
+      }
+      if (!VALID_PLANS.has(planId)) {
+        res.status(400).json({ error: 'Pilih paket berlangganan yang valid (3, 6, atau 12 bulan).' });
+        return;
+      }
+
+      const store = registerStoreWithPlan({ name, userId, staffPassword, planId });
+      res.status(201).json({ store });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
+    }
+  });
+
+  app.put('/api/dev/stores/:id', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const name = String(req.body?.name || '').trim();
+      const userId = String(req.body?.userId || '').trim();
+      const newStaffPassword =
+        typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : '';
+      const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
+
+      if (!name || !userId) {
+        res.status(400).json({ error: 'Nama toko dan User ID wajib diisi.' });
+        return;
+      }
+      if (newStaffPassword && newStaffPassword.length < 4) {
+        res.status(400).json({ error: 'Password baru minimal 4 karakter.' });
+        return;
+      }
+
+      const updated = updateStoreDetails(storeId, {
+        name,
+        userId,
+        newStaffPassword,
+        isActive,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.json({ store: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal memperbarui data toko.' });
+    }
+  });
+
+  app.patch('/api/dev/stores/:id/status', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const isActive = Boolean(req.body?.isActive);
+      const updated = setStoreActiveStatus(storeId, isActive);
+      if (!updated) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.json({ store: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengubah status toko.' });
+    }
+  });
+
+  app.post('/api/dev/stores/:id/expire', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const updated = expireStoreSubscriptionNow(storeId);
+      if (!updated) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.json({ store: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghentikan paket langganan.' });
+    }
+  });
+
+  app.post('/api/dev/stores/:id/renew', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
+      if (!VALID_PLANS.has(planId)) {
+        res.status(400).json({ error: 'Pilih paket perpanjangan yang valid.' });
+        return;
+      }
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined;
+      const newStaffPassword =
+        typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : undefined;
+
+      if (newStaffPassword && newStaffPassword.length < 4) {
+        res.status(400).json({ error: 'Password pegawai baru minimal 4 karakter.' });
+        return;
+      }
+
+      const updated = renewStoreSubscription(storeId, {
+        name,
+        userId,
+        newStaffPassword,
+        planId,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.json({ store: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal memperpanjang berlangganan.' });
+    }
+  });
+
+  app.post('/api/dev/stores/:id/ad-plan', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const mode = String(req.body?.mode || '').trim();
+      if (mode === 'developer') {
+        const updated = assignDeveloperAdMode(storeId);
+        if (!updated) {
+          res.status(404).json({ error: 'Toko tidak ditemukan.' });
+          return;
+        }
+        res.json({ store: updated });
+        return;
+      }
+      if (mode === 'store') {
+        const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
+        if (!VALID_PLANS.has(planId)) {
+          res.status(400).json({ error: 'Pilih paket iklan toko 3, 6, atau 12 bulan.' });
+          return;
+        }
+        const updated = activateStoreAdPlan(storeId, planId);
+        if (!updated) {
+          res.status(404).json({ error: 'Toko tidak ditemukan.' });
+          return;
+        }
+        res.json({ store: updated });
+        return;
+      }
+      res.status(400).json({ error: 'Pilihan mode iklan harus store atau developer.' });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal mengatur paket iklan berbayar.' });
+    }
+  });
+
+  app.get('/api/dev/ads/videos', requireDevAuth, (_req, res) => {
+    try {
+      res.json({ videos: listAdVideos('developer', null) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat video iklan pengembang.' });
+    }
+  });
+
+  app.post('/api/dev/ads/upload/:slot', requireDevAuth, videoUploadParser, (req, res) => {
+    try {
+      handleVideoUpload('developer', null, req, res);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan pengembang.' });
+    }
+  });
+
+  app.delete('/api/dev/ads/videos/:slot', requireDevAuth, (req, res) => {
+    try {
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+        res.status(400).json({ error: 'Nomor baris tidak valid.' });
+        return;
+      }
+      deleteAdVideoSlot('developer', null, slot);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan pengembang.' });
+    }
+  });
+
+  app.get('/api/dev/ads/banners', requireDevAuth, (_req, res) => {
+    try {
+      res.json({ banners: listAdBanners('developer', null) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat banner iklan pengembang.' });
+    }
+  });
+
+  app.post('/api/dev/ads/banners/upload/:slot', requireDevAuth, bannerUploadParser, (req, res) => {
+    try {
+      handleBannerUpload('developer', null, req, res);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan pengembang.' });
+    }
+  });
+
+  app.delete('/api/dev/ads/banners/:slot', requireDevAuth, (req, res) => {
+    try {
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+        res.status(400).json({ error: 'Nomor baris tidak valid.' });
+        return;
+      }
+      deleteAdBannerSlot('developer', null, slot);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan pengembang.' });
+    }
+  });
+
+  app.delete('/api/dev/stores/:id', requireDevAuth, (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const deleted = deleteStorePermanently(storeId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus toko secara permanen.' });
+    }
+  });
+
+  // --- VITE / STATIC FRONTEND SERVING ---
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Smart Baby Assistant multi-store server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
