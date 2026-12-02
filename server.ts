@@ -24,6 +24,7 @@ import {
   getDashboardReport,
   getDeveloperState,
   getHomeAdVideos,
+  getOrCreateSessionSecret,
   getProductById,
   getProductsByCategory,
   getProductsByIds,
@@ -60,11 +61,13 @@ import {
   upsertAdBanner,
   upsertAdVideo,
   verifyDeveloperPassword,
+  verifyStoreOwnerLogin,
   verifyStoreStaffLogin,
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
 import type {
   CategorySlug,
+  DiscountType,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
@@ -84,7 +87,7 @@ setInterval(() => {
 
 const PORT = 3000;
 const SESSION_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+  (process.env.SESSION_SECRET || '').trim() || getOrCreateSessionSecret();
 
 const VALID_CATEGORIES = new Set<CategorySlug>([
   'susu-bayi',
@@ -179,7 +182,11 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
     return;
   }
   const data = verifyToken(header.slice(7).trim());
-  if (!data || data.role !== 'staff' || !Number.isInteger(data.storeId)) {
+  if (
+    !data ||
+    (data.role !== 'staff' && data.role !== 'owner') ||
+    !Number.isInteger(data.storeId)
+  ) {
     res.status(401).json({ error: 'Sesi pegawai telah berakhir. Silakan masuk kembali.' });
     return;
   }
@@ -657,10 +664,27 @@ async function startServer() {
         return;
       }
 
-      let authResult = verifyStoreStaffLogin(userId, password);
+      let resolvedRole: 'staff' | 'owner' = 'staff';
+      let authResult: { ok: boolean; notFound?: boolean; role?: 'staff' | 'owner'; store?: any; error?: string } =
+        verifyStoreStaffLogin(userId, password);
+
+      if (!authResult.ok && authResult.notFound) {
+        const ownerResult = verifyStoreOwnerLogin(userId, password);
+        if (ownerResult.ok || !ownerResult.notFound) {
+          authResult = { ...ownerResult, role: 'owner' };
+          resolvedRole = 'owner';
+        }
+      }
+
       if (!authResult.ok && authResult.notFound) {
         if (req.body?.deviceBackupRow && typeof req.body.deviceBackupRow === 'object') {
-          authResult = restoreSingleStoreBackupIfAbsent(req.body.deviceBackupRow, password);
+          const backupRow = req.body.deviceBackupRow;
+          const isOwnerIdMatch =
+            typeof backupRow.owner_user_id === 'string' &&
+            backupRow.owner_user_id.trim().toLowerCase() === userId.toLowerCase();
+          const roleHint = isOwnerIdMatch ? 'owner' : 'staff';
+          authResult = restoreSingleStoreBackupIfAbsent(backupRow, password, roleHint);
+          if (authResult.role) resolvedRole = authResult.role;
         } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
           authResult = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password);
         }
@@ -679,13 +703,54 @@ async function startServer() {
       }
 
       const token = signToken({
-        role: 'staff',
+        role: resolvedRole,
         storeId: authResult.store.id,
-        userId: authResult.store.userId,
+        userId:
+          resolvedRole === 'owner'
+            ? authResult.store.ownerUserId || authResult.store.userId
+            : authResult.store.userId,
       });
-      res.json({ role: 'staff', token, store: authResult.store });
+      res.json({ role: resolvedRole, token, store: authResult.store });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memproses login.' });
+    }
+  });
+
+  app.post('/api/owner/login', (req, res) => {
+    try {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const expectedStoreId =
+        req.body?.storeId && Number.isInteger(Number(req.body.storeId))
+          ? Number(req.body.storeId)
+          : undefined;
+
+      if (!userId || !password) {
+        res.status(400).json({ error: 'User ID Owner dan password wajib diisi.' });
+        return;
+      }
+
+      const authResult = verifyStoreOwnerLogin(userId, password, expectedStoreId);
+      if (!authResult.ok || !authResult.store) {
+        const status =
+          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
+            ? 403
+            : 401;
+        res.status(status).json({
+          error: authResult.error || 'User ID atau password Owner salah.',
+          code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
+        });
+        return;
+      }
+
+      const token = signToken({
+        role: 'owner',
+        storeId: authResult.store.id,
+        userId: authResult.store.ownerUserId || authResult.store.userId,
+      });
+      res.json({ role: 'owner', token, store: authResult.store });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi Owner.' });
     }
   });
 
@@ -785,6 +850,14 @@ async function startServer() {
         return;
       }
 
+      const originalPrice =
+        body.originalPrice !== undefined
+          ? Math.max(0, Math.round(Number(body.originalPrice) || 0))
+          : undefined;
+      const rawDiscountType = String(body.discountType || 'none').trim().toLowerCase();
+      const discountType: DiscountType =
+        rawDiscountType === 'percent' || rawDiscountType === 'nominal' ? rawDiscountType : 'none';
+      const discountValue = Math.max(0, Math.round(Number(body.discountValue) || 0));
       const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
       const stockQty = Math.max(0, Math.round(Number(body.stockQty) || 0));
 
@@ -815,6 +888,9 @@ async function startServer() {
         primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
         frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
         backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
+        originalPrice,
+        discountType,
+        discountValue,
         storePrice,
         stockQty,
       });
@@ -849,6 +925,15 @@ async function startServer() {
           ? (rawTier as PriceTier)
           : undefined;
 
+      const originalPrice =
+        body.originalPrice !== undefined
+          ? Math.max(0, Math.round(Number(body.originalPrice) || 0))
+          : undefined;
+      const rawDiscountType = String(body.discountType || 'none').trim().toLowerCase();
+      const discountType: DiscountType =
+        rawDiscountType === 'percent' || rawDiscountType === 'nominal' ? rawDiscountType : 'none';
+      const discountValue = Math.max(0, Math.round(Number(body.discountValue) || 0));
+
       const updated = updateProduct(id, {
         storeId,
         categorySlug,
@@ -873,6 +958,9 @@ async function startServer() {
         primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
         frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
         backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
+        originalPrice,
+        discountType,
+        discountValue,
         storePrice: Math.max(0, Math.round(Number(body.storePrice) || 0)),
         stockQty: Math.max(0, Math.round(Number(body.stockQty) || 0)),
       });
@@ -897,7 +985,20 @@ async function startServer() {
       }
       const storePrice = Math.max(0, Math.round(Number(req.body?.storePrice) || 0));
       const stockQty = Math.max(0, Math.round(Number(req.body?.stockQty) || 0));
-      const updated = updateProductInventory(storeId, id, storePrice, stockQty);
+      const originalPrice =
+        req.body?.originalPrice !== undefined
+          ? Math.max(0, Math.round(Number(req.body.originalPrice) || 0))
+          : undefined;
+      const rawDiscountType = String(req.body?.discountType || 'none').trim().toLowerCase();
+      const discountType: DiscountType =
+        rawDiscountType === 'percent' || rawDiscountType === 'nominal' ? rawDiscountType : 'none';
+      const discountValue = Math.max(0, Math.round(Number(req.body?.discountValue) || 0));
+
+      const updated = updateProductInventory(storeId, id, storePrice, stockQty, {
+        originalPrice,
+        discountType,
+        discountValue,
+      });
       if (!updated) {
         res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
         return;
@@ -1391,14 +1492,24 @@ async function startServer() {
       const name = String(req.body?.name || '').trim();
       const userId = String(req.body?.userId || '').trim();
       const staffPassword = String(req.body?.staffPassword || '').trim();
+      const ownerUserId = String(req.body?.ownerUserId || '').trim();
+      const ownerPassword = String(req.body?.ownerPassword || '').trim();
       const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
 
       if (!name || !userId || !staffPassword) {
-        res.status(400).json({ error: 'Nama toko, User ID toko, dan password pegawai wajib diisi.' });
+        res.status(400).json({ error: 'Nama toko, User ID pegawai, dan password pegawai wajib diisi.' });
         return;
       }
       if (staffPassword.length < 4) {
         res.status(400).json({ error: 'Password pegawai minimal 4 karakter.' });
+        return;
+      }
+      if (!ownerUserId || !ownerPassword) {
+        res.status(400).json({ error: 'User ID Menu Owner dan password Menu Owner wajib diisi.' });
+        return;
+      }
+      if (ownerPassword.length < 4) {
+        res.status(400).json({ error: 'Password Menu Owner minimal 4 karakter.' });
         return;
       }
       if (!VALID_PLANS.has(planId)) {
@@ -1406,7 +1517,14 @@ async function startServer() {
         return;
       }
 
-      const store = registerStoreWithPlan({ name, userId, staffPassword, planId });
+      const store = registerStoreWithPlan({
+        name,
+        userId,
+        staffPassword,
+        ownerUserId,
+        ownerPassword,
+        planId,
+      });
       const state = updateDeveloperState({
         lastTab: 'pelanggan',
         lastActivityText: `Mendaftarkan toko baru "${store.name}" (${store.userId})`,
@@ -1428,14 +1546,22 @@ async function startServer() {
       const userId = String(req.body?.userId || '').trim();
       const newStaffPassword =
         typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : '';
+      const ownerUserId =
+        typeof req.body?.ownerUserId === 'string' ? req.body.ownerUserId.trim() : undefined;
+      const newOwnerPassword =
+        typeof req.body?.newOwnerPassword === 'string' ? req.body.newOwnerPassword.trim() : '';
       const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
 
       if (!name || !userId) {
-        res.status(400).json({ error: 'Nama toko dan User ID wajib diisi.' });
+        res.status(400).json({ error: 'Nama toko dan User ID pegawai wajib diisi.' });
         return;
       }
       if (newStaffPassword && newStaffPassword.length < 4) {
-        res.status(400).json({ error: 'Password baru minimal 4 karakter.' });
+        res.status(400).json({ error: 'Password pegawai baru minimal 4 karakter.' });
+        return;
+      }
+      if (newOwnerPassword && newOwnerPassword.length < 4) {
+        res.status(400).json({ error: 'Password Menu Owner baru minimal 4 karakter.' });
         return;
       }
 
@@ -1443,6 +1569,8 @@ async function startServer() {
         name,
         userId,
         newStaffPassword,
+        ownerUserId,
+        newOwnerPassword,
         isActive,
       });
       if (!updated) {
@@ -1522,9 +1650,17 @@ async function startServer() {
       const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined;
       const newStaffPassword =
         typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : undefined;
+      const ownerUserId =
+        typeof req.body?.ownerUserId === 'string' ? req.body.ownerUserId.trim() : undefined;
+      const newOwnerPassword =
+        typeof req.body?.newOwnerPassword === 'string' ? req.body.newOwnerPassword.trim() : undefined;
 
       if (newStaffPassword && newStaffPassword.length < 4) {
         res.status(400).json({ error: 'Password pegawai baru minimal 4 karakter.' });
+        return;
+      }
+      if (newOwnerPassword && newOwnerPassword.length < 4) {
+        res.status(400).json({ error: 'Password Menu Owner baru minimal 4 karakter.' });
         return;
       }
 
@@ -1532,6 +1668,8 @@ async function startServer() {
         name,
         userId,
         newStaffPassword,
+        ownerUserId,
+        newOwnerPassword,
         planId,
       });
       if (!updated) {

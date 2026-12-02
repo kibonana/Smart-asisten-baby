@@ -6,7 +6,8 @@ import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
-import { LandingView } from './components/LandingView';
+import { LandingView, type BerandaFeatureIntent } from './components/LandingView';
+import { PastelBagHeartIcon, ScallopedCloudWave } from './components/MockupIcons';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
 import { StaffPortalView } from './components/StaffPortalView';
@@ -83,6 +84,10 @@ export default function App() {
   const [selectedStore, setSelectedStore] = useState<StorePublicInfo | null>(null);
   const [lastBoundStoreName, setLastBoundStoreName] = useState<string | null>(null);
   const [initialDevToken, setInitialDevToken] = useState<string | null>(null);
+  const [initialOwnerAuth, setInitialOwnerAuth] = useState<{
+    store: StorePublicInfo;
+    token: string;
+  } | null>(null);
   const [barcodeBootLoading, setBarcodeBootLoading] = useState<boolean>(isBarcodeConsumerMode);
   const [barcodeBootError, setBarcodeBootError] = useState('');
 
@@ -93,6 +98,7 @@ export default function App() {
   const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(null);
   const [alreadyRated, setAlreadyRated] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
+  const [catalogIntent, setCatalogIntent] = useState<BerandaFeatureIntent | null>(null);
 
   const syncStoreBackground = useCallback(
     async (storeId: number, preferServer = false) => {
@@ -363,6 +369,7 @@ export default function App() {
     setCartItems([]);
     setCustomerOrderInfo(null);
     setInitialDevToken(null);
+    setInitialOwnerAuth(null);
     setView('login');
   };
 
@@ -379,14 +386,14 @@ export default function App() {
 
       {/* Top Navigation Bar (Hidden on startup login screen) */}
       {view !== 'login' && (
-        <header className="sticky top-0 z-30 bg-white/88 backdrop-blur-md border-b border-sky-100/90 shadow-[0_1px_12px_rgba(15,76,129,0.05)]">
-          <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-16 flex items-center justify-between gap-2 sm:gap-6">
+        <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-sky-100 shadow-[0_2px_14px_rgba(110,165,220,0.10)]">
+          <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
               onClick={() => setView('landing')}
               className="text-left cursor-pointer shrink-0 min-w-0"
             >
-              <span className="block font-display text-base sm:text-xl font-bold tracking-tight text-[#0F4C81] whitespace-nowrap leading-tight">
+              <span className="block font-display text-[17px] sm:text-xl font-extrabold tracking-tight text-[#16365D] whitespace-nowrap leading-tight">
                 {isBarcodeConsumerMode && selectedStore?.name
                   ? selectedStore.name
                   : 'Smart Baby Assistant'}
@@ -398,56 +405,77 @@ export default function App() {
               )}
             </button>
 
-            <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium text-slate-600">
+            <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-semibold text-[#364D68] h-full">
               <button
                 type="button"
                 onClick={() => setView('landing')}
-                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'landing' ? 'text-[#1D63DC] font-semibold' : ''
+                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'landing' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                 }`}
               >
-                Beranda
+                <span>Beranda</span>
+                {view === 'landing' && (
+                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+                )}
               </button>
               <button
                 type="button"
-                onClick={() => handleGuardConsumerNav('catalog')}
-                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'catalog' ? 'text-[#1D63DC] font-semibold' : ''
+                onClick={() => {
+                  setCatalogIntent(null);
+                  handleGuardConsumerNav('catalog');
+                }}
+                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'catalog' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                 }`}
               >
-                Katalog Produk
+                <span>Katalog</span>
+                {view === 'catalog' && (
+                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => handleGuardConsumerNav('rating')}
-                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'rating' ? 'text-[#1D63DC] font-semibold' : ''
+                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  view === 'rating' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                 }`}
               >
-                Penilaian Aplikasi
+                <span>Penilaian</span>
+                {view === 'rating' && (
+                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+                )}
               </button>
               {!isBarcodeConsumerMode && (
                 <button
                   type="button"
                   onClick={() => setView('staff')}
-                  className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    view === 'staff' ? 'text-[#1D63DC] font-semibold' : ''
+                  className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    view === 'staff' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                   }`}
                 >
-                  Pegawai Toko
+                  <span>Pegawai</span>
+                  {view === 'staff' && (
+                    <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+                  )}
                 </button>
               )}
             </nav>
 
-            <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-              <PWAInstallButton />
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              <div className="hidden sm:block">
+                <PWAInstallButton />
+              </div>
 
               <button
                 type="button"
-                onClick={() => handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog')}
-                className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => {
+                  setCatalogIntent(null);
+                  handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog');
+                }}
+                className="min-h-[40px] px-3 sm:px-4 py-1.5 rounded-full bg-gradient-to-b from-[#FFE89E] via-[#FFDC7A] to-[#FFC95B] hover:brightness-[1.03] active:scale-[0.98] border border-[#F3BD52] shadow-[0_4px_12px_rgba(245,180,65,0.30),inset_0_1.5px_0_rgba(255,255,255,0.7)] text-[#1D2D44] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {view === 'catalog' ? 'Beri Penilaian' : 'Belanja Sekarang'}
+                <PastelBagHeartIcon className="w-5 h-5 shrink-0" />
+                <span>{view === 'catalog' ? 'Beri Penilaian' : 'Belanja Sekarang'}</span>
               </button>
 
               {!isBarcodeConsumerMode && (
@@ -455,69 +483,86 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setView('developer')}
-                    className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-lg ${
+                    className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full ${
                       view === 'developer'
-                        ? 'text-slate-900 bg-slate-100 font-semibold'
-                        : 'text-slate-500 hover:text-slate-900'
+                        ? 'text-[#153254] bg-sky-100'
+                        : 'text-slate-500 hover:text-slate-900 hover:bg-sky-50'
                     }`}
                     title="Akses Pengembang (Terkunci)"
+                    aria-label="Akses Pengembang"
                   >
-                    <Lock className="w-3 h-3" />
-                    <span className="hidden sm:inline">Pengembang</span>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">Pengembang</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleLogoutToLogin}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2.5 py-1.5 rounded-lg"
+                    className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold text-slate-500 hover:text-red-700 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full"
                     title="Keluar ke Menu Login"
+                    aria-label="Keluar ke Menu Login"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Keluar</span>
+                    <span className="hidden lg:inline">Keluar</span>
                   </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Mobile Quick Navigation Strip (Adapts cleanly for HP / Barcode scans) */}
-          <div className="flex md:hidden items-center justify-around border-t border-slate-100 bg-white px-2 py-1.5 text-xs font-medium text-slate-600">
+          {/* Mobile Quick Navigation Strip (Matches mockup sub-header with scalloped cloud active crest) */}
+          <div className="flex md:hidden items-stretch justify-around border-t border-sky-100/80 bg-white/95 px-2 text-[13px] font-semibold text-[#2E4259]">
             <button
               type="button"
               onClick={() => setView('landing')}
-              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                view === 'landing' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
+              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
+                view === 'landing' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
               }`}
             >
-              Beranda
+              <span>Beranda</span>
+              {view === 'landing' && (
+                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+              )}
             </button>
             <button
               type="button"
-              onClick={() => handleGuardConsumerNav('catalog')}
-              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                view === 'catalog' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
+              onClick={() => {
+                setCatalogIntent(null);
+                handleGuardConsumerNav('catalog');
+              }}
+              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
+                view === 'catalog' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
               }`}
             >
-              Katalog
+              <span>Katalog</span>
+              {view === 'catalog' && (
+                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+              )}
             </button>
             <button
               type="button"
               onClick={() => handleGuardConsumerNav('rating')}
-              className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                view === 'rating' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
+              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
+                view === 'rating' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
               }`}
             >
-              Penilaian
+              <span>Penilaian</span>
+              {view === 'rating' && (
+                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+              )}
             </button>
             {!isBarcodeConsumerMode && (
               <button
                 type="button"
                 onClick={() => setView('staff')}
-                className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                  view === 'staff' ? 'bg-sky-50 text-[#1D63DC] font-semibold' : ''
+                className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
+                  view === 'staff' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
                 }`}
               >
-                Pegawai
+                <span>Pegawai</span>
+                {view === 'staff' && (
+                  <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
+                )}
               </button>
             )}
           </div>
@@ -542,7 +587,7 @@ export default function App() {
           <InitialLoginView
             isOnline={isOnline}
             lastBoundStoreName={lastBoundStoreName}
-            onStoreLoginSuccess={(store) => {
+            onStoreLoginSuccess={(store, role, token) => {
               setSelectedStore(store);
               setLastBoundStoreName(store.name);
               setSelectedProducts([]);
@@ -550,10 +595,17 @@ export default function App() {
               setCustomerOrderInfo(null);
               setSessionId(createSessionId());
               setAlreadyRated(false);
-              setView('landing');
+              if (role === 'owner' && token) {
+                setInitialOwnerAuth({ store, token });
+                setView('staff');
+              } else {
+                setInitialOwnerAuth(null);
+                setView('landing');
+              }
             }}
             onDeveloperLoginSuccess={(token) => {
               setInitialDevToken(token);
+              setInitialOwnerAuth(null);
               setView('developer');
             }}
           />
@@ -583,7 +635,14 @@ export default function App() {
             selectedStore={selectedStore}
             homeAds={homeAds}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
-            onSelectConsumer={() => handleGuardConsumerNav('catalog')}
+            onSelectConsumer={(intent) => {
+              if (intent === 'compare' && selectedProducts.length >= 2 && selectedStore?.isSubscriptionValid) {
+                setView('compare');
+                return;
+              }
+              setCatalogIntent(intent ?? null);
+              handleGuardConsumerNav('catalog');
+            }}
             onSelectStaff={() => {
               if (!selectedStore || !selectedStore.isSubscriptionValid) return;
               setView('staff');
@@ -596,6 +655,8 @@ export default function App() {
             store={selectedStore}
             sessionId={sessionId}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
+            initialIntent={catalogIntent}
+            onClearIntent={() => setCatalogIntent(null)}
             selectedProducts={selectedProducts}
             cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
             onToggleSelectProduct={handleToggleSelectProduct}
@@ -663,7 +724,12 @@ export default function App() {
         {view === 'staff' && !isBarcodeConsumerMode && (
           <StaffPortalView
             selectedStore={selectedStore}
-            onBackHome={() => setView('landing')}
+            initialOwnerAuth={initialOwnerAuth}
+            onClearInitialOwnerAuth={() => setInitialOwnerAuth(null)}
+            onBackHome={() => {
+              setInitialOwnerAuth(null);
+              setView('landing');
+            }}
             onStoreAuthenticated={(store) => {
               setSelectedStore(store);
               setLastBoundStoreName(store.name);

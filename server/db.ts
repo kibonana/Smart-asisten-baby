@@ -9,6 +9,7 @@ import type {
   BrandSalesRow,
   BrandSalesSummary,
   CategorySlug,
+  DiscountType,
   HomeAdsPayload,
   PriceTier,
   ProductRecord,
@@ -133,6 +134,11 @@ export function initDatabase(): void {
       last_activity_text TEXT NOT NULL DEFAULT '',
       last_updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      setting_key TEXT PRIMARY KEY,
+      setting_value TEXT NOT NULL
+    );
   `);
 
   // Safe incremental column upgrades on existing stores table
@@ -158,6 +164,17 @@ export function initDatabase(): void {
   if (!hasColumn('stores', 'custom_background')) {
     db.exec(`ALTER TABLE stores ADD COLUMN custom_background TEXT NOT NULL DEFAULT '';`);
   }
+  if (!hasColumn('stores', 'owner_user_id')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!hasColumn('stores', 'owner_password_hash')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN owner_password_hash TEXT NOT NULL DEFAULT '';`);
+  }
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_owner_user_id
+     ON stores(LOWER(TRIM(owner_user_id)))
+     WHERE TRIM(owner_user_id) != '';`
+  );
 
   // Seed developer auth hash if absent
   const devRow = db.prepare(`SELECT id FROM developer_auth WHERE id = 1`).get();
@@ -212,6 +229,18 @@ export function initDatabase(): void {
   }
   if (!hasColumn('ad_banners', 'expires_at')) {
     db.exec(`ALTER TABLE ad_banners ADD COLUMN expires_at TEXT;`);
+  }
+
+  // Safe incremental column upgrades on store_inventory for product pricing & discounts
+  if (!hasColumn('store_inventory', 'original_price')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN original_price INTEGER NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE store_inventory SET original_price = store_price WHERE original_price = 0 AND store_price > 0;`);
+  }
+  if (!hasColumn('store_inventory', 'discount_type')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_type TEXT NOT NULL DEFAULT 'none';`);
+  }
+  if (!hasColumn('store_inventory', 'discount_value')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;`);
   }
 
   purgeExpiredAds();
@@ -271,6 +300,9 @@ function createMultiStoreTables(): void {
     CREATE TABLE IF NOT EXISTS store_inventory (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_id INTEGER NOT NULL UNIQUE,
+      original_price INTEGER NOT NULL DEFAULT 0,
+      discount_type TEXT NOT NULL DEFAULT 'none',
+      discount_value INTEGER NOT NULL DEFAULT 0,
       store_price INTEGER NOT NULL DEFAULT 0,
       stock_qty INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -900,8 +932,8 @@ function seedInitialProductsForStore(storeId: number): void {
     VALUES (?, ?, '', '')
   `);
   const insertInventory = db.prepare(`
-    INSERT INTO store_inventory (product_id, store_price, stock_qty)
-    VALUES (?, ?, ?)
+    INSERT INTO store_inventory (product_id, original_price, discount_type, discount_value, store_price, stock_qty)
+    VALUES (?, ?, 'none', 0, ?, ?)
   `);
 
   const runSeed = db.transaction(() => {
@@ -927,7 +959,7 @@ function seedInitialProductsForStore(storeId: number): void {
         item.verifiedSource
       );
       insertPhotos.run(productId, item.primaryPhotoUrl);
-      insertInventory.run(productId, item.storePrice, item.stockQty);
+      insertInventory.run(productId, item.storePrice, item.storePrice, item.stockQty);
     }
   });
 
@@ -983,6 +1015,7 @@ function mapStorePublic(row: any): StorePublicInfo {
   return {
     id: row.id,
     userId: row.user_id,
+    ownerUserId: row.owner_user_id || '',
     name: row.name,
     isActive: Boolean(row.is_active),
     isRegistered: Boolean(row.is_registered),
@@ -1014,7 +1047,7 @@ function mapStoreAdmin(row: any): StoreAdminRecord {
 export function listPublicStores(): StorePublicInfo[] {
   const rows = db
     .prepare(
-      `SELECT id, user_id, name, is_active, is_registered, subscription_plan, subscription_end_at,
+      `SELECT id, user_id, owner_user_id, name, is_active, is_registered, subscription_plan, subscription_end_at,
               ad_mode, ad_plan, ad_end_at
        FROM stores
        WHERE is_registered = 1
@@ -1095,42 +1128,142 @@ export function verifyStoreStaffLogin(
   return { ok: true, store: mapStorePublic(row) };
 }
 
+export function verifyStoreOwnerLogin(
+  userId: string,
+  password: string,
+  expectedStoreId?: number
+): { ok: boolean; notFound?: boolean; store?: StorePublicInfo; error?: string } {
+  const normalizedUser = userId.trim().toLowerCase();
+  if (!normalizedUser) {
+    return { ok: false, notFound: true, error: 'User ID Owner wajib diisi.' };
+  }
+
+  const row = db
+    .prepare(
+      `SELECT * FROM stores WHERE LOWER(TRIM(owner_user_id)) = ? AND TRIM(owner_user_id) != ''`
+    )
+    .get(normalizedUser) as any;
+
+  if (!row) {
+    return {
+      ok: false,
+      notFound: true,
+      error: 'User ID Owner tidak terdaftar.',
+    };
+  }
+
+  if (expectedStoreId && Number(row.id) !== Number(expectedStoreId)) {
+    return {
+      ok: false,
+      error: 'User ID Owner tersebut bukan milik toko yang sedang dibuka.',
+    };
+  }
+
+  const check = isStoreSubscriptionValid(row);
+  if (!check.valid) {
+    return { ok: false, error: check.reason };
+  }
+
+  if (
+    typeof row.owner_password_hash !== 'string' ||
+    !row.owner_password_hash.includes(':') ||
+    !verifyPasswordHash(password, row.owner_password_hash)
+  ) {
+    return { ok: false, error: 'Password Owner salah.' };
+  }
+
+  return { ok: true, store: mapStorePublic(row) };
+}
+
+function validateStoreUserIdsUnique(
+  staffUserId: string,
+  ownerUserId: string,
+  excludeStoreId?: number
+): void {
+  const cleanStaff = staffUserId.trim().toLowerCase();
+  const cleanOwner = ownerUserId.trim().toLowerCase();
+
+  if (cleanStaff === '280308' || cleanOwner === '280308') {
+    throw new Error('User ID 280308 khusus untuk Pengembang dan tidak dapat digunakan untuk toko.');
+  }
+
+  if (cleanOwner && cleanStaff === cleanOwner) {
+    throw new Error('User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.');
+  }
+
+  const staffConflict = excludeStoreId
+    ? db
+        .prepare(
+          `SELECT id FROM stores WHERE (LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)) AND id != ?`
+        )
+        .get(cleanStaff, cleanStaff, excludeStoreId)
+    : db
+        .prepare(
+          `SELECT id FROM stores WHERE LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)`
+        )
+        .get(cleanStaff, cleanStaff);
+  if (staffConflict) {
+    throw new Error('User ID Pegawai Toko sudah digunakan oleh akun lain.');
+  }
+
+  if (cleanOwner) {
+    const ownerConflict = excludeStoreId
+      ? db
+          .prepare(
+            `SELECT id FROM stores WHERE (LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)) AND id != ?`
+          )
+          .get(cleanOwner, cleanOwner, excludeStoreId)
+      : db
+          .prepare(
+            `SELECT id FROM stores WHERE LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)`
+          )
+          .get(cleanOwner, cleanOwner);
+    if (ownerConflict) {
+      throw new Error('User ID Menu Owner sudah digunakan oleh akun lain.');
+    }
+  }
+}
+
 export function registerStoreWithPlan(input: {
   name: string;
   userId: string;
   staffPassword: string;
+  ownerUserId?: string;
+  ownerPassword?: string;
   planId: SubscriptionPlanId;
 }): StoreAdminRecord {
   const cleanName = input.name.trim();
   const cleanUserId = input.userId.trim();
+  const cleanOwnerUserId = (input.ownerUserId || '').trim();
   const plan = PLAN_CATALOG[input.planId];
   if (!plan) {
     throw new Error('Pilihan paket berlangganan tidak valid.');
   }
 
-  const existing = db
-    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ?`)
-    .get(cleanUserId.toLowerCase());
-  if (existing) {
-    throw new Error('User ID toko sudah digunakan oleh toko lain.');
-  }
+  validateStoreUserIdsUnique(cleanUserId, cleanOwnerUserId);
 
   const storeCode = `S-${crypto.randomUUID().slice(0, 8)}`;
   const dates = addMonthsSqlDatetime(plan.months);
   const passwordHash = hashPassword(input.staffPassword);
+  const ownerPasswordHash =
+    cleanOwnerUserId && input.ownerPassword?.trim()
+      ? hashPassword(input.ownerPassword.trim())
+      : '';
 
   const info = db
     .prepare(
       `INSERT INTO stores (
-        store_code, user_id, name, staff_password_hash, is_active, is_registered,
+        store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash, is_active, is_registered,
         subscription_plan, subscription_price, subscription_start_at, subscription_end_at
-      ) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
     )
     .run(
       storeCode,
       cleanUserId,
+      cleanOwnerUserId,
       cleanName,
       passwordHash,
+      ownerPasswordHash,
       input.planId,
       plan.price,
       dates.start,
@@ -1148,33 +1281,54 @@ export function registerStoreWithPlan(input: {
 
 export function updateStoreDetails(
   storeId: number,
-  input: { name: string; userId: string; newStaffPassword?: string; isActive?: boolean }
+  input: {
+    name: string;
+    userId: string;
+    newStaffPassword?: string;
+    ownerUserId?: string;
+    newOwnerPassword?: string;
+    isActive?: boolean;
+  }
 ): StoreAdminRecord | null {
   const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
   if (!existing) return null;
 
   const cleanUser = input.userId.trim();
-  const conflict = db
-    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ? AND id != ?`)
-    .get(cleanUser.toLowerCase(), storeId);
-  if (conflict) {
-    throw new Error('User ID toko sudah dipakai oleh toko lain.');
-  }
+  const cleanOwnerUser =
+    typeof input.ownerUserId === 'string'
+      ? input.ownerUserId.trim()
+      : existing.owner_user_id || '';
+
+  validateStoreUserIdsUnique(cleanUser, cleanOwnerUser, storeId);
 
   const passwordHash =
     input.newStaffPassword && input.newStaffPassword.trim().length > 0
       ? hashPassword(input.newStaffPassword.trim())
       : existing.staff_password_hash;
 
+  const ownerPasswordHash = !cleanOwnerUser
+    ? ''
+    : input.newOwnerPassword && input.newOwnerPassword.trim().length > 0
+      ? hashPassword(input.newOwnerPassword.trim())
+      : existing.owner_password_hash || '';
+
   const isActive =
     typeof input.isActive === 'boolean' ? (input.isActive ? 1 : 0) : existing.is_active;
 
   db.prepare(
     `UPDATE stores
-     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = ?, is_registered = 1,
+     SET name = ?, user_id = ?, owner_user_id = ?, staff_password_hash = ?, owner_password_hash = ?, is_active = ?, is_registered = 1,
          updated_at = datetime('now', 'localtime')
      WHERE id = ?`
-  ).run(input.name.trim(), cleanUser, passwordHash, isActive, storeId);
+  ).run(
+    input.name.trim(),
+    cleanUser,
+    cleanOwnerUser,
+    passwordHash,
+    ownerPasswordHash,
+    isActive,
+    storeId
+  );
 
   const row = db
     .prepare(
@@ -1226,6 +1380,8 @@ export function renewStoreSubscription(
     name?: string;
     userId?: string;
     newStaffPassword?: string;
+    ownerUserId?: string;
+    newOwnerPassword?: string;
     planId: SubscriptionPlanId;
   }
 ): StoreAdminRecord | null {
@@ -1237,25 +1393,31 @@ export function renewStoreSubscription(
 
   const cleanName = input.name?.trim() || existing.name;
   const cleanUser = input.userId?.trim() || existing.user_id;
+  const cleanOwnerUser =
+    typeof input.ownerUserId === 'string'
+      ? input.ownerUserId.trim()
+      : existing.owner_user_id || '';
 
-  const conflict = db
-    .prepare(`SELECT id FROM stores WHERE LOWER(user_id) = ? AND id != ?`)
-    .get(cleanUser.toLowerCase(), storeId);
-  if (conflict) {
-    throw new Error('User ID toko sudah dipakai oleh toko lain.');
-  }
+  validateStoreUserIdsUnique(cleanUser, cleanOwnerUser, storeId);
 
   const passwordHash =
     input.newStaffPassword && input.newStaffPassword.trim().length > 0
       ? hashPassword(input.newStaffPassword.trim())
       : existing.staff_password_hash;
 
+  const ownerPasswordHash = !cleanOwnerUser
+    ? ''
+    : input.newOwnerPassword && input.newOwnerPassword.trim().length > 0
+      ? hashPassword(input.newOwnerPassword.trim())
+      : existing.owner_password_hash || '';
+
   const dates = addMonthsSqlDatetime(plan.months);
 
   // ONLY updates store details & subscription dates — preserves 100% of products, inventory, photos, logs!
   db.prepare(
     `UPDATE stores
-     SET name = ?, user_id = ?, staff_password_hash = ?, is_active = 1, is_registered = 1,
+     SET name = ?, user_id = ?, owner_user_id = ?, staff_password_hash = ?, owner_password_hash = ?,
+         is_active = 1, is_registered = 1,
          subscription_plan = ?, subscription_price = ?,
          subscription_start_at = ?, subscription_end_at = ?,
          updated_at = datetime('now', 'localtime')
@@ -1263,7 +1425,9 @@ export function renewStoreSubscription(
   ).run(
     cleanName,
     cleanUser,
+    cleanOwnerUser,
     passwordHash,
+    ownerPasswordHash,
     input.planId,
     plan.price,
     dates.start,
@@ -1777,7 +1941,63 @@ export function deleteStorePermanently(storeId: number): boolean {
 
 // --- STORE-SCOPED PRODUCT QUERIES ---
 
+export function computeDiscountedPricing(input: {
+  originalPrice?: number;
+  discountType?: DiscountType | string;
+  discountValue?: number;
+  storePriceFallback?: number;
+}): {
+  originalPrice: number;
+  discountType: DiscountType;
+  discountValue: number;
+  storePrice: number;
+} {
+  const baseOriginal = Math.max(
+    0,
+    Math.round(Number(input.originalPrice ?? input.storePriceFallback ?? 0) || 0)
+  );
+  const rawType = String(input.discountType || 'none').trim().toLowerCase();
+  const discountType: DiscountType =
+    rawType === 'percent' || rawType === 'nominal' ? rawType : 'none';
+  const rawVal = Math.max(0, Math.round(Number(input.discountValue) || 0));
+
+  if (discountType === 'percent') {
+    const clampedPct = Math.min(100, rawVal);
+    const storePrice = Math.max(0, Math.round((baseOriginal * (100 - clampedPct)) / 100));
+    return {
+      originalPrice: baseOriginal,
+      discountType: clampedPct > 0 ? 'percent' : 'none',
+      discountValue: clampedPct,
+      storePrice,
+    };
+  }
+  if (discountType === 'nominal') {
+    const clampedNom = Math.min(baseOriginal, rawVal);
+    const storePrice = Math.max(0, baseOriginal - clampedNom);
+    return {
+      originalPrice: baseOriginal,
+      discountType: clampedNom > 0 ? 'nominal' : 'none',
+      discountValue: clampedNom,
+      storePrice,
+    };
+  }
+  return {
+    originalPrice: baseOriginal,
+    discountType: 'none',
+    discountValue: 0,
+    storePrice: baseOriginal,
+  };
+}
+
 function mapProductRow(row: any): ProductRecord {
+  const storePrice = Number(row.store_price ?? 0);
+  const originalPrice =
+    Number(row.original_price ?? 0) > 0 ? Number(row.original_price) : storePrice;
+  const rawType = String(row.discount_type || 'none').toLowerCase();
+  const discountType: DiscountType =
+    rawType === 'percent' || rawType === 'nominal' ? rawType : 'none';
+  const discountValue = Number(row.discount_value ?? 0);
+
   return {
     id: row.id,
     storeId: row.store_id,
@@ -1808,7 +2028,10 @@ function mapProductRow(row: any): ProductRecord {
     primaryPhotoUrl: row.primary_photo_url ?? '',
     frontPackagingUrl: row.front_packaging_url ?? '',
     backPackagingUrl: row.back_packaging_url ?? '',
-    storePrice: Number(row.store_price ?? 0),
+    originalPrice,
+    discountType,
+    discountValue,
+    storePrice,
     stockQty: Number(row.stock_qty ?? 0),
   };
 }
@@ -1853,7 +2076,7 @@ const BASE_PRODUCT_SELECT = `
     ps.usage_instructions, ps.age_recommendation, ps.verified_source, ps.ai_verified,
     ps.ai_price_tier, ps.competitor_price_note,
     pp.primary_photo_url, pp.front_packaging_url, pp.back_packaging_url,
-    si.store_price, si.stock_qty
+    si.original_price, si.discount_type, si.discount_value, si.store_price, si.stock_qty
   FROM products p
   LEFT JOIN product_specs ps ON ps.product_id = p.id
   LEFT JOIN product_photos pp ON pp.product_id = p.id
@@ -1959,11 +2182,21 @@ export interface ProductUpsertInput {
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
+  originalPrice?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   storePrice: number;
   stockQty: number;
 }
 
 export function createProduct(input: ProductUpsertInput): ProductRecord {
+  const pricing = computeDiscountedPricing({
+    originalPrice: input.originalPrice,
+    discountType: input.discountType,
+    discountValue: input.discountValue,
+    storePriceFallback: input.storePrice,
+  });
+
   const runCreate = db.transaction(() => {
     const info = db
       .prepare(
@@ -2012,9 +2245,16 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
     );
 
     db.prepare(
-      `INSERT INTO store_inventory (product_id, store_price, stock_qty)
-       VALUES (?, ?, ?)`
-    ).run(productId, input.storePrice, input.stockQty);
+      `INSERT INTO store_inventory (product_id, original_price, discount_type, discount_value, store_price, stock_qty)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      productId,
+      pricing.originalPrice,
+      pricing.discountType,
+      pricing.discountValue,
+      pricing.storePrice,
+      input.stockQty
+    );
 
     return productId;
   });
@@ -2026,6 +2266,13 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
 export function updateProduct(id: number, input: ProductUpsertInput): ProductRecord | null {
   const existing = getProductById(input.storeId, id);
   if (!existing) return null;
+
+  const pricing = computeDiscountedPricing({
+    originalPrice: input.originalPrice,
+    discountType: input.discountType,
+    discountValue: input.discountValue,
+    storePriceFallback: input.storePrice,
+  });
 
   const runUpdate = db.transaction(() => {
     db.prepare(
@@ -2079,9 +2326,17 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
 
     db.prepare(
       `UPDATE store_inventory
-       SET store_price = ?, stock_qty = ?, updated_at = datetime('now', 'localtime')
+       SET original_price = ?, discount_type = ?, discount_value = ?, store_price = ?, stock_qty = ?,
+           updated_at = datetime('now', 'localtime')
        WHERE product_id = ?`
-    ).run(input.storePrice, input.stockQty, id);
+    ).run(
+      pricing.originalPrice,
+      pricing.discountType,
+      pricing.discountValue,
+      pricing.storePrice,
+      input.stockQty,
+      id
+    );
   });
 
   runUpdate();
@@ -2092,16 +2347,36 @@ export function updateProductInventory(
   storeId: number,
   id: number,
   storePrice: number,
-  stockQty: number
+  stockQty: number,
+  discountInput?: {
+    originalPrice?: number;
+    discountType?: DiscountType;
+    discountValue?: number;
+  }
 ): ProductRecord | null {
   const existing = getProductById(storeId, id);
   if (!existing) return null;
 
+  const pricing = computeDiscountedPricing({
+    originalPrice: discountInput?.originalPrice ?? storePrice,
+    discountType: discountInput?.discountType ?? 'none',
+    discountValue: discountInput?.discountValue ?? 0,
+    storePriceFallback: storePrice,
+  });
+
   db.prepare(
     `UPDATE store_inventory
-     SET store_price = ?, stock_qty = ?, updated_at = datetime('now', 'localtime')
+     SET original_price = ?, discount_type = ?, discount_value = ?, store_price = ?, stock_qty = ?,
+         updated_at = datetime('now', 'localtime')
      WHERE product_id = ?`
-  ).run(storePrice, stockQty, id);
+  ).run(
+    pricing.originalPrice,
+    pricing.discountType,
+    pricing.discountValue,
+    pricing.storePrice,
+    stockQty,
+    id
+  );
 
   return getProductById(storeId, id);
 }
@@ -2668,8 +2943,10 @@ export interface DeveloperStoreBackupRow {
   id: number;
   store_code: string;
   user_id: string;
+  owner_user_id?: string;
   name: string;
   staff_password_hash: string;
+  owner_password_hash?: string;
   is_active: number;
   is_registered: number;
   subscription_plan: string | null;
@@ -2688,7 +2965,8 @@ export interface DeveloperStoreBackupRow {
 export function exportDeveloperStoreBackupRows(): DeveloperStoreBackupRow[] {
   return db
     .prepare(
-      `SELECT id, store_code, user_id, name, staff_password_hash, is_active, is_registered,
+      `SELECT id, store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash,
+              is_active, is_registered,
               subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
               ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
        FROM stores
@@ -2704,13 +2982,15 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
 
   const upsertStmt = db.prepare(`
     INSERT INTO stores (
-      store_code, user_id, name, staff_password_hash, is_active, is_registered,
+      store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash, is_active, is_registered,
       subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
       ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
+      owner_user_id = excluded.owner_user_id,
       name = excluded.name,
       staff_password_hash = excluded.staff_password_hash,
+      owner_password_hash = excluded.owner_password_hash,
       is_active = excluded.is_active,
       is_registered = excluded.is_registered,
       subscription_plan = excluded.subscription_plan,
@@ -2736,8 +3016,10 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
       upsertStmt.run(
         String(r.store_code || `S-${crypto.randomUUID().slice(0, 8)}`),
         r.user_id.trim(),
+        typeof r.owner_user_id === 'string' ? r.owner_user_id.trim() : '',
         r.name.trim(),
         r.staff_password_hash,
+        typeof r.owner_password_hash === 'string' ? r.owner_password_hash : '',
         r.is_active ? 1 : 0,
         1,
         r.subscription_plan || null,
@@ -2767,8 +3049,9 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
  */
 export function restoreSingleStoreBackupIfAbsent(
   row: DeveloperStoreBackupRow,
-  plainPassword: string
-): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  plainPassword: string,
+  roleHint?: 'staff' | 'owner'
+): { ok: boolean; role?: 'staff' | 'owner'; store?: StorePublicInfo; error?: string } {
   if (
     !row ||
     typeof row.user_id !== 'string' ||
@@ -2785,16 +3068,35 @@ export function restoreSingleStoreBackupIfAbsent(
   const existing = db
     .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
     .get(normalizedUser) as any;
+
   if (existing) {
-    return verifyStoreStaffLogin(row.user_id, plainPassword);
+    if (roleHint === 'owner' && row.owner_user_id) {
+      const own = verifyStoreOwnerLogin(row.owner_user_id, plainPassword);
+      return { ...own, role: own.ok ? 'owner' : undefined };
+    }
+    const staff = verifyStoreStaffLogin(row.user_id, plainPassword);
+    return { ...staff, role: staff.ok ? 'staff' : undefined };
   }
 
-  if (!verifyPasswordHash(plainPassword, row.staff_password_hash)) {
+  const matchesStaff = verifyPasswordHash(plainPassword, row.staff_password_hash);
+  const matchesOwner =
+    typeof row.owner_password_hash === 'string' &&
+    row.owner_password_hash.includes(':') &&
+    verifyPasswordHash(plainPassword, row.owner_password_hash);
+
+  if (!matchesStaff && !matchesOwner) {
     return { ok: false, error: 'Password toko salah.' };
   }
 
   restoreDeveloperStoreRows([row]);
-  return verifyStoreStaffLogin(row.user_id, plainPassword);
+
+  if ((roleHint === 'owner' || (!matchesStaff && matchesOwner)) && row.owner_user_id) {
+    const own = verifyStoreOwnerLogin(row.owner_user_id, plainPassword);
+    return { ...own, role: own.ok ? 'owner' : undefined };
+  }
+
+  const staff = verifyStoreStaffLogin(row.user_id, plainPassword);
+  return { ...staff, role: staff.ok ? 'staff' : undefined };
 }
 
 /**
@@ -2862,5 +3164,25 @@ export function reprovisionStoreFromDeviceIfAbsent(
   );
 
   return verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+}
+
+export function getOrCreateSessionSecret(): string {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      setting_key TEXT PRIMARY KEY,
+      setting_value TEXT NOT NULL
+    );
+  `);
+  const existing = db
+    .prepare(`SELECT setting_value FROM app_settings WHERE setting_key = 'session_secret'`)
+    .get() as { setting_value: string } | undefined;
+  if (existing?.setting_value && existing.setting_value.length >= 32) {
+    return existing.setting_value;
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    `INSERT OR REPLACE INTO app_settings (setting_key, setting_value) VALUES ('session_secret', ?)`
+  ).run(secret);
+  return secret;
 }
 

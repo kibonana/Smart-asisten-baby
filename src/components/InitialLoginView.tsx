@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, LogIn, User, WifiOff } from 'lucide-react';
 import {
   bindDeviceToStore,
+  saveOfflineOwnerVerifier,
   saveOfflineStoreVerifier,
+  verifyOfflineOwnerLogin,
   verifyOfflineStoreLogin,
 } from '../storage/deviceStoreDb';
 import {
@@ -16,7 +18,11 @@ import { BabyMascotLogo } from './MockupIcons';
 interface InitialLoginViewProps {
   isOnline: boolean;
   lastBoundStoreName?: string | null;
-  onStoreLoginSuccess: (store: StorePublicInfo) => void;
+  onStoreLoginSuccess: (
+    store: StorePublicInfo,
+    role?: 'staff' | 'owner',
+    token?: string
+  ) => void;
   onDeveloperLoginSuccess: (devToken: string) => void;
 }
 
@@ -65,18 +71,28 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
               });
               data = await res.json();
             } else {
-              const offlineCheck = await verifyOfflineStoreLogin(cleanUserId, password).catch(() => ({
-                ok: false,
-                store: undefined,
-              }));
-              if (offlineCheck.ok && offlineCheck.store) {
+              const offlineStaffCheck = await verifyOfflineStoreLogin(cleanUserId, password).catch(
+                () => ({
+                  ok: false,
+                  store: undefined,
+                })
+              );
+              const offlineOwnerCheck =
+                offlineStaffCheck.ok
+                  ? { ok: false, store: undefined }
+                  : await verifyOfflineOwnerLogin(cleanUserId, password).catch(() => ({
+                      ok: false,
+                      store: undefined,
+                    }));
+              const matchedStore = offlineStaffCheck.store || offlineOwnerCheck.store;
+              if ((offlineStaffCheck.ok || offlineOwnerCheck.ok) && matchedStore) {
                 res = await fetch('/api/auth/login', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     userId: cleanUserId,
                     password,
-                    deviceStoreInfo: offlineCheck.store,
+                    deviceStoreInfo: matchedStore,
                   }),
                 });
                 data = await res.json();
@@ -100,7 +116,16 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
             const boundStore = await bindDeviceToStore(store, { seedFromServerIfEmpty: true });
             await saveOfflineStoreVerifier(boundStore, password);
             setPassword('');
-            onStoreLoginSuccess(boundStore);
+            onStoreLoginSuccess(boundStore, 'staff', String(data.token || ''));
+            return;
+          }
+
+          if (data.role === 'owner' && data.store) {
+            const store = data.store as StorePublicInfo;
+            const boundStore = await bindDeviceToStore(store, { seedFromServerIfEmpty: true });
+            await saveOfflineOwnerVerifier(boundStore, cleanUserId, password);
+            setPassword('');
+            onStoreLoginSuccess(boundStore, 'owner', String(data.token || ''));
             return;
           }
 
@@ -131,13 +156,24 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
 
       // Offline / unreachable server fallback using device-stored salted PBKDF2 verifier
       const offlineResult = await verifyOfflineStoreLogin(cleanUserId, password);
-      if (!offlineResult.ok || !offlineResult.store) {
-        throw new Error(
-          offlineResult.error || 'Gagal masuk dalam mode offline. Periksa User ID & Password Anda.'
-        );
+      if (offlineResult.ok && offlineResult.store) {
+        setPassword('');
+        onStoreLoginSuccess(offlineResult.store, 'staff', 'offline-staff');
+        return;
       }
-      setPassword('');
-      onStoreLoginSuccess(offlineResult.store);
+
+      const offlineOwnerResult = await verifyOfflineOwnerLogin(cleanUserId, password);
+      if (offlineOwnerResult.ok && offlineOwnerResult.store) {
+        setPassword('');
+        onStoreLoginSuccess(offlineOwnerResult.store, 'owner', 'offline-owner');
+        return;
+      }
+
+      throw new Error(
+        offlineResult.error ||
+          offlineOwnerResult.error ||
+          'Gagal masuk dalam mode offline. Periksa User ID & Password Anda.'
+      );
     } catch (err: any) {
       setErrorMsg(err?.message || 'User ID atau password tidak sesuai.');
     } finally {
@@ -166,7 +202,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
               <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
               <span>
                 Perangkat sedang <strong>offline</strong>. Anda tetap bisa masuk menggunakan User ID
-                &amp; Password toko yang tersimpan di perangkat ini.
+                &amp; Password toko atau Owner yang tersimpan di perangkat ini.
               </span>
             </div>
           )}
@@ -252,7 +288,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
           </form>
 
           <p className="text-xs text-slate-500 text-center leading-relaxed pt-1">
-            Gunakan User ID dan Password toko yang sama dengan menu Pegawai Toko.
+            Gunakan User ID dan Password menu Pegawai Toko atau akun Menu Owner dari pengembang.
           </p>
         </div>
       </div>

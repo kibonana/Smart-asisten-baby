@@ -527,7 +527,9 @@ export async function findDevBackupRowByUserId(
       tx.objectStore(STORE_DEV_BACKUP_ROWS).getAll()
     )) as DeveloperStoreBackupRow[];
     const match = (rows || []).find(
-      (r) => typeof r?.user_id === 'string' && r.user_id.trim().toLowerCase() === target
+      (r) =>
+        (typeof r?.user_id === 'string' && r.user_id.trim().toLowerCase() === target) ||
+        (typeof r?.owner_user_id === 'string' && r.owner_user_id.trim().toLowerCase() === target)
     );
     return match || null;
   } catch {

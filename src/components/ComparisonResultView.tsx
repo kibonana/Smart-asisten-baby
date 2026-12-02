@@ -46,14 +46,18 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   const runAIComparison = async (prioritiesOverride?: string[], needOverride?: string) => {
     if (selectedProducts.length < 2) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setResult(null);
       setErrorMsg('Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.');
       return;
     }
     setLoading(true);
     setErrorMsg('');
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
     try {
       const res = await fetch('/api/ai/compare', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           storeId: store.id,
@@ -83,8 +87,22 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           customNeed: needOverride ?? customNeed,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal membandingkan produk.');
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!res.ok) {
+        throw new Error(
+          data?.error ||
+            `Layanan Cloudflare Workers AI gagal merespons (HTTP ${res.status}). Silakan coba lagi.`
+        );
+      }
+      if (!data?.comparison) {
+        throw new Error('Respons perbandingan AI tidak lengkap. Silakan coba lagi.');
+      }
       setResult(data.comparison);
       if (sessionId) {
         logDeviceActivity(
@@ -99,8 +117,14 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
         ).catch(() => {});
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menjalankan analisis AI.');
+      setResult(null);
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Permintaan ke layanan Cloudflare Workers AI melebihi batas waktu. Silakan coba lagi.'
+          : err?.message || 'Gagal menjalankan analisis AI.';
+      setErrorMsg(msg);
     } finally {
+      window.clearTimeout(timeoutId);
       setLoading(false);
     }
   };

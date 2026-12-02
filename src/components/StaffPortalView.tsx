@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import babyBackdropImg from '../assets/images/baby_products_backdrop_1795885897672.jpg';
 import {
   ArrowLeft,
@@ -7,13 +7,12 @@ import {
   Check,
   Download,
   Edit3,
-  ExternalLink,
   Eye,
   EyeOff,
   Film,
+  Filter,
   FolderKanban,
   HardDrive,
-  Image as ImageIcon,
   Loader2,
   Lock,
   LogOut,
@@ -24,6 +23,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
@@ -44,6 +44,7 @@ import {
 import {
   bindDeviceToStore,
   clearDeviceCustomBackground,
+  computeClientDiscountedPricing,
   deleteDeviceProduct,
   exportStoreBackupJson,
   getAllDeviceProducts,
@@ -52,14 +53,17 @@ import {
   importStoreBackupJson,
   replaceDeviceProductRecord,
   saveDeviceCustomBackground,
+  saveOfflineOwnerVerifier,
   saveOfflineStoreVerifier,
   updateDeviceProductInventory,
   upsertDeviceProduct,
+  verifyOfflineOwnerLogin,
   verifyOfflineStoreLogin,
 } from '../storage/deviceStoreDb';
 import type {
   AIStaffLookupResult,
   CategorySlug,
+  DiscountType,
   PriceTier,
   ProductRecord,
   StorePublicInfo,
@@ -71,6 +75,8 @@ import { VideoAdsManager } from './VideoAdsManager';
 
 interface StaffPortalViewProps {
   selectedStore: StorePublicInfo | null;
+  initialOwnerAuth?: { store: StorePublicInfo; token: string } | null;
+  onClearInitialOwnerAuth?: () => void;
   onBackHome: () => void;
   onStoreAuthenticated?: (store: StorePublicInfo) => void;
   onAdsChanged?: () => void;
@@ -106,7 +112,9 @@ interface ProductFormState {
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
-  storePrice: string;
+  originalPrice: string;
+  discountType: DiscountType;
+  discountValue: string;
   stockQty: string;
 }
 
@@ -130,35 +138,56 @@ const EMPTY_FORM: ProductFormState = {
   primaryPhotoUrl: '',
   frontPackagingUrl: '',
   backPackagingUrl: '',
-  storePrice: '',
+  originalPrice: '',
+  discountType: 'none',
+  discountValue: '0',
   stockQty: '',
 };
 
-async function compressImageFileToDataUrl(file: File): Promise<string> {
+interface InventoryEditRow {
+  originalPrice: string;
+  discountType: DiscountType;
+  discountValue: string;
+  stock: string;
+  saving?: boolean;
+}
+
+async function prepareProductUploadImages(
+  file: File
+): Promise<{ displayDataUrl: string; aiDataUrl: string }> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Format gambar tidak valid.'));
-      img.onload = () => {
-        const maxDim = 900;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = String(reader.result);
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Format gambar tidak valid.'));
     };
-    reader.readAsDataURL(file);
+    img.onload = () => {
+      try {
+        const renderScaled = (maxDim: number, quality: number): string => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return '';
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', quality);
+        };
+        const displayDataUrl = renderScaled(800, 0.78);
+        const aiDataUrl = renderScaled(448, 0.62) || displayDataUrl;
+        resolve({ displayDataUrl, aiDataUrl });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.src = objectUrl;
   });
+}
+
+async function compressImageFileToDataUrl(file: File): Promise<string> {
+  const { displayDataUrl } = await prepareProductUploadImages(file);
+  return displayDataUrl;
 }
 
 async function compressBackgroundToDataUrl(file: File): Promise<string> {
@@ -189,39 +218,81 @@ async function compressBackgroundToDataUrl(file: File): Promise<string> {
 }
 
 function isRealValue(val: string | undefined): val is string {
-  return Boolean(val && val.trim() && val.trim() !== 'Belum ditemukan');
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower !== 'belum ditemukan' &&
+    lower !== 'tidak terdeteksi' &&
+    lower !== 'tidak diketahui' &&
+    lower !== 'n/a' &&
+    lower !== '-'
+  );
+}
+
+function isServerSyncToken(token: string | null): token is string {
+  return Boolean(token && token !== 'offline-staff' && token !== 'offline-owner');
+}
+
+function formatDiscountSummary(p: ProductRecord): string | null {
+  if (!p.originalPrice || p.originalPrice <= p.storePrice) return null;
+  const savings = p.originalPrice - p.storePrice;
+  if (p.discountType === 'percent' && p.discountValue && p.discountValue > 0) {
+    return `-${Math.round(p.discountValue)}%`;
+  }
+  return `-${formatRupiah(savings)}`;
 }
 
 export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   selectedStore: _selectedStore,
+  initialOwnerAuth = null,
+  onClearInitialOwnerAuth,
   onBackHome,
   onStoreAuthenticated,
   onAdsChanged,
   onBackgroundChanged,
 }) => {
-  // In-memory staff token ONLY (never localStorage/sessionStorage)
-  const [staffToken, setStaffToken] = useState<string | null>(null);
-  const [loggedInStore, setLoggedInStore] = useState<StorePublicInfo | null>(null);
+  // In-memory tokens ONLY (never localStorage/sessionStorage)
+  const [staffToken, setStaffToken] = useState<string | null>(() =>
+    initialOwnerAuth ? initialOwnerAuth.token : null
+  );
+  const [ownerToken, setOwnerToken] = useState<string | null>(() =>
+    initialOwnerAuth ? initialOwnerAuth.token : null
+  );
+  const [loggedInStore, setLoggedInStore] = useState<StorePublicInfo | null>(() =>
+    initialOwnerAuth ? initialOwnerAuth.store : null
+  );
   const [userIdInput, setUserIdInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+
+  // Separate Menu Owner login state inside 'dashboard' tab
+  const [ownerUserIdInput, setOwnerUserIdInput] = useState('');
+  const [ownerPasswordInput, setOwnerPasswordInput] = useState('');
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
+  const [ownerAuthError, setOwnerAuthError] = useState('');
+  const [ownerAuthLoading, setOwnerAuthLoading] = useState(false);
+
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
   const [savingBackground, setSavingBackground] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<StaffTab>('products');
+  const [activeTab, setActiveTab] = useState<StaffTab>(() =>
+    initialOwnerAuth ? 'dashboard' : 'products'
+  );
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
+  const [selectedBrandFilter, setSelectedBrandFilter] = useState<string>('ALL');
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'ALL' | CategorySlug>('ALL');
   const [bannerMessage, setBannerMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
 
   // Quick inventory inline edits
-  const [inventoryEdits, setInventoryEdits] = useState<
-    Record<number, { price: string; stock: string; saving?: boolean }>
-  >({});
+  const [inventoryEdits, setInventoryEdits] = useState<Record<number, InventoryEditRow>>({});
 
   // Quick 1-click Photo + AI update per product card
   const [quickUpdatingId, setQuickUpdatingId] = useState<number | null>(null);
@@ -229,14 +300,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   // Product Form Modal
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
+  const [brandSelectMode, setBrandSelectMode] = useState<'existing' | 'new'>('existing');
   const [savingProduct, setSavingProduct] = useState(false);
 
-  // AI Lookup & Tier Classification Assistant state
+  // Manual "Bantuan AI" status (hanya mengisi keterangan, anjuran usia & bahan produk)
   const [aiLookupLoading, setAiLookupLoading] = useState(false);
   const [aiTierLoading, setAiTierLoading] = useState(false);
-  const [aiLookupResult, setAiLookupResult] = useState<AIStaffLookupResult | null>(null);
-  const [aiApproved, setAiApproved] = useState(false);
   const [modalNotice, setModalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const aiPhotoDraftRef = useRef<
+    Partial<Record<'primaryPhotoUrl' | 'frontPackagingUrl' | 'backPackagingUrl', string>>
+  >({});
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<ProductRecord | null>(null);
@@ -252,11 +325,22 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   } | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
 
+  useEffect(() => {
+    if (initialOwnerAuth) {
+      setStaffToken(initialOwnerAuth.token);
+      setOwnerToken(initialOwnerAuth.token);
+      setLoggedInStore(initialOwnerAuth.store);
+      setActiveTab('dashboard');
+    }
+  }, [initialOwnerAuth]);
+
   const handleUnauthorized = useCallback(() => {
     setStaffToken(null);
+    setOwnerToken(null);
     setLoggedInStore(null);
-    setAuthError('Sesi pegawai berakhir atau masa langganan toko tidak aktif.');
-  }, []);
+    onClearInitialOwnerAuth?.();
+    setAuthError('Sesi berakhir atau masa langganan toko tidak aktif.');
+  }, [onClearInitialOwnerAuth]);
 
   useEffect(() => {
     if (!loggedInStore?.id) {
@@ -268,31 +352,40 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       .catch(() => setCustomBackgroundUrl(''));
   }, [loggedInStore?.id]);
 
-  const loadProducts = useCallback(async (storeIdToLoad?: number) => {
-    const targetStoreId = storeIdToLoad ?? loggedInStore?.id;
-    if (!targetStoreId) return;
-    setLoadingProducts(true);
-    try {
-      const [list, summary] = await Promise.all([
-        getAllDeviceProducts(targetStoreId, true),
-        getDeviceStorageSummary(targetStoreId),
-      ]);
-      setProducts(list);
-      setStorageSummary(summary);
-      const nextEdits: Record<number, { price: string; stock: string }> = {};
-      for (const p of list) {
-        nextEdits[p.id] = { price: String(p.storePrice), stock: String(p.stockQty) };
+  const loadProducts = useCallback(
+    async (storeIdToLoad?: number) => {
+      const targetStoreId = storeIdToLoad ?? loggedInStore?.id;
+      if (!targetStoreId) return;
+      setLoadingProducts(true);
+      try {
+        const [list, summary] = await Promise.all([
+          getAllDeviceProducts(targetStoreId, true),
+          getDeviceStorageSummary(targetStoreId),
+        ]);
+        setProducts(list);
+        setStorageSummary(summary);
+        const nextEdits: Record<number, InventoryEditRow> = {};
+        for (const p of list) {
+          const orig = p.originalPrice && p.originalPrice > 0 ? p.originalPrice : p.storePrice;
+          nextEdits[p.id] = {
+            originalPrice: String(orig),
+            discountType: p.discountType || 'none',
+            discountValue: String(p.discountValue || 0),
+            stock: String(p.stockQty),
+          };
+        }
+        setInventoryEdits(nextEdits);
+      } catch (err: any) {
+        setBannerMessage({
+          type: 'err',
+          text: err?.message || 'Gagal memuat produk dari penyimpanan perangkat.',
+        });
+      } finally {
+        setLoadingProducts(false);
       }
-      setInventoryEdits(nextEdits);
-    } catch (err: any) {
-      setBannerMessage({
-        type: 'err',
-        text: err?.message || 'Gagal memuat produk dari penyimpanan perangkat.',
-      });
-    } finally {
-      setLoadingProducts(false);
-    }
-  }, [loggedInStore?.id]);
+    },
+    [loggedInStore?.id]
+  );
 
   useEffect(() => {
     if (staffToken && loggedInStore) {
@@ -300,10 +393,72 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     }
   }, [staffToken, loggedInStore, loadProducts]);
 
+  // Cascading Brand -> Category maps derived from store products
+  const brandCatalogMeta = useMemo(() => {
+    const brandMap = new Map<
+      string,
+      { label: string; count: number; categories: Map<CategorySlug, number> }
+    >();
+    const allCategoryCounts = new Map<CategorySlug, number>();
+
+    for (const p of products) {
+      const cleanBrand = (p.brand || '').trim() || 'Lainnya';
+      const key = cleanBrand.toLowerCase();
+      let entry = brandMap.get(key);
+      if (!entry) {
+        entry = { label: cleanBrand, count: 0, categories: new Map() };
+        brandMap.set(key, entry);
+      }
+      entry.count += 1;
+      entry.categories.set(p.categorySlug, (entry.categories.get(p.categorySlug) || 0) + 1);
+      allCategoryCounts.set(p.categorySlug, (allCategoryCounts.get(p.categorySlug) || 0) + 1);
+    }
+
+    const brands = Array.from(brandMap.entries())
+      .map(([key, info]) => ({ key, ...info }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'id'));
+
+    return { brandMap, brands, allCategoryCounts };
+  }, [products]);
+
+  const availableCategoriesForSelectedBrand = useMemo(() => {
+    if (selectedBrandFilter === 'ALL') {
+      return CATEGORIES.filter(
+        (c) => (brandCatalogMeta.allCategoryCounts.get(c.slug) || 0) > 0
+      ).map((c) => ({
+        ...c,
+        count: brandCatalogMeta.allCategoryCounts.get(c.slug) || 0,
+      }));
+    }
+    const brandInfo = brandCatalogMeta.brandMap.get(selectedBrandFilter.toLowerCase());
+    if (!brandInfo) return [];
+    return CATEGORIES.filter((c) => (brandInfo.categories.get(c.slug) || 0) > 0).map((c) => ({
+      ...c,
+      count: brandInfo.categories.get(c.slug) || 0,
+    }));
+  }, [selectedBrandFilter, brandCatalogMeta]);
+
+  useEffect(() => {
+    if (selectedBrandFilter === 'ALL') return;
+    const stillValidBrand = brandCatalogMeta.brandMap.has(selectedBrandFilter.toLowerCase());
+    if (!stillValidBrand) {
+      setSelectedBrandFilter('ALL');
+      setSelectedCategoryFilter('ALL');
+      return;
+    }
+    if (selectedCategoryFilter !== 'ALL') {
+      const brandInfo = brandCatalogMeta.brandMap.get(selectedBrandFilter.toLowerCase());
+      if (!brandInfo?.categories.has(selectedCategoryFilter)) {
+        setSelectedCategoryFilter('ALL');
+      }
+    }
+  }, [selectedBrandFilter, selectedCategoryFilter, brandCatalogMeta]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (!userIdInput.trim() || !passwordInput) {
+    const cleanUid = userIdInput.trim();
+    if (!cleanUid || !passwordInput) {
       setAuthError('User ID toko dan password wajib diisi.');
       return;
     }
@@ -312,21 +467,119 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (isOnlineNow) {
         try {
-          const res = await fetch('/api/staff/login', {
+          const staffRes = await fetch('/api/staff/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: userIdInput.trim(), password: passwordInput }),
+            body: JSON.stringify({ userId: cleanUid, password: passwordInput }),
+          });
+          const staffData = await staffRes.json();
+
+          if (staffRes.ok && staffData?.store) {
+            const boundStore = await bindDeviceToStore(staffData.store as StorePublicInfo);
+            await saveOfflineStoreVerifier(boundStore, passwordInput);
+            setStaffToken(String(staffData.token));
+            setOwnerToken(null);
+            setLoggedInStore(boundStore);
+            setActiveTab('products');
+            setPasswordInput('');
+            onStoreAuthenticated?.(boundStore);
+            return;
+          }
+
+          // Allow entering directly with Owner User ID & Password from Pengembang
+          const ownerRes = await fetch('/api/owner/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: cleanUid, password: passwordInput }),
+          });
+          const ownerData = await ownerRes.json();
+          if (ownerRes.ok && ownerData?.store) {
+            const boundStore = await bindDeviceToStore(ownerData.store as StorePublicInfo);
+            await saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
+            setStaffToken(String(ownerData.token));
+            setOwnerToken(String(ownerData.token));
+            setLoggedInStore(boundStore);
+            setActiveTab('dashboard');
+            setPasswordInput('');
+            onStoreAuthenticated?.(boundStore);
+            return;
+          }
+
+          throw new Error(staffData?.error || ownerData?.error || 'User ID atau password salah.');
+        } catch (err: any) {
+          const isNetErr =
+            err instanceof TypeError ||
+            String(err?.message || '')
+              .toLowerCase()
+              .includes('fetch');
+          if (!isNetErr) throw err;
+        }
+      }
+
+      const offlineStaff = await verifyOfflineStoreLogin(cleanUid, passwordInput);
+      if (offlineStaff.ok && offlineStaff.store) {
+        setStaffToken('offline-staff');
+        setOwnerToken(null);
+        setLoggedInStore(offlineStaff.store);
+        setActiveTab('products');
+        setPasswordInput('');
+        onStoreAuthenticated?.(offlineStaff.store);
+        return;
+      }
+
+      const offlineOwner = await verifyOfflineOwnerLogin(cleanUid, passwordInput);
+      if (offlineOwner.ok && offlineOwner.store) {
+        setStaffToken('offline-owner');
+        setOwnerToken('offline-owner');
+        setLoggedInStore(offlineOwner.store);
+        setActiveTab('dashboard');
+        setPasswordInput('');
+        onStoreAuthenticated?.(offlineOwner.store);
+        return;
+      }
+
+      throw new Error(
+        offlineStaff.error ||
+          offlineOwner.error ||
+          'Gagal masuk dalam mode offline. Periksa User ID & Password Anda.'
+      );
+    } catch (err: any) {
+      setAuthError(err?.message || 'Gagal masuk.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleOwnerUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loggedInStore) return;
+    setOwnerAuthError('');
+    const cleanUid = ownerUserIdInput.trim();
+    if (!cleanUid || !ownerPasswordInput) {
+      setOwnerAuthError('User ID dan Password Menu Owner wajib diisi.');
+      return;
+    }
+    setOwnerAuthLoading(true);
+    try {
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (isOnlineNow) {
+        try {
+          const res = await fetch('/api/owner/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              storeId: loggedInStore.id,
+              userId: cleanUid,
+              password: ownerPasswordInput,
+            }),
           });
           const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'User ID atau password salah.');
-
-          const boundStore = await bindDeviceToStore(data.store as StorePublicInfo);
-          await saveOfflineStoreVerifier(boundStore, passwordInput);
-          setStaffToken(data.token);
-          setLoggedInStore(boundStore);
-          setActiveTab('products');
-          setPasswordInput('');
-          onStoreAuthenticated?.(boundStore);
+          if (!res.ok) {
+            throw new Error(data.error || 'User ID atau Password Menu Owner tidak sesuai.');
+          }
+          await saveOfflineOwnerVerifier(loggedInStore, cleanUid, ownerPasswordInput);
+          setOwnerToken(String(data.token));
+          setOwnerPasswordInput('');
           return;
         } catch (err: any) {
           const isNetErr =
@@ -338,31 +591,60 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
       }
 
-      const offlineRes = await verifyOfflineStoreLogin(userIdInput.trim(), passwordInput);
-      if (!offlineRes.ok || !offlineRes.store) {
-        throw new Error(offlineRes.error || 'Gagal masuk dalam mode offline.');
+      const offlineOwner = await verifyOfflineOwnerLogin(cleanUid, ownerPasswordInput);
+      if (!offlineOwner.ok || !offlineOwner.store || offlineOwner.store.id !== loggedInStore.id) {
+        throw new Error(
+          offlineOwner.error || 'Akun Menu Owner tidak cocok atau belum tersimpan di perangkat ini.'
+        );
       }
-      setStaffToken('offline-staff');
-      setLoggedInStore(offlineRes.store);
-      setActiveTab('products');
-      setPasswordInput('');
-      onStoreAuthenticated?.(offlineRes.store);
+      setOwnerToken('offline-owner');
+      setOwnerPasswordInput('');
     } catch (err: any) {
-      setAuthError(err?.message || 'Gagal masuk.');
+      setOwnerAuthError(err?.message || 'Verifikasi akun Menu Owner gagal.');
     } finally {
-      setAuthLoading(false);
+      setOwnerAuthLoading(false);
     }
   };
 
   const openAddModal = () => {
-    setForm(EMPTY_FORM);
-    setAiLookupResult(null);
-    setAiApproved(false);
+    const preselectedBrand =
+      selectedBrandFilter !== 'ALL'
+        ? brandCatalogMeta.brandMap.get(selectedBrandFilter.toLowerCase())?.label || ''
+        : '';
+    const preselectedCategory: CategorySlug =
+      selectedCategoryFilter !== 'ALL'
+        ? selectedCategoryFilter
+        : selectedBrandFilter !== 'ALL' && availableCategoriesForSelectedBrand.length > 0
+          ? availableCategoriesForSelectedBrand[0].slug
+          : 'susu-bayi';
+
+    aiPhotoDraftRef.current = {};
+    setForm({
+      ...EMPTY_FORM,
+      brand: preselectedBrand,
+      categorySlug: preselectedCategory,
+    });
+    setBrandSelectMode(
+      brandCatalogMeta.brands.length > 0
+        ? !preselectedBrand ||
+          brandCatalogMeta.brands.some(
+            (b) => b.label.toLowerCase() === preselectedBrand.toLowerCase()
+          )
+          ? 'existing'
+          : 'new'
+        : 'new'
+    );
     setModalNotice(null);
     setFormOpen(true);
   };
 
   const openEditModal = (p: ProductRecord) => {
+    const origPrice = p.originalPrice && p.originalPrice > 0 ? p.originalPrice : p.storePrice;
+    const isKnownBrand = brandCatalogMeta.brands.some(
+      (b) => b.label.toLowerCase() === (p.brand || '').trim().toLowerCase()
+    );
+    aiPhotoDraftRef.current = {};
+    setBrandSelectMode(isKnownBrand ? 'existing' : 'new');
     setForm({
       id: p.id,
       categorySlug: p.categorySlug,
@@ -384,30 +666,69 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       primaryPhotoUrl: p.primaryPhotoUrl,
       frontPackagingUrl: p.frontPackagingUrl,
       backPackagingUrl: p.backPackagingUrl,
-      storePrice: String(p.storePrice),
+      originalPrice: String(origPrice),
+      discountType: p.discountType || 'none',
+      discountValue: String(p.discountValue || 0),
       stockQty: String(p.stockQty),
     });
-    setAiLookupResult(null);
-    setAiApproved(true);
     setModalNotice(null);
     setFormOpen(true);
   };
 
-  const runAILookupWithDraft = async (draft: ProductFormState, triggeredByPhoto = false) => {
+  const runAILookupWithDraft = async (draft: ProductFormState) => {
     if (!staffToken) return;
+    if (!isServerSyncToken(staffToken)) {
+      setModalNotice({
+        type: 'err',
+        text: 'Anda masuk dalam mode offline. Silakan keluar lalu masuk kembali saat perangkat online untuk menggunakan Bantuan AI.',
+      });
+      return;
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setModalNotice({
         type: 'err',
-        text: 'Perangkat sedang offline. Sambungkan internet untuk menggunakan pengisian data AI.',
+        text: 'Perangkat sedang offline. Sambungkan internet untuk menggunakan Bantuan AI.',
       });
       return;
     }
 
+    const hasPhoto = Boolean(
+      draft.primaryPhotoUrl || draft.frontPackagingUrl || draft.backPackagingUrl
+    );
+    if (!draft.name.trim() && !draft.brand.trim() && !hasPhoto) {
+      setModalNotice({
+        type: 'err',
+        text: 'Isi Nama Brand dan Nama Produk terlebih dahulu (atau upload foto produk) sebelum klik Bantuan AI.',
+      });
+      return;
+    }
+
+    const previewPrice = computeClientDiscountedPricing({
+      originalPrice: Number(draft.originalPrice) || 0,
+      discountType: draft.discountType,
+      discountValue: Number(draft.discountValue) || 0,
+    }).storePrice;
+
     setAiLookupLoading(true);
     setModalNotice(null);
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+
     try {
+      const isBase64Photo = (val: string | undefined): boolean =>
+        Boolean(val && val.trim().startsWith('data:image/'));
+      const rawPrimary = aiPhotoDraftRef.current.primaryPhotoUrl || draft.primaryPhotoUrl || '';
+      const rawFront = aiPhotoDraftRef.current.frontPackagingUrl || draft.frontPackagingUrl || '';
+      const rawBack = aiPhotoDraftRef.current.backPackagingUrl || draft.backPackagingUrl || '';
+
+      const primaryPayload = isBase64Photo(rawPrimary) ? rawPrimary : '';
+      const frontPayload = isBase64Photo(rawFront) ? rawFront : '';
+      const backPayload = isBase64Photo(rawBack) ? rawBack : '';
+
       const res = await fetch('/api/ai/staff-lookup', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${staffToken}`,
@@ -418,10 +739,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           variant: draft.variant,
           categorySlug: draft.categorySlug,
           barcode: draft.barcode,
-          storePrice: Number(draft.storePrice) || 0,
-          primaryPhotoUrl: draft.primaryPhotoUrl,
-          frontPackagingUrl: draft.frontPackagingUrl,
-          backPackagingUrl: draft.backPackagingUrl,
+          storePrice: previewPrice,
+          primaryPhotoUrl: primaryPayload,
+          frontPackagingUrl: frontPayload,
+          backPackagingUrl: backPayload,
         }),
       });
       if (res.status === 401 || res.status === 403) {
@@ -429,17 +750,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         return;
       }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Bantuan AI gagal.');
+      if (!res.ok) throw new Error(data.error || 'Bantuan AI gagal mengisi keterangan produk.');
       const lookup = data.lookup as AIStaffLookupResult;
-      setAiLookupResult(lookup);
-      setAiApproved(true);
+      const elapsedSec = Math.max(0.2, (performance.now() - startedAt) / 1000).toFixed(1);
 
+      // Sesuai aturan manual: AI HANYA mengisi keterangan produk, anjuran pemakaian usia & bahan-bahan produk.
+      // Brand, nama produk, kategori, harga, promo/diskon, dan stok tetap sesuai input manual pegawai.
       setForm((prev) => ({
         ...prev,
-        name: !prev.name.trim() && isRealValue(lookup.name) ? lookup.name : prev.name,
-        brand: !prev.brand.trim() && isRealValue(lookup.brand) ? lookup.brand : prev.brand,
-        variant: !prev.variant.trim() && isRealValue(lookup.variant) ? lookup.variant : prev.variant,
-        sizeVolume: isRealValue(lookup.sizeVolume) ? lookup.sizeVolume : prev.sizeVolume,
         description: isRealValue(lookup.description) ? lookup.description : prev.description,
         composition: isRealValue(lookup.composition) ? lookup.composition : prev.composition,
         specifications: isRealValue(lookup.specifications)
@@ -455,27 +773,24 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         verifiedSource: isRealValue(lookup.verifiedSourceSummary)
           ? lookup.verifiedSourceSummary
           : prev.verifiedSource,
-        primaryPhotoUrl:
-          !prev.primaryPhotoUrl && lookup.officialPhotoUrl
-            ? lookup.officialPhotoUrl
-            : prev.primaryPhotoUrl,
-        aiPriceTier: lookup.recommendedPriceTier || prev.aiPriceTier,
-        competitorPriceNote: lookup.competitorPriceNote || prev.competitorPriceNote,
         aiVerified: true,
       }));
 
       setModalNotice({
         type: 'ok',
-        text: triggeredByPhoto
-          ? 'Foto & data produk berhasil diproses oleh AI! Deskripsi, kandungan bahan, spesifikasi, manfaat, petunjuk penggunaan, usia, sumber, dan kategori harga (Gold/Platinum/Premium) otomatis terisi.'
-          : 'Data produk dan klasifikasi tier kompetitor berhasil diisi otomatis oleh Cloudflare Workers AI.',
+        text: `Bantuan AI selesai dalam ${elapsedSec} detik! Keterangan produk, anjuran pemakaian usia, dan bahan-bahan produk sudah terisi. Brand, nama produk, harga & promo tetap sesuai isian manual Anda.`,
       });
     } catch (err: any) {
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Permintaan Bantuan AI melebihi batas waktu. Silakan klik tombol Bantuan AI lagi.'
+          : err?.message || 'Gagal menjalankan Bantuan AI.';
       setModalNotice({
         type: 'err',
-        text: err?.message || 'Gagal mencari informasi AI.',
+        text: msg,
       });
     } finally {
+      window.clearTimeout(timeoutId);
       setAiLookupLoading(false);
     }
   };
@@ -486,11 +801,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   ) => {
     if (!file) return;
     try {
-      const dataUrl = await compressImageFileToDataUrl(file);
-      const nextDraft: ProductFormState = { ...form, [field]: dataUrl };
-      setForm(nextDraft);
-      // Automatically run Gemini AI when a product or packaging photo is uploaded
-      await runAILookupWithDraft(nextDraft, true);
+      const { displayDataUrl, aiDataUrl } = await prepareProductUploadImages(file);
+      aiPhotoDraftRef.current[field] = aiDataUrl;
+      setForm((prev) => ({ ...prev, [field]: displayDataUrl }));
     } catch (err: any) {
       setModalNotice({ type: 'err', text: err?.message || 'Gagal mengunggah gambar.' });
     }
@@ -508,12 +821,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
     setQuickUpdatingId(product.id);
     setBannerMessage(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
-      const photoDataUrl = await compressImageFileToDataUrl(file);
+      const { displayDataUrl: photoDataUrl, aiDataUrl } = await prepareProductUploadImages(file);
 
-      // Step 1: Gemini AI analyzes uploaded photo + web search for latest info & competitor price tier
       const lookupRes = await fetch('/api/ai/staff-lookup', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${staffToken}`,
@@ -525,7 +840,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           categorySlug: product.categorySlug,
           barcode: product.barcode,
           storePrice: product.storePrice,
-          primaryPhotoUrl: photoDataUrl,
+          primaryPhotoUrl: aiDataUrl,
         }),
       });
       if (lookupRes.status === 401 || lookupRes.status === 403) {
@@ -536,13 +851,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       if (!lookupRes.ok) throw new Error(lookupData.error || 'AI gagal membaca foto produk.');
       const lookup = lookupData.lookup as AIStaffLookupResult;
 
-      // Step 2: Persist updated photo + AI-updated fields directly into this store's device storage
       const updatedPayload = {
         id: product.id,
         storeId: loggedInStore?.id ?? product.storeId,
         categorySlug: product.categorySlug,
-        name: isRealValue(lookup.name) ? product.name || lookup.name : product.name,
-        brand: isRealValue(lookup.brand) ? product.brand || lookup.brand : product.brand,
+        name: product.name || (isRealValue(lookup.name) ? lookup.name : ''),
+        brand: product.brand || (isRealValue(lookup.brand) ? lookup.brand : ''),
         variant: product.variant || (isRealValue(lookup.variant) ? lookup.variant : ''),
         sizeVolume: isRealValue(lookup.sizeVolume) ? lookup.sizeVolume : product.sizeVolume,
         barcode: product.barcode,
@@ -567,13 +881,21 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         primaryPhotoUrl: photoDataUrl,
         frontPackagingUrl: product.frontPackagingUrl,
         backPackagingUrl: product.backPackagingUrl,
+        originalPrice:
+          product.originalPrice && product.originalPrice > 0
+            ? product.originalPrice
+            : product.storePrice,
+        discountType: product.discountType || 'none',
+        discountValue: product.discountValue || 0,
         storePrice: product.storePrice,
         stockQty: product.stockQty,
       };
       const localSaved = await upsertDeviceProduct(updatedPayload);
 
-      // Sync to server so external mobile barcode consumers see updated product info
-      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      if (
+        isServerSyncToken(staffToken) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
         try {
           const putRes = await fetch(`/api/staff/products/${product.id}`, {
             method: 'PUT',
@@ -600,21 +922,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             }
           }
         } catch {
-          // Offline or transient failure: local IndexedDB remains authoritative on device
+          // Offline safe: IndexedDB remains authoritative
         }
       }
 
       setBannerMessage({
         type: 'ok',
-        text: `Foto & info terbaru "${product.name}" (fungsi, kandungan bahan, manfaat, tier ${lookup.recommendedPriceTier}) otomatis diperbarui AI dan tersimpan di perangkat toko.`,
+        text: `Foto & data "${product.name}" (bahan-bahan, usia pakai, manfaat, deskripsi) otomatis diperbarui AI.`,
       });
       await loadProducts(loggedInStore?.id);
     } catch (err: any) {
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Pembacaan gambar AI melebihi batas 5 detik. Silakan coba lagi dengan foto lebih jelas.'
+          : err?.message || 'Gagal memperbarui produk dari foto.';
       setBannerMessage({
         type: 'err',
-        text: err?.message || 'Gagal memperbarui produk dari foto.',
+        text: msg,
       });
     } finally {
+      window.clearTimeout(timeoutId);
       setQuickUpdatingId(null);
     }
   };
@@ -624,10 +951,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (!form.name.trim() || !form.brand.trim()) {
       setModalNotice({
         type: 'err',
-        text: 'Isi Nama Produk dan Merek terlebih dahulu agar AI dapat membandingkan harga kompetitor.',
+        text: 'Upload foto produk atau isi Nama Produk & Brand terlebih dahulu.',
       });
       return;
     }
+    const netPrice = computeClientDiscountedPricing({
+      originalPrice: Number(form.originalPrice) || 0,
+      discountType: form.discountType,
+      discountValue: Number(form.discountValue) || 0,
+    }).storePrice;
+
     setAiTierLoading(true);
     setModalNotice(null);
     try {
@@ -642,7 +975,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           brand: form.brand,
           categorySlug: form.categorySlug,
           sizeVolume: form.sizeVolume,
-          storePrice: Number(form.storePrice) || 0,
+          storePrice: netPrice,
         }),
       });
       if (res.status === 401 || res.status === 403) {
@@ -662,7 +995,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       }));
       setModalNotice({
         type: 'ok',
-        text: `AI mengklasifikasikan produk ini ke kelompok ${cls.recommendedPriceTier} berdasarkan perbandingan harga kompetitor.`,
+        text: `AI mengklasifikasikan produk ini ke kelompok ${cls.recommendedPriceTier}.`,
       });
     } catch (err: any) {
       setModalNotice({ type: 'err', text: err?.message || 'Gagal mengklasifikasikan tier harga.' });
@@ -675,13 +1008,19 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     e.preventDefault();
     if (!loggedInStore) return;
 
-    if (aiLookupResult && !aiApproved) {
+    if (!form.name.trim() || !form.brand.trim()) {
       setModalNotice({
         type: 'err',
-        text: 'Centang kotak persetujuan bahwa Anda telah memeriksa informasi AI sebelum menyimpan.',
+        text: 'Upload foto produk atau lengkapi Nama Produk dan Nama Brand terlebih dahulu.',
       });
       return;
     }
+
+    const pricing = computeClientDiscountedPricing({
+      originalPrice: Number(form.originalPrice) || 0,
+      discountType: form.discountType,
+      discountValue: Number(form.discountValue) || 0,
+    });
 
     setSavingProduct(true);
     setModalNotice(null);
@@ -691,31 +1030,36 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         id: form.id,
         storeId: loggedInStore.id,
         categorySlug: form.categorySlug,
-        name: form.name,
-        brand: form.brand,
-        variant: form.variant,
-        sizeVolume: form.sizeVolume,
-        barcode: form.barcode,
-        description: form.description,
-        composition: form.composition,
-        specifications: form.specifications,
-        benefits: form.benefits,
-        usageInstructions: form.usageInstructions,
-        ageRecommendation: form.ageRecommendation,
-        verifiedSource: form.verifiedSource,
-        aiVerified: Boolean(aiLookupResult && aiApproved) || form.aiVerified,
+        name: form.name.trim(),
+        brand: form.brand.trim(),
+        variant: form.variant.trim(),
+        sizeVolume: form.sizeVolume.trim(),
+        barcode: form.barcode.trim(),
+        description: form.description.trim(),
+        composition: form.composition.trim(),
+        specifications: form.specifications.trim(),
+        benefits: form.benefits.trim(),
+        usageInstructions: form.usageInstructions.trim(),
+        ageRecommendation: form.ageRecommendation.trim(),
+        verifiedSource: form.verifiedSource.trim(),
+        aiVerified: form.aiVerified || Boolean(form.composition || form.description),
         aiPriceTier: form.aiPriceTier || null,
         competitorPriceNote: form.competitorPriceNote,
         primaryPhotoUrl: form.primaryPhotoUrl,
         frontPackagingUrl: form.frontPackagingUrl,
         backPackagingUrl: form.backPackagingUrl,
-        storePrice: Number(form.storePrice) || 0,
-        stockQty: Number(form.stockQty) || 0,
+        originalPrice: pricing.originalPrice,
+        discountType: pricing.discountType,
+        discountValue: pricing.discountValue,
+        storePrice: pricing.storePrice,
+        stockQty: Math.max(0, Math.round(Number(form.stockQty) || 0)),
       };
       const localSaved = await upsertDeviceProduct(productPayload);
 
-      // Sync to server when online so consumers scanning the barcode always see latest data
-      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      if (
+        isServerSyncToken(staffToken) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
         try {
           if (isEdit && form.id) {
             const putRes = await fetch(`/api/staff/products/${form.id}`, {
@@ -767,8 +1111,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setBannerMessage({
         type: 'ok',
         text: isEdit
-          ? 'Informasi produk berhasil diperbarui di penyimpanan perangkat dan otomatis tayang di menu Konsumen.'
-          : 'Produk baru berhasil ditambahkan ke penyimpanan perangkat dan otomatis tayang di menu Konsumen.',
+          ? `Produk "${productPayload.name}" berhasil diperbarui & tayang di menu Konsumen.`
+          : `Produk baru "${productPayload.name}" berhasil ditambahkan & tayang di menu Konsumen.`,
       });
       await loadProducts(loggedInStore.id);
     } catch (err: any) {
@@ -787,17 +1131,30 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       [productId]: { ...prev[productId], saving: true },
     }));
     try {
-      const nextPrice = Number(entry.price) || 0;
-      const nextStock = Number(entry.stock) || 0;
+      const pricing = computeClientDiscountedPricing({
+        originalPrice: Number(entry.originalPrice) || 0,
+        discountType: entry.discountType,
+        discountValue: Number(entry.discountValue) || 0,
+      });
+      const nextStock = Math.max(0, Math.round(Number(entry.stock) || 0));
+
       const updated = await updateDeviceProductInventory(
         loggedInStore.id,
         productId,
-        nextPrice,
-        nextStock
+        pricing.storePrice,
+        nextStock,
+        {
+          originalPrice: pricing.originalPrice,
+          discountType: pricing.discountType,
+          discountValue: pricing.discountValue,
+        }
       );
       if (!updated) throw new Error('Produk tidak ditemukan di perangkat.');
 
-      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      if (
+        isServerSyncToken(staffToken) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
         try {
           const patchRes = await fetch(`/api/staff/products/${productId}/inventory`, {
             method: 'PATCH',
@@ -805,7 +1162,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               'Content-Type': 'application/json',
               Authorization: `Bearer ${staffToken}`,
             },
-            body: JSON.stringify({ storePrice: nextPrice, stockQty: nextStock }),
+            body: JSON.stringify({
+              originalPrice: pricing.originalPrice,
+              discountType: pricing.discountType,
+              discountValue: pricing.discountValue,
+              storePrice: pricing.storePrice,
+              stockQty: nextStock,
+            }),
           });
           if (patchRes.status === 404) {
             const postRes = await fetch('/api/staff/products', {
@@ -828,7 +1191,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
       }
 
-      setBannerMessage({ type: 'ok', text: `Harga & stok "${updated.name}" diperbarui.` });
+      setBannerMessage({
+        type: 'ok',
+        text: `Harga, diskon & stok "${updated.name}" diperbarui (${formatRupiah(updated.storePrice)} · Stok ${updated.stockQty}).`,
+      });
       await loadProducts(loggedInStore.id);
     } catch (err: any) {
       setBannerMessage({ type: 'err', text: err?.message || 'Gagal memperbarui stok.' });
@@ -843,7 +1209,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const ok = await deleteDeviceProduct(loggedInStore.id, targetId);
       if (!ok) throw new Error('Produk tidak ditemukan.');
 
-      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      if (
+        isServerSyncToken(staffToken) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
         fetch(`/api/staff/products/${targetId}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${staffToken}` },
@@ -904,7 +1273,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     }
   };
 
-  // --- AUTH GATE SCREEN (Mockup Panel 6) ---
+  // --- AUTH GATE SCREEN ---
   if (!staffToken) {
     return (
       <main className="max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-12">
@@ -920,17 +1289,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </div>
 
         <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-md">
-          {/* Dark Navy Header matching Mockup Panel 6 */}
           <div className="bg-[#0F2744] text-white px-6 py-6 flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
               <Lock className="w-6 h-6 text-sky-200" />
             </div>
             <div>
               <h1 className="font-display text-xl sm:text-2xl font-bold leading-tight">
-                Panel Pegawai Toko
+                Panel Pegawai &amp; Owner Toko
               </h1>
               <p className="text-xs sm:text-sm text-sky-200 mt-0.5">
-                Kelola data produk, harga, stok &amp; iklan toko
+                Masuk dengan User ID Pegawai Toko atau User ID Menu Owner
               </p>
             </div>
           </div>
@@ -945,13 +1313,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  User ID Toko
+                  User ID (Pegawai Toko / Menu Owner)
                 </label>
                 <input
                   type="text"
                   value={userIdInput}
                   onChange={(e) => setUserIdInput(e.target.value)}
-                  placeholder="Masukkan User ID Toko"
+                  placeholder="Masukkan User ID"
                   autoComplete="off"
                   className="w-full min-h-[48px] px-4 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono"
                   required
@@ -960,7 +1328,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Password Toko
+                  Password
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -992,16 +1360,15 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               </button>
             </form>
 
-            {/* Fitur untuk Pegawai preview tiles matching Mockup Panel 6 */}
             <div className="pt-4 border-t border-slate-100">
-              <p className="text-xs font-bold text-slate-700 mb-3">Fitur untuk Pegawai:</p>
+              <p className="text-xs font-bold text-slate-700 mb-3">Fitur Pengelolaan Toko:</p>
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 p-3 flex flex-col items-center text-center gap-1.5">
                   <span className="w-8 h-8 rounded-lg bg-emerald-500 text-white flex items-center justify-center">
-                    <Plus className="w-4 h-4" />
+                    <Camera className="w-4 h-4" />
                   </span>
                   <span className="text-[11px] font-semibold text-slate-800 leading-tight">
-                    Tambah Produk
+                    Upload Foto Auto AI
                   </span>
                 </div>
                 <div className="rounded-xl bg-sky-50 border border-sky-200/80 p-3 flex flex-col items-center text-center gap-1.5">
@@ -1009,7 +1376,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     <Tag className="w-4 h-4" />
                   </span>
                   <span className="text-[11px] font-semibold text-slate-800 leading-tight">
-                    Update Harga
+                    Harga &amp; Diskon
                   </span>
                 </div>
                 <div className="rounded-xl bg-indigo-50 border border-indigo-200/80 p-3 flex flex-col items-center text-center gap-1.5">
@@ -1025,7 +1392,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     <Edit3 className="w-4 h-4" />
                   </span>
                   <span className="text-[11px] font-semibold text-slate-800 leading-tight">
-                    Edit Info &amp; Foto AI
+                    Brand &amp; Kategori
                   </span>
                 </div>
                 <div className="rounded-xl bg-cyan-50 border border-cyan-200/80 p-3 flex flex-col items-center text-center gap-1.5">
@@ -1041,7 +1408,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     <BarChart3 className="w-4 h-4" />
                   </span>
                   <span className="text-[11px] font-semibold text-slate-800 leading-tight">
-                    Lihat Laporan
+                    Menu Owner
                   </span>
                 </div>
               </div>
@@ -1053,6 +1420,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   }
 
   const filteredProducts = products.filter((p) => {
+    if (selectedBrandFilter !== 'ALL') {
+      const pBrandKey = ((p.brand || '').trim() || 'Lainnya').toLowerCase();
+      if (pBrandKey !== selectedBrandFilter.toLowerCase()) return false;
+    }
+    if (selectedCategoryFilter !== 'ALL' && p.categorySlug !== selectedCategoryFilter) {
+      return false;
+    }
     if (!searchFilter.trim()) return true;
     const q = searchFilter.toLowerCase();
     return (
@@ -1065,7 +1439,130 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const canManageStoreAds = Boolean(loggedInStore?.isAdPackageValid);
 
-  // --- AUTHENTICATED STAFF WORKSPACE ---
+  const modalPricingPreview = computeClientDiscountedPricing({
+    originalPrice: Number(form.originalPrice) || 0,
+    discountType: form.discountType,
+    discountValue: Number(form.discountValue) || 0,
+  });
+  const modalDiscountAmount = Math.max(
+    0,
+    modalPricingPreview.originalPrice - modalPricingPreview.storePrice
+  );
+
+  // Categories already used by the currently selected brand in the Add/Edit modal
+  const modalBrandCategories = (() => {
+    const cleanBrand = form.brand.trim().toLowerCase();
+    if (!cleanBrand) return new Set<CategorySlug>();
+    const meta = brandCatalogMeta.brandMap.get(cleanBrand);
+    return new Set(meta ? Array.from(meta.categories.keys()) : []);
+  })();
+
+  const renderBrandCategoryFilterPanel = () => (
+    <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <Filter className="w-4 h-4 text-[#1D63DC] shrink-0" />
+          <span>Filter Terstruktur: Pilih Brand lalu Kategori Produk</span>
+        </div>
+        {(selectedBrandFilter !== 'ALL' ||
+          selectedCategoryFilter !== 'ALL' ||
+          searchFilter.trim()) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBrandFilter('ALL');
+              setSelectedCategoryFilter('ALL');
+              setSearchFilter('');
+            }}
+            className="text-xs font-semibold text-[#1D63DC] hover:underline self-start md:self-auto cursor-pointer"
+          >
+            Reset Semua Filter
+          </button>
+        )}
+      </div>
+
+      {/* Step 1: Pilih Brand */}
+      <div className="space-y-2">
+        <p className="text-xs font-semibold text-slate-500">1. Pilih Nama Brand</p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBrandFilter('ALL');
+              setSelectedCategoryFilter('ALL');
+            }}
+            className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              selectedBrandFilter === 'ALL'
+                ? 'bg-[#0F2744] text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Semua Brand ({products.length})
+          </button>
+          {brandCatalogMeta.brands.map((b) => {
+            const active = selectedBrandFilter.toLowerCase() === b.key;
+            return (
+              <button
+                key={b.key}
+                type="button"
+                onClick={() => {
+                  setSelectedBrandFilter(b.label);
+                  setSelectedCategoryFilter('ALL');
+                }}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-sky-50/70 border border-sky-200/80 text-slate-800 hover:bg-sky-100'
+                }`}
+              >
+                {b.label} ({b.count})
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Step 2: Kategori Produk (Otomatis Mengikuti Brand) */}
+      <div className="space-y-2 pt-3 border-t border-slate-100">
+        <p className="text-xs font-semibold text-slate-500">
+          2. Pilih Kategori Produk{' '}
+          {selectedBrandFilter !== 'ALL' ? `untuk Brand "${selectedBrandFilter}"` : '(Semua Brand)'}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedCategoryFilter('ALL')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              selectedCategoryFilter === 'ALL'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Semua Kategori
+          </button>
+          {availableCategoriesForSelectedBrand.map((cat) => {
+            const active = selectedCategoryFilter === cat.slug;
+            return (
+              <button
+                key={cat.slug}
+                type="button"
+                onClick={() => setSelectedCategoryFilter(cat.slug)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {cat.name} ({cat.count})
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  // --- AUTHENTICATED WORKSPACE ---
   return (
     <main className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-8 space-y-6">
       {/* Staff Top Toolbar */}
@@ -1075,7 +1572,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <p className="font-semibold text-slate-900">
               {loggedInStore.name}{' '}
               <span className="font-mono text-slate-500 font-normal">
-                (User ID: {loggedInStore.userId})
+                (Pegawai: {loggedInStore.userId}
+                {loggedInStore.ownerUserId ? ` · Owner: ${loggedInStore.ownerUserId}` : ''})
               </span>
             </p>
             <div className="flex flex-wrap items-center gap-3">
@@ -1115,7 +1613,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               }`}
             >
               <Wallet className="w-4 h-4" />
-              Harga &amp; Stok Toko
+              Harga, Diskon &amp; Stok
             </button>
             <button
               type="button"
@@ -1126,8 +1624,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <BarChart3 className="w-4 h-4" />
-              Dashboard Pemilik Toko
+              {ownerToken ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              Menu Owner
             </button>
 
             {canManageStoreAds && (
@@ -1164,14 +1662,17 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               type="button"
               onClick={() => {
                 setStaffToken(null);
+                setOwnerToken(null);
                 setLoggedInStore(null);
                 setUserIdInput('');
                 setPasswordInput('');
+                onClearInitialOwnerAuth?.();
+                onBackHome();
               }}
               className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-4 h-4" />
-              Keluar Pegawai
+              Keluar ke Beranda
             </button>
           </div>
         </div>
@@ -1199,7 +1700,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       {/* TAB 1: KELOLA PRODUK */}
       {activeTab === 'products' && (
         <section className="space-y-4">
-          {/* Per-Device Storage & Backup Info Bar */}
           {loggedInStore && (
             <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -1211,12 +1711,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     Penyimpanan Lokal Perangkat · {loggedInStore.name}
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Semua produk, foto, stok, laporan &amp; iklan toko tersimpan langsung di
+                    Semua produk, foto, harga, diskon, stok, laporan &amp; iklan toko tersimpan di
                     perangkat ini ({storageSummary?.productCount ?? products.length} produk
                     {storageSummary
                       ? ` · ${storageSummary.videoCount} video · ${storageSummary.bannerCount} banner · Terpakai ${storageSummary.usedMB} MB`
                       : ''}
-                    ), tanpa perlu sewa server penyimpanan terpisah.
+                    ).
                   </p>
                 </div>
               </div>
@@ -1250,47 +1750,53 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             </div>
           )}
 
+          {/* Action Bar: Search & Add New */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <input
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Filter nama produk, merek, kategori, atau barcode..."
+              placeholder="Cari nama produk, merek, kategori, atau barcode..."
               className="w-full sm:w-96 min-h-[48px] px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-sm"
             />
             <button
               type="button"
               onClick={openAddModal}
-              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
             >
               <Plus className="w-4 h-4" />
-              Tambah Produk Baru
+              Tambah Produk Baru (Upload Foto Auto AI)
             </button>
           </div>
 
-          <div className="rounded-2xl bg-sky-50/80 border border-sky-200 px-4 py-3 text-xs sm:text-sm text-slate-700 flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-[#1D63DC] shrink-0" />
-            <span>
-              <strong>Update Cepat dengan Foto:</strong> Klik <strong>Update Foto + AI</strong> pada
-              kartu produk mana saja. Cloudflare Workers AI otomatis memperbarui fungsi, kandungan bahan,
-              spesifikasi, sumber resmi, dan kelompok harga (Gold/Platinum/Premium) ke menu Konsumen.
-            </span>
-          </div>
+          {renderBrandCategoryFilterPanel()}
 
           {loadingProducts ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500">
               Memuat data produk...
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+              <p className="font-display font-bold text-slate-900">
+                Belum ada produk pada filter ini
+              </p>
+              <p className="text-sm text-slate-600">
+                Klik &ldquo;Tambah Produk Baru&rdquo;, isi brand, nama produk, harga &amp; promo secara
+                manual, lalu klik &ldquo;Bantuan AI&rdquo; untuk mengisi keterangan, anjuran usia, dan
+                bahan produk.
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-5">
               {filteredProducts.map((p) => {
                 const isQuickUpdating = quickUpdatingId === p.id;
                 const tier = p.priceTier || p.aiPriceTier || 'PLATINUM';
+                const discountBadge = formatDiscountSummary(p);
 
                 return (
                   <article
                     key={p.id}
-                    className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between"
+                    className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between hover:border-sky-300 transition-colors"
                   >
                     <div className="p-5 flex gap-4">
                       <ProductVisual
@@ -1299,25 +1805,41 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         alt={p.name}
                         className="w-24 h-24 rounded-xl shrink-0 border border-slate-100"
                       />
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-xs text-slate-500 truncate">
-                            {CATEGORY_MAP[p.categorySlug]?.name} · {p.brand}
+                            {p.brand} · {CATEGORY_MAP[p.categorySlug]?.name}
                           </p>
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 shrink-0">
                             <TierBadgeIcon tier={tier} className="w-3.5 h-3.5" />
                             {TIER_LABELS[tier].label}
                           </span>
                         </div>
-                        <h3 className="font-display font-bold text-slate-900 text-base leading-snug mt-0.5">
+                        <h3 className="font-display font-bold text-slate-900 text-base leading-snug">
                           {p.name}
                         </h3>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          {p.variant || 'Standar'} · {p.sizeVolume || '-'}
+                        <p className="text-xs text-slate-600 truncate">
+                          {[p.variant || 'Standar', p.sizeVolume, p.ageRecommendation]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </p>
-                        <p className="font-mono font-bold text-[#0F4C81] tabular-nums mt-2">
-                          {formatRupiah(p.storePrice)} · Stok {p.stockQty}
-                        </p>
+
+                        <div className="pt-1">
+                          {discountBadge && p.originalPrice && (
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <span className="font-mono text-slate-400 line-through tabular-nums">
+                                {formatRupiah(p.originalPrice)}
+                              </span>
+                              <span className="font-bold text-rose-700">{discountBadge}</span>
+                            </div>
+                          )}
+                          <p className="font-mono font-bold text-[#0F4C81] tabular-nums">
+                            {formatRupiah(p.storePrice)}{' '}
+                            <span className="text-xs font-semibold text-slate-600">
+                              · Stok {p.stockQty}
+                            </span>
+                          </p>
+                        </div>
                       </div>
                     </div>
 
@@ -1330,12 +1852,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         {isQuickUpdating ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            AI Update...
+                            Memproses Foto AI...
                           </>
                         ) : (
                           <>
                             <Camera className="w-3.5 h-3.5" />
-                            Update Foto + AI
+                            Ganti Foto (Auto AI)
                           </>
                         )}
                         <input
@@ -1378,106 +1900,261 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </section>
       )}
 
-      {/* TAB 2: KELOLA HARGA & STOK */}
+      {/* TAB 2: KELOLA HARGA, DISKON & STOK */}
       {activeTab === 'inventory' && (
-        <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Kelola Harga &amp; Stok Resmi Toko
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600">
-                Harga dan jumlah stok sepenuhnya mengikuti data fisik toko, bukan pencarian internet.
-              </p>
-            </div>
-          </div>
+        <section className="space-y-4">
+          {renderBrandCategoryFilterPanel()}
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Produk</th>
-                  <th className="py-3 px-4">Kategori</th>
-                  <th className="py-3 px-4">Harga Toko (Rp)</th>
-                  <th className="py-3 px-4">Jumlah Stok</th>
-                  <th className="py-3 px-4 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {products.map((p) => {
-                  const edit = inventoryEdits[p.id] || {
-                    price: String(p.storePrice),
-                    stock: String(p.stockQty),
-                  };
-                  return (
-                    <tr key={p.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-900">{p.name}</p>
-                        <p className="text-xs text-slate-500">
-                          {p.brand} · {p.sizeVolume}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700">
-                        {CATEGORY_MAP[p.categorySlug]?.name}
-                      </td>
-                      <td className="py-3 px-4">
-                        <input
-                          type="number"
-                          min={0}
-                          value={edit.price}
-                          onChange={(e) =>
-                            setInventoryEdits((prev) => ({
-                              ...prev,
-                              [p.id]: { ...edit, price: e.target.value },
-                            }))
-                          }
-                          className="w-36 min-h-[42px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 tabular-nums"
-                        />
-                      </td>
-                      <td className="py-3 px-4">
-                        <input
-                          type="number"
-                          min={0}
-                          value={edit.stock}
-                          onChange={(e) =>
-                            setInventoryEdits((prev) => ({
-                              ...prev,
-                              [p.id]: { ...edit, stock: e.target.value },
-                            }))
-                          }
-                          className="w-24 min-h-[42px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 tabular-nums"
-                        />
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          disabled={edit.saving}
-                          onClick={() => handleSaveInventoryRow(p.id)}
-                          className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          {edit.saving ? 'Menyimpan...' : 'Simpan'}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Kelola Harga, Diskon &amp; Stok Toko
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Atur harga normal, potongan diskon (% atau nominal Rp), dan jumlah stok langsung di
+                  sini.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                placeholder="Cari produk..."
+                className="w-full sm:w-64 min-h-[42px] px-3.5 py-1.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Brand &amp; Produk</th>
+                    <th className="py-3 px-4">Harga Normal (Rp)</th>
+                    <th className="py-3 px-4">Diskon (% / Rp)</th>
+                    <th className="py-3 px-4">Harga Akhir</th>
+                    <th className="py-3 px-4">Stok</th>
+                    <th className="py-3 px-4 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredProducts.map((p) => {
+                    const edit: InventoryEditRow = inventoryEdits[p.id] || {
+                      originalPrice: String(
+                        p.originalPrice && p.originalPrice > 0 ? p.originalPrice : p.storePrice
+                      ),
+                      discountType: p.discountType || 'none',
+                      discountValue: String(p.discountValue || 0),
+                      stock: String(p.stockQty),
+                    };
+                    const rowPricing = computeClientDiscountedPricing({
+                      originalPrice: Number(edit.originalPrice) || 0,
+                      discountType: edit.discountType,
+                      discountValue: Number(edit.discountValue) || 0,
+                    });
+
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <p className="text-xs font-semibold text-[#1D63DC]">
+                            {p.brand} · {CATEGORY_MAP[p.categorySlug]?.name}
+                          </p>
+                          <p className="font-semibold text-slate-900">{p.name}</p>
+                          <p className="text-xs text-slate-500">{p.sizeVolume || '-'}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.originalPrice}
+                            onChange={(e) =>
+                              setInventoryEdits((prev) => ({
+                                ...prev,
+                                [p.id]: { ...edit, originalPrice: e.target.value },
+                              }))
+                            }
+                            className="w-32 min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 tabular-nums"
+                          />
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={edit.discountType}
+                              onChange={(e) =>
+                                setInventoryEdits((prev) => ({
+                                  ...prev,
+                                  [p.id]: {
+                                    ...edit,
+                                    discountType: e.target.value as DiscountType,
+                                  },
+                                }))
+                              }
+                              className="min-h-[40px] px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white font-semibold"
+                            >
+                              <option value="none">Tanpa</option>
+                              <option value="percent">%</option>
+                              <option value="nominal">Rp</option>
+                            </select>
+                            {edit.discountType !== 'none' && (
+                              <input
+                                type="number"
+                                min={0}
+                                max={edit.discountType === 'percent' ? 100 : undefined}
+                                value={edit.discountValue}
+                                onChange={(e) =>
+                                  setInventoryEdits((prev) => ({
+                                    ...prev,
+                                    [p.id]: { ...edit, discountValue: e.target.value },
+                                  }))
+                                }
+                                className="w-24 min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 tabular-nums"
+                              />
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono font-bold text-[#0F4C81] tabular-nums whitespace-nowrap">
+                          {formatRupiah(rowPricing.storePrice)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.stock}
+                            onChange={(e) =>
+                              setInventoryEdits((prev) => ({
+                                ...prev,
+                                [p.id]: { ...edit, stock: e.target.value },
+                              }))
+                            }
+                            className="w-20 min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 tabular-nums"
+                          />
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            disabled={edit.saving}
+                            onClick={() => handleSaveInventoryRow(p.id)}
+                            className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            {edit.saving ? 'Menyimpan...' : 'Simpan'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
       )}
 
-      {/* TAB 3: DASHBOARD PEMILIK TOKO */}
+      {/* TAB 3: MENU OWNER (DIPROTEKSI USER ID & PASSWORD MENU OWNER) */}
       {activeTab === 'dashboard' && loggedInStore && (
-        <OwnerDashboardView storeId={loggedInStore.id} staffToken={staffToken || ''} />
+        ownerToken ? (
+          <div className="space-y-4">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs sm:text-sm text-emerald-950">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  <strong>Akses Menu Owner Aktif</strong> · Menampilkan laporan penjualan brand &amp;
+                  performa toko {loggedInStore.name}.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerToken(null);
+                  onClearInitialOwnerAuth?.();
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Kunci Menu Owner
+              </button>
+            </div>
+
+            <OwnerDashboardView storeId={loggedInStore.id} staffToken={ownerToken} />
+          </div>
+        ) : (
+          <section className="max-w-lg mx-auto bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+            <div className="bg-[#0F2744] text-white px-6 py-5 flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5 text-sky-200" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold">Verifikasi Akun Menu Owner</h2>
+                <p className="text-xs text-sky-200">
+                  Khusus pemilik toko ({loggedInStore.name}) untuk membuka laporan penjualan brand
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleOwnerUnlock} className="p-6 space-y-4">
+              {ownerAuthError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
+                  {ownerAuthError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  User ID Menu Owner
+                </label>
+                <input
+                  type="text"
+                  value={ownerUserIdInput}
+                  onChange={(e) => setOwnerUserIdInput(e.target.value)}
+                  placeholder="Masukkan User ID Menu Owner"
+                  autoComplete="off"
+                  className="w-full min-h-[46px] px-4 py-2 rounded-xl border border-slate-300 font-mono text-sm"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Password Menu Owner
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showOwnerPassword ? 'text' : 'password'}
+                    value={ownerPasswordInput}
+                    onChange={(e) => setOwnerPasswordInput(e.target.value)}
+                    placeholder="Masukkan Password Menu Owner"
+                    className="w-full min-h-[46px] pl-10 pr-11 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOwnerPassword((prev) => !prev)}
+                    aria-label="Tampilkan atau sembunyikan password owner"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                  >
+                    {showOwnerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={ownerAuthLoading}
+                className="w-full min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+              >
+                {ownerAuthLoading ? 'Memverifikasi...' : 'Buka Menu Owner'}
+              </button>
+            </form>
+          </section>
+        )
       )}
 
-      {/* TAB 4: IKLAN BERBAYAR TOKO (10 VIDEO MAKS 60 DETIK + 10 BANNER GAMBAR) */}
+      {/* TAB 4: IKLAN BERBAYAR TOKO */}
       {activeTab === 'ads' && canManageStoreAds && loggedInStore && (
         <VideoAdsManager
           title="Iklan Berbayar Toko (10 Video Maks. 60 Detik & 10 Banner Gambar)"
-          subtitle="Semua video dan banner gambar tersimpan langsung di perangkat toko ini. Video (16:9 suara otomatis) tayang di atas & bawah hero beranda, sedangkan banner tampil di bagian paling bawah beranda."
+          subtitle="Semua video dan banner gambar tersimpan langsung di perangkat toko ini. Video (16:9 suara otomatis) tayang di atas & bawah hero beranda, sedangkan banner tampil di halaman konsumen."
           storageMode="device"
           storeId={loggedInStore.id}
           authToken={staffToken || ''}
@@ -1524,7 +2201,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     try {
                       const dataUrl = await compressBackgroundToDataUrl(file);
                       await saveDeviceCustomBackground(loggedInStore.id, dataUrl);
-                      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                      if (
+                        isServerSyncToken(staffToken) &&
+                        (typeof navigator === 'undefined' || navigator.onLine !== false)
+                      ) {
                         fetch('/api/staff/background', {
                           method: 'PUT',
                           headers: {
@@ -1561,7 +2241,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     setBannerMessage(null);
                     try {
                       await clearDeviceCustomBackground(loggedInStore.id);
-                      if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                      if (
+                        isServerSyncToken(staffToken) &&
+                        (typeof navigator === 'undefined' || navigator.onLine !== false)
+                      ) {
                         fetch('/api/staff/background', {
                           method: 'DELETE',
                           headers: { Authorization: `Bearer ${staffToken}` },
@@ -1602,7 +2285,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         Background Kustom Aktif
                       </p>
                       <p className="text-xs text-slate-600 mt-1">
-                        Gambar ini otomatis tampil di beranda, katalog, perbandingan, checkout, penilaian, dan portal pegawai.
+                        Gambar ini otomatis tampil di beranda, katalog, perbandingan, checkout,
+                        penilaian, dan portal pegawai.
                       </p>
                     </div>
                   </div>
@@ -1645,7 +2329,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </section>
       )}
 
-      {/* ADD / EDIT PRODUCT MODAL + GEMINI AI ASSISTANT */}
+      {/* ADD / EDIT PRODUCT MODAL (AUTO AI FROM PHOTO + BRAND -> CATEGORY + PRICE/DISCOUNT/STOCK) */}
       {formOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
@@ -1654,9 +2338,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         >
           <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto border border-slate-200 shadow-xl">
             <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="font-display text-xl font-bold text-slate-900">
-                {form.id ? 'Edit Data Produk' : 'Tambah Produk Baru'}
-              </h2>
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-900">
+                  {form.id ? 'Edit Data Produk' : 'Tambah Produk Baru'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Isi Brand, Nama Produk, Harga &amp; Promo secara manual. Gunakan tombol{' '}
+                  <strong>Bantuan AI</strong> untuk mengisi keterangan produk, anjuran usia, dan
+                  bahan-bahan produk.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
@@ -1669,37 +2360,212 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <form onSubmit={handleSaveProduct} className="p-6 space-y-6">
               {modalNotice && (
                 <div
-                  className={`p-3.5 rounded-2xl border text-xs sm:text-sm ${
+                  className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-center gap-2 ${
                     modalNotice.type === 'ok'
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       : 'bg-red-50 border-red-200 text-red-800'
                   }`}
                 >
-                  {modalNotice.text}
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{modalNotice.text}</span>
                 </div>
               )}
 
-              {/* Layer 3 First or Prominent: Photos + Auto AI Read */}
-              <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <h3 className="font-display text-sm font-bold text-slate-900">
-                    Unggah Foto Produk / Kemasan (Otomatis Dilengkapi AI)
-                  </h3>
-                  <span className="text-xs text-[#1D63DC] font-medium">
-                    Unggah foto langsung mengisi deskripsi, bahan, spesifikasi &amp; tier harga
-                  </span>
+              {/* LANGKAH 1: BRAND, KATEGORI & NAMA PRODUK (ISI MANUAL) */}
+              <div className="rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  1. Nama Brand, Kategori &amp; Nama Produk (Isi Manual)
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {/* Cascading Brand Selector */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Nama Brand / Merek *
+                    </label>
+                    {brandCatalogMeta.brands.length > 0 && brandSelectMode === 'existing' ? (
+                      <div className="space-y-1.5">
+                        <select
+                          value={
+                            brandCatalogMeta.brands.some(
+                              (b) => b.label.toLowerCase() === form.brand.trim().toLowerCase()
+                            )
+                              ? brandCatalogMeta.brands.find(
+                                  (b) => b.label.toLowerCase() === form.brand.trim().toLowerCase()
+                                )!.label
+                              : '__NEW__'
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '__NEW__') {
+                              setBrandSelectMode('new');
+                              setForm((prev) => ({ ...prev, brand: '' }));
+                              return;
+                            }
+                            const brandInfo = brandCatalogMeta.brandMap.get(val.toLowerCase());
+                            const firstCat = brandInfo
+                              ? Array.from(brandInfo.categories.keys())[0]
+                              : undefined;
+                            setForm((prev) => ({
+                              ...prev,
+                              brand: val,
+                              categorySlug: firstCat || prev.categorySlug,
+                            }));
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm bg-white"
+                        >
+                          <option value="" disabled>
+                            Pilih Brand...
+                          </option>
+                          {brandCatalogMeta.brands.map((b) => (
+                            <option key={b.key} value={b.label}>
+                              {b.label} ({b.count} produk)
+                            </option>
+                          ))}
+                          <option value="__NEW__">+ Tambah Brand Baru</option>
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          required
+                          value={form.brand}
+                          onChange={(e) => setForm({ ...form, brand: e.target.value })}
+                          placeholder="Contoh: Nestle / Pampers"
+                          className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
+                        />
+                        {brandCatalogMeta.brands.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setBrandSelectMode('existing')}
+                            className="min-h-[44px] px-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+                          >
+                            Pilih Daftar
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Dynamic Category Selector grouped by Brand */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Kategori Produk *
+                    </label>
+                    <select
+                      value={form.categorySlug}
+                      onChange={(e) =>
+                        setForm({ ...form, categorySlug: e.target.value as CategorySlug })
+                      }
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm bg-white"
+                    >
+                      {modalBrandCategories.size > 0 ? (
+                        <>
+                          <optgroup label={`Kategori Produk Brand ${form.brand}`}>
+                            {CATEGORIES.filter((c) => modalBrandCategories.has(c.slug)).map((c) => (
+                              <option key={c.slug} value={c.slug}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Kategori Produk Lainnya">
+                            {CATEGORIES.filter((c) => !modalBrandCategories.has(c.slug)).map((c) => (
+                              <option key={c.slug} value={c.slug}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </>
+                      ) : (
+                        CATEGORIES.map((c) => (
+                          <option key={c.slug} value={c.slug}>
+                            {c.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Nama Produk *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      placeholder="Contoh: Lactogrow 3 Madu"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Varian
+                    </label>
+                    <input
+                      type="text"
+                      value={form.variant}
+                      onChange={(e) => setForm({ ...form, variant: e.target.value })}
+                      placeholder="Contoh: Tahap 1 / Size M"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Ukuran / Isi
+                    </label>
+                    <input
+                      type="text"
+                      value={form.sizeVolume}
+                      onChange={(e) => setForm({ ...form, sizeVolume: e.target.value })}
+                      placeholder="Contoh: 750 g / 150 ml"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Barcode (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.barcode}
+                      onChange={(e) => setForm({ ...form, barcode: e.target.value })}
+                      placeholder="Contoh: 8992696410121"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono"
+                    />
+                  </div>
                 </div>
+              </div>
+
+              {/* LANGKAH 2: UPLOAD FOTO PRODUK (MANUAL) */}
+              <div className="rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Camera className="w-4 h-4 text-[#1D63DC]" />
+                    2. Upload Foto Produk
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Unggah foto produk atau kemasan untuk tampilan katalog toko (juga dapat membantu
+                    saat Anda menekan tombol Bantuan AI).
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {(
                     [
-                      { key: 'primaryPhotoUrl', label: 'Foto Utama Produk' },
+                      { key: 'primaryPhotoUrl', label: 'Foto Utama Produk *' },
                       { key: 'frontPackagingUrl', label: 'Kemasan Depan (Opsional)' },
-                      { key: 'backPackagingUrl', label: 'Kemasan Belakang (Komposisi)' },
+                      { key: 'backPackagingUrl', label: 'Kemasan Belakang (Opsional)' },
                     ] as const
                   ).map((slot) => (
                     <div
                       key={slot.key}
-                      className="rounded-2xl border border-slate-200 p-3 space-y-2 bg-slate-50/60"
+                      className="rounded-2xl border border-slate-200 p-3 space-y-2 bg-white"
                     >
                       <p className="text-xs font-semibold text-slate-700">{slot.label}</p>
                       {form[slot.key] ? (
@@ -1707,16 +2573,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           src={form[slot.key]}
                           alt={slot.label}
                           referrerPolicy="no-referrer"
-                          className="w-full h-28 object-cover rounded-xl border border-slate-200 bg-white"
+                          className="w-full h-28 object-cover rounded-xl border border-slate-200 bg-slate-50"
                         />
                       ) : (
-                        <div className="w-full h-28 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-400 bg-white">
-                          Belum ada foto
+                        <div className="w-full h-28 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-400 bg-slate-50">
+                          Pilih / Upload Gambar
                         </div>
                       )}
-                      <label className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer">
+                      <label className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EBF3FE] border border-sky-200 hover:bg-[#DCEAFE] text-[#0F4C81] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
-                        Unggah Foto + Isi AI
+                        {form[slot.key] ? 'Ganti Gambar' : 'Upload Gambar'}
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp"
@@ -1733,112 +2599,76 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </div>
               </div>
 
-              {/* Layer 1: Main Info */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Kategori Produk *
-                  </label>
-                  <select
-                    value={form.categorySlug}
-                    onChange={(e) =>
-                      setForm({ ...form, categorySlug: e.target.value as CategorySlug })
-                    }
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm bg-white"
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c.slug} value={c.slug}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {/* LANGKAH 3: HARGA, PROMO / DISKON (% / NOMINAL RP) & STOK (ISI MANUAL) */}
+              <div className="bg-[#F8FBFE] rounded-2xl border border-sky-200/80 p-4 sm:p-5 space-y-4">
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  3. Harga Produk, Promo / Diskon &amp; Stok Toko (Isi Manual)
+                </h3>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nama Produk *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    placeholder="Contoh: Lactogen 1 Happynutri"
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Merek *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.brand}
-                    onChange={(e) => setForm({ ...form, brand: e.target.value })}
-                    placeholder="Contoh: Nestle"
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Varian
-                  </label>
-                  <input
-                    type="text"
-                    value={form.variant}
-                    onChange={(e) => setForm({ ...form, variant: e.target.value })}
-                    placeholder="Contoh: Tahap 1 / Size M"
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ukuran / Isi
-                  </label>
-                  <input
-                    type="text"
-                    value={form.sizeVolume}
-                    onChange={(e) => setForm({ ...form, sizeVolume: e.target.value })}
-                    placeholder="Contoh: 750 g / 150 ml"
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Barcode (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.barcode}
-                    onChange={(e) => setForm({ ...form, barcode: e.target.value })}
-                    placeholder="Contoh: 8992696410121"
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Layer 4: Store Price, Stock & AI Competitor Tier */}
-              <div className="bg-[#F8FBFE] rounded-2xl border border-slate-200 p-4 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Harga Jual Toko (Rp) *
+                      Harga Normal Produk (Rp) *
                     </label>
                     <input
                       type="number"
                       min={0}
                       required
-                      value={form.storePrice}
-                      onChange={(e) => setForm({ ...form, storePrice: e.target.value })}
-                      placeholder="118000"
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono bg-white"
+                      value={form.originalPrice}
+                      onChange={(e) => setForm({ ...form, originalPrice: e.target.value })}
+                      placeholder="125000"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono bg-white tabular-nums"
                     />
                   </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Promo / Diskon Produk (Persentase % atau Nominal Rp)
+                    </label>
+                    <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                      <div className="inline-flex rounded-xl border border-slate-300 bg-white p-1 shrink-0">
+                        {(
+                          [
+                            { key: 'none', label: 'Tanpa Promo' },
+                            { key: 'percent', label: 'Persen (%)' },
+                            { key: 'nominal', label: 'Nominal (Rp)' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                discountType: opt.key,
+                                discountValue: opt.key === 'none' ? '0' : prev.discountValue,
+                              }))
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              form.discountType === opt.key
+                                ? 'bg-[#1D63DC] text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {form.discountType !== 'none' && (
+                        <input
+                          type="number"
+                          min={0}
+                          max={form.discountType === 'percent' ? 100 : undefined}
+                          value={form.discountValue}
+                          onChange={(e) => setForm({ ...form, discountValue: e.target.value })}
+                          placeholder={form.discountType === 'percent' ? 'Contoh: 15' : 'Contoh: 15000'}
+                          className="flex-1 min-w-[110px] min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono bg-white tabular-nums"
+                        />
+                      )}
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Jumlah Stok Toko *
@@ -1850,9 +2680,29 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       value={form.stockQty}
                       onChange={(e) => setForm({ ...form, stockQty: e.target.value })}
                       placeholder="10"
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono bg-white"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono bg-white tabular-nums"
                     />
                   </div>
+                </div>
+
+                {/* Live Final Price Preview + Competitor Tier */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-sky-100">
+                  <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-500">
+                        Harga Akhir Tampil ke Konsumen
+                      </p>
+                      {modalDiscountAmount > 0 && (
+                        <p className="text-xs text-rose-700 font-medium">
+                          Potongan {formatRupiah(modalDiscountAmount)}
+                        </p>
+                      )}
+                    </div>
+                    <p className="font-mono text-xl font-bold text-[#0F4C81] tabular-nums">
+                      {formatRupiah(modalPricingPreview.storePrice)}
+                    </p>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Tier Harga Kompetitor (AI)
@@ -1874,7 +2724,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         type="button"
                         disabled={aiTierLoading}
                         onClick={handleClassifyTierAI}
-                        title="Cek klasifikasi Gold/Platinum/Premium dibanding harga kompetitor dengan Cloudflare Workers AI"
                         className="min-h-[44px] px-3 rounded-xl bg-white border border-sky-200 hover:bg-sky-50 text-[#1D63DC] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
                       >
                         {aiTierLoading ? (
@@ -1882,193 +2731,137 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         ) : (
                           <RefreshCw className="w-4 h-4" />
                         )}
-                        Cek AI
+                        Cek Tier
                       </button>
                     </div>
                   </div>
                 </div>
-
-                {form.competitorPriceNote && (
-                  <p className="text-xs text-slate-700 bg-white border border-sky-100 rounded-xl px-3 py-2 flex items-center gap-2">
-                    <TierBadgeIcon
-                      tier={(form.aiPriceTier || 'PLATINUM') as PriceTier}
-                      className="w-4 h-4 shrink-0"
-                    />
-                    <span>
-                      <strong>Analisis Harga Kompetitor AI:</strong> {form.competitorPriceNote}
-                    </span>
-                  </p>
-                )}
               </div>
 
-              {/* C.3 BANTUAN AI UNTUK DATA PRODUK */}
-              <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 space-y-3">
+              {/* LANGKAH 4: BANTUAN AI UNTUK KETERANGAN, ANJURAN USIA & BAHAN-BAHAN PRODUK */}
+              <div className="rounded-2xl border border-sky-200 bg-sky-50/40 p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-[#1D63DC]" />
-                      Bantuan Cloudflare Workers AI untuk Data Produk
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      4. Keterangan Produk, Anjuran Pemakaian Usia &amp; Bahan-Bahan Produk
                     </h3>
-                    <p className="text-xs text-slate-700 mt-0.5">
-                      Otomatis mengisi deskripsi singkat, komposisi bahan, spesifikasi, manfaat
-                      utama, petunjuk penggunaan, usia pengguna, sumber terpercaya, dan kelompok
-                      harga Gold/Platinum/Premium.
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Klik tombol <strong>Bantuan AI</strong> agar AI otomatis mengisi keterangan
+                      produk, anjuran usia pakai, dan bahan-bahan produk (Brand, Nama Produk,
+                      Harga &amp; Promo tidak diubah).
                     </p>
                   </div>
-
                   <button
                     type="button"
                     disabled={aiLookupLoading}
-                    onClick={() => runAILookupWithDraft(form, false)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() => runAILookupWithDraft(form)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 shadow-sm disabled:opacity-60"
                   >
                     {aiLookupLoading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        Workers AI Menganalisis...
-                      </>
+                      <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <>
-                        <Sparkles className="w-4 h-4" />
-                        Cari Info Produk dengan AI
-                      </>
+                      <Sparkles className="w-4 h-4" />
                     )}
+                    {aiLookupLoading ? 'AI Mengisi...' : 'Bantuan AI'}
                   </button>
                 </div>
 
-                {aiLookupResult && (
-                  <div className="bg-white rounded-xl border border-sky-200 p-4 space-y-3 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-semibold text-slate-900">
-                        Hasil Bantuan Cloudflare Workers AI telah diisikan ke semua kolom di bawah.
-                      </p>
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F4C81] bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-lg">
-                        <TierBadgeIcon
-                          tier={aiLookupResult.recommendedPriceTier}
-                          className="w-3.5 h-3.5"
-                        />
-                        Tier Kompetitor: {TIER_LABELS[aiLookupResult.recommendedPriceTier].label}
-                      </span>
-                    </div>
-                    <p className="text-slate-600">{aiLookupResult.missingFieldsNote}</p>
-
-                    {aiLookupResult.groundingUrls.length > 0 && (
-                      <div>
-                        <p className="font-semibold text-slate-700 mb-1">Sumber Referensi Web:</p>
-                        <ul className="space-y-1">
-                          {aiLookupResult.groundingUrls.slice(0, 4).map((g, idx) => (
-                            <li key={idx}>
-                              <a
-                                href={g.uri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[#1D63DC] hover:underline"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                                {g.title}
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    <label className="flex items-start gap-2.5 pt-2 border-t border-slate-100 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={aiApproved}
-                        onChange={(e) => setAiApproved(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 accent-[#1D63DC]"
-                      />
-                      <span className="font-semibold text-slate-900">
-                        Saya sudah memeriksa kesesuaian data AI dengan kemasan/sumber resmi dan
-                        menyetujui penyimpanan data ini.
-                      </span>
-                    </label>
+                {modalNotice && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs sm:text-sm flex items-center gap-2 ${
+                      modalNotice.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{modalNotice.text}</span>
                   </div>
                 )}
-              </div>
 
-              {/* Layer 2: Specs & Verified Info (Auto-filled by Gemini AI) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Deskripsi Singkat Produk
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.description}
-                    onChange={(e) => setForm({ ...form, description: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Komposisi / Bahan
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.composition}
-                    onChange={(e) => setForm({ ...form, composition: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Spesifikasi Produk
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.specifications}
-                    onChange={(e) => setForm({ ...form, specifications: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Manfaat Utama
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.benefits}
-                    onChange={(e) => setForm({ ...form, benefits: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Petunjuk Penggunaan
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.usageInstructions}
-                    onChange={(e) => setForm({ ...form, usageInstructions: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Rekomendasi Usia Penggunaan
+                      Bahan-Bahan Produk (Komposisi)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.composition}
+                      onChange={(e) => setForm({ ...form, composition: e.target.value })}
+                      placeholder="Diisi otomatis saat klik Bantuan AI..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Anjuran Pemakaian Usia
                     </label>
                     <input
                       type="text"
                       value={form.ageRecommendation}
                       onChange={(e) => setForm({ ...form, ageRecommendation: e.target.value })}
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm"
+                      placeholder="Contoh: Bayi 0-6 bulan / Anak 1-3 tahun"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white text-sm"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Sumber Informasi Terpercaya
+                      Keterangan / Deskripsi Produk
                     </label>
-                    <input
-                      type="text"
-                      value={form.verifiedSource}
-                      onChange={(e) => setForm({ ...form, verifiedSource: e.target.value })}
-                      placeholder="Contoh: Kemasan Resmi / BPOM"
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 text-sm"
+                    <textarea
+                      rows={2}
+                      value={form.description}
+                      onChange={(e) => setForm({ ...form, description: e.target.value })}
+                      placeholder="Keterangan singkat produk..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Spesifikasi Produk
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.specifications}
+                      onChange={(e) => setForm({ ...form, specifications: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Manfaat Utama
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.benefits}
+                      onChange={(e) => setForm({ ...form, benefits: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Petunjuk Penggunaan
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={form.usageInstructions}
+                        onChange={(e) => setForm({ ...form, usageInstructions: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Sumber Informasi
+                      </label>
+                      <input
+                        type="text"
+                        value={form.verifiedSource}
+                        onChange={(e) => setForm({ ...form, verifiedSource: e.target.value })}
+                        placeholder="Kemasan Resmi / AI"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2083,7 +2876,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingProduct}
+                  disabled={savingProduct || aiLookupLoading}
                   className="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Check className="w-4 h-4" />

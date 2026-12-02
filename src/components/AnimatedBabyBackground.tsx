@@ -43,20 +43,20 @@ export const AnimatedBabyBackground: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-0 pointer-events-none overflow-hidden select-none bg-gradient-to-br from-[#E7F3FF] via-[#FFFDF7] to-[#FFEFE7]"
+      className="fixed inset-0 z-0 pointer-events-none overflow-hidden select-none bg-gradient-to-b from-[#DFF0FF] via-[#F9FCFF] to-[#FFF2EE]"
       aria-hidden="true"
     >
       {/* Soft radial ambient nursery glows */}
       <div
-        className="absolute -top-24 -left-24 w-[420px] h-[420px] sm:w-[620px] sm:h-[620px] rounded-full opacity-55"
+        className="absolute -top-24 -left-24 w-[420px] h-[420px] sm:w-[620px] sm:h-[620px] rounded-full opacity-60"
         style={{
-          background: 'radial-gradient(circle, rgba(147, 197, 253, 0.42) 0%, rgba(147, 197, 253, 0) 70%)',
+          background: 'radial-gradient(circle, rgba(147, 197, 253, 0.45) 0%, rgba(147, 197, 253, 0) 70%)',
         }}
       />
       <div
-        className="absolute -bottom-28 -right-20 w-[440px] h-[440px] sm:w-[660px] sm:h-[660px] rounded-full opacity-55"
+        className="absolute -bottom-28 -right-20 w-[440px] h-[440px] sm:w-[660px] sm:h-[660px] rounded-full opacity-60"
         style={{
-          background: 'radial-gradient(circle, rgba(253, 213, 177, 0.44) 0%, rgba(253, 213, 177, 0) 70%)',
+          background: 'radial-gradient(circle, rgba(253, 213, 177, 0.48) 0%, rgba(253, 213, 177, 0) 70%)',
         }}
       />
 
@@ -67,7 +67,7 @@ export const AnimatedBabyBackground: React.FC = () => {
           alt=""
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-80 animate-baby-backdrop"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-70 animate-baby-backdrop"
         />
       )}
 
@@ -76,7 +76,7 @@ export const AnimatedBabyBackground: React.FC = () => {
         className="absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.56) 0%, rgba(255, 253, 249, 0.28) 58%, rgba(240, 248, 255, 0.16) 100%)',
+            'radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.62) 0%, rgba(247, 251, 255, 0.34) 58%, rgba(255, 244, 242, 0.24) 100%)',
         }}
       />
 

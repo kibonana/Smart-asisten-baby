@@ -130,6 +130,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [regName, setRegName] = useState('');
   const [regUserId, setRegUserId] = useState('');
   const [regPassword, setRegPassword] = useState('');
+  const [regOwnerUserId, setRegOwnerUserId] = useState('');
+  const [regOwnerPassword, setRegOwnerPassword] = useState('');
   const [regStep, setRegStep] = useState<PostPlanStep>('form');
   const [regSubmitting, setRegSubmitting] = useState(false);
   const [regCreatedStore, setRegCreatedStore] = useState<StoreAdminRecord | null>(null);
@@ -139,6 +141,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [renewName, setRenewName] = useState('');
   const [renewUserId, setRenewUserId] = useState('');
   const [renewPassword, setRenewPassword] = useState('');
+  const [renewOwnerUserId, setRenewOwnerUserId] = useState('');
+  const [renewOwnerPassword, setRenewOwnerPassword] = useState('');
   const [renewStep, setRenewStep] = useState<PostPlanStep>('form');
   const [renewSubmitting, setRenewSubmitting] = useState(false);
 
@@ -151,6 +155,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [editName, setEditName] = useState('');
   const [editUserId, setEditUserId] = useState('');
   const [editNewPassword, setEditNewPassword] = useState('');
+  const [editOwnerUserId, setEditOwnerUserId] = useState('');
+  const [editNewOwnerPassword, setEditNewOwnerPassword] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
   // Delete Consumer/Store Search & Confirmation
@@ -537,6 +543,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setRegName('');
     setRegUserId('');
     setRegPassword('');
+    setRegOwnerUserId('');
+    setRegOwnerPassword('');
     setRegCreatedStore(null);
     setRegStep('form');
     setShowRegisterForm(true);
@@ -548,7 +556,21 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     if (!regName.trim() || !regUserId.trim() || regPassword.trim().length < 4) {
       setNotice({
         type: 'err',
-        text: 'Nama toko, User ID toko, dan password pegawai (minimal 4 karakter) wajib diisi.',
+        text: 'Nama toko, User ID pegawai, dan password pegawai (minimal 4 karakter) wajib diisi.',
+      });
+      return;
+    }
+    if (!regOwnerUserId.trim() || regOwnerPassword.trim().length < 4) {
+      setNotice({
+        type: 'err',
+        text: 'User ID Menu Owner dan password Menu Owner (minimal 4 karakter) wajib diisi.',
+      });
+      return;
+    }
+    if (regUserId.trim().toLowerCase() === regOwnerUserId.trim().toLowerCase()) {
+      setNotice({
+        type: 'err',
+        text: 'User ID Menu Pegawai Toko dan User ID Menu Owner tidak boleh sama.',
       });
       return;
     }
@@ -571,6 +593,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           name: regName.trim(),
           userId: regUserId.trim(),
           staffPassword: regPassword.trim(),
+          ownerUserId: regOwnerUserId.trim(),
+          ownerPassword: regOwnerPassword.trim(),
           planId,
         }),
       });
@@ -666,6 +690,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setRenewName(store.name);
     setRenewUserId(store.userId);
     setRenewPassword('');
+    setRenewOwnerUserId(store.ownerUserId || '');
+    setRenewOwnerPassword('');
     setRenewStep('form');
     setNotice(null);
   };
@@ -673,11 +699,25 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const handleProceedToRenewPlan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!renewName.trim() || !renewUserId.trim()) {
-      setNotice({ type: 'err', text: 'Nama toko dan User ID toko wajib diisi.' });
+      setNotice({ type: 'err', text: 'Nama toko dan User ID pegawai wajib diisi.' });
       return;
     }
     if (renewPassword.trim() && renewPassword.trim().length < 4) {
       setNotice({ type: 'err', text: 'Password pegawai baru minimal 4 karakter.' });
+      return;
+    }
+    if (renewOwnerPassword.trim() && renewOwnerPassword.trim().length < 4) {
+      setNotice({ type: 'err', text: 'Password Menu Owner baru minimal 4 karakter.' });
+      return;
+    }
+    if (
+      renewOwnerUserId.trim() &&
+      renewUserId.trim().toLowerCase() === renewOwnerUserId.trim().toLowerCase()
+    ) {
+      setNotice({
+        type: 'err',
+        text: 'User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.',
+      });
       return;
     }
     setNotice(null);
@@ -699,6 +739,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           name: renewName.trim(),
           userId: renewUserId.trim(),
           newStaffPassword: renewPassword.trim() || undefined,
+          ownerUserId: renewOwnerUserId.trim(),
+          newOwnerPassword: renewOwnerPassword.trim() || undefined,
           planId,
         }),
       });
@@ -726,6 +768,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setEditName(store.name);
     setEditUserId(store.userId);
     setEditNewPassword('');
+    setEditOwnerUserId(store.ownerUserId || '');
+    setEditNewOwnerPassword('');
   };
 
   const handleSaveEditStore = async (e: React.FormEvent) => {
@@ -744,6 +788,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           name: editName.trim(),
           userId: editUserId.trim(),
           newStaffPassword: editNewPassword.trim() || undefined,
+          ownerUserId: editOwnerUserId.trim(),
+          newOwnerPassword: editNewOwnerPassword.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -1283,7 +1329,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        User ID Toko *
+                        User ID Menu Pegawai Toko *
                       </label>
                       <input
                         type="text"
@@ -1306,6 +1352,40 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                         placeholder="Minimal 4 karakter"
                         className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono"
                       />
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-sky-50/70 border border-sky-200 p-4 space-y-3">
+                    <p className="text-xs font-bold text-[#0F4C81]">
+                      Akun Khusus Menu Owner (Dashboard Pemilik Toko)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          User ID Menu Owner *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={regOwnerUserId}
+                          onChange={(e) => setRegOwnerUserId(e.target.value)}
+                          placeholder="Contoh: owner_ceria"
+                          className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Password Menu Owner *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={regOwnerPassword}
+                          onChange={(e) => setRegOwnerPassword(e.target.value)}
+                          placeholder="Minimal 4 karakter"
+                          className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -1382,7 +1462,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4">Nama Toko</th>
-                    <th className="py-3 px-4">User ID Pegawai</th>
+                    <th className="py-3 px-4">User ID Pegawai &amp; Owner</th>
                     <th className="py-3 px-4 text-right">Produk</th>
                     <th className="py-3 px-4">Status Langganan</th>
                     <th className="py-3 px-4">Status Iklan</th>
@@ -1407,7 +1487,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     stores.map((s) => (
                       <tr key={s.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-semibold text-slate-900">{s.name}</td>
-                        <td className="py-3 px-4 font-mono text-slate-700">{s.userId}</td>
+                        <td className="py-3 px-4 text-xs">
+                          <div className="font-mono text-slate-800">Pegawai: {s.userId}</div>
+                          <div className="font-mono text-[#0F4C81] mt-0.5">
+                            Owner: {s.ownerUserId || '-'}
+                          </div>
+                        </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                           {s.productCount}
                         </td>
@@ -1616,7 +1701,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        User ID Toko *
+                        User ID Menu Pegawai Toko *
                       </label>
                       <input
                         type="text"
@@ -1636,6 +1721,33 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                         onChange={(e) => setRenewPassword(e.target.value)}
                         placeholder="Kosongkan agar pakai password lama"
                         className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-2xl bg-sky-50/70 border border-sky-200 p-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        User ID Menu Owner
+                      </label>
+                      <input
+                        type="text"
+                        value={renewOwnerUserId}
+                        onChange={(e) => setRenewOwnerUserId(e.target.value)}
+                        placeholder="Contoh: owner_toko"
+                        className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Password Menu Owner Baru (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={renewOwnerPassword}
+                        onChange={(e) => setRenewOwnerPassword(e.target.value)}
+                        placeholder="Kosongkan agar pakai password lama"
+                        className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono"
                       />
                     </div>
                   </div>
@@ -1995,6 +2107,37 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     placeholder="Kosongkan jika tidak mengubah password"
                     className="w-full min-h-[44px] pl-9 pr-3 rounded-xl border border-slate-300 text-sm font-mono"
                   />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-3">
+                <p className="text-xs font-bold text-[#0F4C81]">Akses Menu Owner</p>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    User ID Menu Owner
+                  </label>
+                  <input
+                    type="text"
+                    value={editOwnerUserId}
+                    onChange={(e) => setEditOwnerUserId(e.target.value)}
+                    placeholder="Contoh: owner_toko"
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Atur Password Owner Baru (Opsional)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={editNewOwnerPassword}
+                      onChange={(e) => setEditNewOwnerPassword(e.target.value)}
+                      placeholder="Kosongkan jika tidak mengubah password"
+                      className="w-full min-h-[44px] pl-9 pr-3 rounded-xl border border-slate-300 text-sm font-mono"
+                    />
+                  </div>
                 </div>
               </div>
 

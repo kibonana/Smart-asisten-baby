@@ -9,6 +9,8 @@ export type CategorySlug =
 
 export type PriceTier = 'GOLD' | 'PLATINUM' | 'PREMIUM';
 
+export type DiscountType = 'none' | 'percent' | 'nominal';
+
 export type SubscriptionPlanId = '3_months' | '6_months' | '12_months';
 export type AdOwnerType = 'none' | 'store' | 'developer';
 
@@ -23,6 +25,7 @@ export interface SubscriptionPlanOption {
 export interface StorePublicInfo {
   id: number;
   userId: string;
+  ownerUserId?: string;
   name: string;
   isActive: boolean;
   isRegistered?: boolean;
@@ -122,6 +125,9 @@ export interface ProductRecord {
   frontPackagingUrl: string;
   backPackagingUrl: string;
   // Layer 4: Store Inventory & Pricing
+  originalPrice?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   storePrice: number;
   stockQty: number;
   // Computed display tier
@@ -166,6 +172,7 @@ export interface AIComparisonResult {
 export interface AIStaffLookupResult {
   name: string;
   brand: string;
+  categorySlug?: CategorySlug;
   variant: string;
   description: string;
   composition: string;
@@ -291,8 +298,10 @@ export interface DeveloperStoreBackupRow {
   id: number;
   store_code: string;
   user_id: string;
+  owner_user_id?: string;
   name: string;
   staff_password_hash: string;
+  owner_password_hash?: string;
   is_active: number;
   is_registered: number;
   subscription_plan: string | null;

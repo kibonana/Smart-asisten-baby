@@ -8,6 +8,16 @@ import type {
 } from '../src/types.ts';
 
 const DEFAULT_CLOUDFLARE_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const DEFAULT_CLOUDFLARE_VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
+const VALID_CATEGORY_SLUGS: CategorySlug[] = [
+  'susu-bayi',
+  'popok',
+  'skincare-bayi',
+  'botol-susu',
+  'dot-bayi',
+  'perlengkapan-makan',
+  'perlengkapan-ibu-bayi',
+];
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
 
@@ -126,13 +136,62 @@ function extractJsonObject(rawText: unknown): Record<string, any> | null {
   return null;
 }
 
-async function callCloudflareWorkersAI(
+function extractCloudflareErrorDetail(status: number, rawBody: string): string {
+  const trimmed = (rawBody || '').trim();
+  let message = '';
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
+        const firstErr = parsed.errors[0];
+        message = String(firstErr?.message || JSON.stringify(firstErr));
+      } else if (parsed?.error) {
+        message = String(parsed.error);
+      } else if (Array.isArray(parsed?.messages) && parsed.messages.length > 0) {
+        message = String(parsed.messages[0]);
+      }
+    } catch {
+      message = trimmed.slice(0, 220);
+    }
+  }
+  const cleanMsg = message.replace(/\s+/g, ' ').trim().slice(0, 220);
+  if (status > 0 && cleanMsg) return `HTTP ${status}: ${cleanMsg}`;
+  if (status > 0) return `HTTP ${status}`;
+  return cleanMsg || 'Koneksi ke Cloudflare Workers AI gagal.';
+}
+
+function formatCloudflareUserError(rawError: string): string {
+  const detail = (rawError || '').trim();
+  if (/401|403|Authentication|Unauthorized|Forbidden|Invalid access token/i.test(detail)) {
+    return `Autentikasi Cloudflare Workers AI gagal (${detail}). Periksa CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN.`;
+  }
+  if (/429|rate limit|too many requests|quota/i.test(detail)) {
+    return `Layanan Cloudflare Workers AI sedang sibuk / batas kuota tercapai (${detail}). Silakan coba lagi dalam beberapa detik.`;
+  }
+  if (/500|502|503|504|overloaded|unavailable|internal server error/i.test(detail)) {
+    return `Server Cloudflare Workers AI sedang sibuk/bermasalah sementara (${detail}). Silakan coba lagi dalam beberapa detik.`;
+  }
+  if (/timeout|timed out|abort/i.test(detail)) {
+    return `Permintaan ke layanan Cloudflare Workers AI melebihi batas waktu (${detail}). Silakan coba lagi.`;
+  }
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(detail)) {
+    return `Koneksi ke server Cloudflare Workers AI gagal (${detail}). Silakan coba lagi.`;
+  }
+  return `Layanan Cloudflare Workers AI sedang bermasalah (${detail}).`;
+}
+
+async function callCloudflareWorkersAIWithMeta(
   systemPrompt: string,
-  userPrompt: string
-): Promise<Record<string, any> | null> {
+  userPrompt: string,
+  timeoutMs = 7000
+): Promise<{ parsed: Record<string, any> | null; errorMessage?: string }> {
   const cfg = getCloudflareConfig();
   if (!cfg.configured) {
-    return null;
+    return {
+      parsed: null,
+      errorMessage:
+        'CLOUDFLARE_ACCOUNT_ID atau CLOUDFLARE_API_TOKEN belum terpasang atau tidak valid di environment variables server.',
+    };
   }
 
   // Model path segments are validated (starts with @cf/...); keep '/' intact per Cloudflare API URL
@@ -143,7 +202,7 @@ async function callCloudflareWorkersAI(
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai/run/${encodedModelPath}`;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 18000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(endpoint, {
@@ -158,32 +217,244 @@ async function callCloudflareWorkersAI(
           { role: 'user', content: userPrompt },
         ],
         temperature: 0.2,
-        max_tokens: 1800,
+        max_tokens: 1600,
       }),
       signal: controller.signal,
     });
 
+    const rawText = await res.text();
     if (!res.ok) {
-      // Quota limit (429), auth error, or upstream issue -> fallback gracefully
-      return null;
+      return {
+        parsed: null,
+        errorMessage: extractCloudflareErrorDetail(res.status, rawText),
+      };
     }
 
-    const payload = (await res.json()) as {
+    let payload: {
       success?: boolean;
+      errors?: Array<{ message?: string }>;
       result?: { response?: unknown };
     };
-
-    if (!payload?.success || payload.result?.response === undefined) {
-      return null;
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      return {
+        parsed: null,
+        errorMessage: 'Respons dari Cloudflare Workers AI bukan JSON yang valid.',
+      };
     }
 
-    return extractJsonObject(payload.result.response);
-  } catch {
-    return null;
+    if (!payload?.success || payload.result?.response === undefined) {
+      return {
+        parsed: null,
+        errorMessage: extractCloudflareErrorDetail(res.status, rawText),
+      };
+    }
+
+    const parsed = extractJsonObject(payload.result.response);
+    if (!parsed) {
+      return {
+        parsed: null,
+        errorMessage: 'Format jawaban AI belum sesuai struktur produk yang diharapkan.',
+      };
+    }
+    return { parsed };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+    return {
+      parsed: null,
+      errorMessage: isAbort
+        ? 'Request timeout ke Cloudflare Workers AI'
+        : String(err?.message || err || 'Gagal menghubungi Cloudflare Workers AI'),
+    };
   } finally {
     clearTimeout(timeout);
   }
 }
+
+async function callCloudflareWorkersAI(
+  systemPrompt: string,
+  userPrompt: string
+): Promise<Record<string, any> | null> {
+  const outcome = await callCloudflareWorkersAIWithMeta(systemPrompt, userPrompt, 4500);
+  return outcome.parsed;
+}
+
+async function callCloudflareVisionAI(
+  input: StaffLookupInput
+): Promise<{ parsed: Record<string, any> | null; errorMessage?: string }> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.configured) {
+    return {
+      parsed: null,
+      errorMessage:
+        'CLOUDFLARE_ACCOUNT_ID atau CLOUDFLARE_API_TOKEN belum terpasang atau tidak valid di environment variables server.',
+    };
+  }
+
+  const photoBase64 =
+    (input.primaryPhotoBase64 && input.primaryPhotoBase64.trim().length > 20
+      ? input.primaryPhotoBase64.trim()
+      : '') ||
+    (input.frontPackagingBase64 && input.frontPackagingBase64.trim().length > 20
+      ? input.frontPackagingBase64.trim()
+      : '') ||
+    (input.backPackagingBase64 && input.backPackagingBase64.trim().length > 20
+      ? input.backPackagingBase64.trim()
+      : '');
+  if (!photoBase64) {
+    return { parsed: null, errorMessage: 'Foto produk belum tersedia untuk dianalisis.' };
+  }
+
+  const mime =
+    input.primaryPhotoMime || input.frontPackagingMime || input.backPackagingMime || 'image/jpeg';
+  const dataUri = `data:${mime};base64,${photoBase64}`;
+
+  const rawVisionEnv = (process.env.CLOUDFLARE_VISION_MODEL || '').trim();
+  const visionModel =
+    /^[@a-zA-Z0-9._/-]{3,120}$/.test(rawVisionEnv) && !rawVisionEnv.includes('..')
+      ? rawVisionEnv
+      : DEFAULT_CLOUDFLARE_VISION_MODEL;
+
+  const runCfModel = async (modelId: string, bodyObj: unknown, timeoutMs = 15000) => {
+    const encodedModelPath = modelId
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai/run/${encodedModelPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(bodyObj),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        return { ok: false, status: res.status, text };
+      }
+      const payload = JSON.parse(text);
+      return { ok: Boolean(payload?.success), status: res.status, result: payload?.result, text };
+    } catch (e: any) {
+      const isAbort = e?.name === 'AbortError' || /abort/i.test(String(e?.message || ''));
+      return {
+        ok: false,
+        status: 0,
+        text: isAbort ? 'Request timeout ke Cloudflare Workers AI Vision' : String(e?.message || e),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const prompt = `Analisis foto produk bayi/ibu di Indonesia ini sesuai kemasan yang terlihat.
+Data tambahan: Nama="${input.name || '-'}", Brand="${input.brand || '-'}", Kategori="${input.categoryName || '-'}", Varian="${input.variant || '-'}".
+Jangan mengarang nomor BPOM atau angka fiktif. Balas HANYA 1 objek JSON valid Bahasa Indonesia dengan 6 kunci berikut:
+{"description":"keterangan ringkas produk (8-16 kata)","composition":"daftar bahan-bahan / komposisi / material utama produk","ageRecommendation":"anjuran pemakaian usia (contoh 0-6 bulan / 1-3 tahun)","specifications":"jenis & ukuran kemasan nyata / info bebas BPA","benefits":"manfaat utama produk","usageInstructions":"cara pakai atau penyajian singkat"}`;
+
+  const buildVisionPayload = () => ({
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: dataUri } },
+        ],
+      },
+    ],
+    temperature: 0.15,
+    max_tokens: 400,
+  });
+
+  // Cloudflare Vision Model (15s timeout, concise 400-token output for speed)
+  let r1 = await runCfModel(visionModel, buildVisionPayload(), 15000);
+
+  // Auto-accept Meta Llama 3.2 license prompt if required on first use
+  if (!r1.ok && /agree|license|5016/i.test(r1.text || '')) {
+    await runCfModel(visionModel, { prompt: 'agree' }, 4000);
+    r1 = await runCfModel(visionModel, buildVisionPayload(), 15000);
+  }
+
+  if (!r1.ok || r1.result?.response === undefined) {
+    return {
+      parsed: null,
+      errorMessage: extractCloudflareErrorDetail(r1.status, r1.text),
+    };
+  }
+
+  const rawVisionText =
+    typeof r1.result.response === 'string'
+      ? r1.result.response.trim()
+      : JSON.stringify(r1.result.response);
+
+  const directParsed = extractJsonObject(rawVisionText);
+  if (directParsed) {
+    return { parsed: directParsed };
+  }
+
+  // If Vision model returned Markdown/prose description instead of raw JSON, structure its real output via Cloudflare text model
+  if (rawVisionText.length > 10) {
+    const structured = await callCloudflareWorkersAIWithMeta(
+      'Ekstrak dan ubah deskripsi produk bayi berikut menjadi HANYA 1 objek JSON valid Bahasa Indonesia tanpa markdown. Jangan mengarang nomor BPOM.',
+      `Hasil pembacaan foto kemasan:
+"""
+${rawVisionText.slice(0, 1500)}
+"""
+Konteks toko: Kategori="${input.categoryName || '-'}", Nama="${input.name || '-'}", Brand="${input.brand || '-'}".
+Kembalikan JSON dengan kunci persis:
+{"description":"...","composition":"...","ageRecommendation":"...","specifications":"...","benefits":"...","usageInstructions":"..."}`,
+      6000
+    );
+    if (structured.parsed) {
+      return { parsed: structured.parsed };
+    }
+
+    const cleanLine = rawVisionText.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+    return {
+      parsed: {
+        description: cleanLine.slice(0, 180),
+      },
+    };
+  }
+
+  return {
+    parsed: null,
+    errorMessage: 'Model AI gambar tidak mengembalikan keterangan dari foto produk.',
+  };
+}
+
+function normalizeCategorySlug(raw: unknown, fallbackSlug?: CategorySlug): CategorySlug {
+  const val = String(raw || '').trim().toLowerCase() as CategorySlug;
+  if (VALID_CATEGORY_SLUGS.includes(val)) {
+    return val;
+  }
+  if (val.includes('susu') && !val.includes('botol')) return 'susu-bayi';
+  if (val.includes('popok') || val.includes('diaper') || val.includes('celana')) return 'popok';
+  if (val.includes('skin') || val.includes('sabun') || val.includes('lotion') || val.includes('bedak') || val.includes('minyak')) return 'skincare-bayi';
+  if (val.includes('botol')) return 'botol-susu';
+  if (val.includes('dot') || val.includes('teat') || val.includes('empeng')) return 'dot-bayi';
+  if (val.includes('makan') || val.includes('sendok') || val.includes('mangkuk') || val.includes('mpasi')) return 'perlengkapan-makan';
+  if (val.includes('ibu') || val.includes('asi') || val.includes('pompa') || val.includes('gendong')) return 'perlengkapan-ibu-bayi';
+  return fallbackSlug || 'susu-bayi';
+}
+
+function mapCategoryNameToSlug(categoryName: string): CategorySlug {
+  const lower = categoryName.toLowerCase();
+  if (lower.includes('botol')) return 'botol-susu';
+  if (lower.includes('dot')) return 'dot-bayi';
+  if (lower.includes('popok')) return 'popok';
+  if (lower.includes('skincare') || lower.includes('kulit')) return 'skincare-bayi';
+  if (lower.includes('makan')) return 'perlengkapan-makan';
+  if (lower.includes('ibu')) return 'perlengkapan-ibu-bayi';
+  return 'susu-bayi';
+}
+
+
 
 // --- RULE-BASED FALLBACK HELPERS ---
 
@@ -607,6 +878,12 @@ export async function compareProductsWithAI(
     return cached;
   }
 
+  if (!cfg.configured) {
+    throw new Error(
+      'Layanan Cloudflare Workers AI belum dikonfigurasi. Pastikan CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN sudah terpasang di environment variables server.'
+    );
+  }
+
   const systemPrompt = `Anda adalah Asisten Belanja Digital "Smart Baby Assistant" untuk toko perlengkapan bayi di Indonesia.
 Balas HANYA dengan satu objek JSON valid tanpa teks tambahan atau markdown.
 Gunakan HANYA data produk terverifikasi yang diberikan pengguna. Jangan mengarang komposisi, sertifikasi, ukuran, atau klaim yang tidak tertulis.
@@ -646,12 +923,26 @@ Kembalikan JSON persis dengan struktur kunci berikut:
   "requiresHealthcareConsultation": boolean
 }`;
 
-  const aiParsed = await callCloudflareWorkersAI(systemPrompt, userPrompt);
-  const fallback = buildRuleBasedComparison(products, priorities, customNeed);
+  const cfOutcome = await callCloudflareWorkersAIWithMeta(systemPrompt, userPrompt, 12000);
+  const aiParsed = cfOutcome.parsed;
 
+  if (
+    !aiParsed ||
+    (typeof aiParsed.summaryHeadline !== 'string' &&
+      typeof aiParsed.recommendationReason !== 'string' &&
+      typeof aiParsed.recommendedProductName !== 'string')
+  ) {
+    throw new Error(
+      formatCloudflareUserError(
+        cfOutcome.errorMessage || 'Layanan Cloudflare Workers AI tidak mengembalikan hasil perbandingan yang valid.'
+      )
+    );
+  }
+
+  const fallback = buildRuleBasedComparison(products, priorities, customNeed);
   let finalResult: AIComparisonResult = fallback;
 
-  if (aiParsed && typeof aiParsed.summaryHeadline === 'string') {
+  {
     const validIds = new Set(products.map((p) => p.id));
     const parsedRecId = Number(aiParsed.recommendedProductId);
     const matchedProduct =
@@ -694,7 +985,10 @@ Kembalikan JSON persis dengan struktur kunci berikut:
       : fallback.productBreakdowns;
 
     finalResult = {
-      summaryHeadline: aiParsed.summaryHeadline.trim() || fallback.summaryHeadline,
+      summaryHeadline:
+        typeof aiParsed.summaryHeadline === 'string' && aiParsed.summaryHeadline.trim()
+          ? aiParsed.summaryHeadline.trim()
+          : fallback.summaryHeadline,
       recommendedProductId: validIds.has(matchedProduct.id)
         ? matchedProduct.id
         : fallback.recommendedProductId,
@@ -748,10 +1042,19 @@ export async function lookupProductInfoWithAI(
   input: StaffLookupInput
 ): Promise<AIStaffLookupResult> {
   const cfg = getCloudflareConfig();
+  const photoSignature = crypto
+    .createHash('sha256')
+    .update(
+      `${input.primaryPhotoBase64 || ''}|${input.frontPackagingBase64 || ''}|${input.backPackagingBase64 || ''}`
+    )
+    .digest('hex')
+    .slice(0, 24);
+
   const cacheKey = crypto
     .createHash('sha256')
     .update(
       JSON.stringify({
+        provider: 'cloudflare-workers-ai',
         model: cfg.model,
         configured: cfg.configured,
         name: input.name.trim().toLowerCase(),
@@ -760,6 +1063,7 @@ export async function lookupProductInfoWithAI(
         categoryName: input.categoryName.trim().toLowerCase(),
         barcode: (input.barcode || '').trim(),
         storePrice: Number(input.storePrice) || 0,
+        photoSignature,
       })
     )
     .digest('hex');
@@ -769,89 +1073,100 @@ export async function lookupProductInfoWithAI(
     return cached;
   }
 
-  const fallback = buildRuleBasedStaffLookup(input);
+  if (!cfg.configured) {
+    throw new Error(
+      'Layanan Cloudflare Workers AI belum dikonfigurasi. Pastikan CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN sudah terpasang di environment variables server.'
+    );
+  }
 
-  // If no name or brand was supplied (e.g. photo-only upload without text hint),
-  // still call Cloudflare only if there's meaningful product text; otherwise return category-smart fallback cleanly
+  const fallbackSlug = mapCategoryNameToSlug(input.categoryName || '');
+  const fallback: AIStaffLookupResult = {
+    ...buildRuleBasedStaffLookup(input),
+    categorySlug: fallbackSlug,
+  };
+
+  const hasPhotos = Boolean(
+    (input.primaryPhotoBase64 && input.primaryPhotoBase64.length > 20) ||
+      (input.frontPackagingBase64 && input.frontPackagingBase64.length > 20) ||
+      (input.backPackagingBase64 && input.backPackagingBase64.length > 20)
+  );
   const hasTextHint = Boolean(input.name.trim() || input.brand.trim() || input.barcode?.trim());
-  if (!hasTextHint) {
-    setCached(staffLookupCache, cacheKey, fallback);
-    return fallback;
+
+  let aiParsed: Record<string, any> | null = null;
+  let apiErrorMessage: string | undefined;
+
+  if (hasPhotos) {
+    const cfVision = await callCloudflareVisionAI(input);
+    if (cfVision.parsed) {
+      aiParsed = cfVision.parsed;
+    } else if (cfVision.errorMessage) {
+      apiErrorMessage = cfVision.errorMessage;
+    }
   }
 
-  const priceContext =
-    input.storePrice && input.storePrice > 0
-      ? `Rp ${input.storePrice.toLocaleString('id-ID')}`
-      : 'Belum diisi (perkirakan posisi harga pasar Indonesia)';
+  if (!aiParsed && hasTextHint) {
+    const priceContext =
+      input.storePrice && input.storePrice > 0
+        ? `Rp ${input.storePrice.toLocaleString('id-ID')}`
+        : 'Belum diisi';
 
-  const systemPrompt = `Anda adalah asisten ahli katalog perlengkapan bayi di Indonesia.
-Balas HANYA dengan satu objek JSON valid berbahasa Indonesia tanpa markdown atau teks tambahan.
-Isi seluruh kolom secara jelas, objektif, dan sesuai standar produk resmi di Indonesia.`;
+    const systemPrompt = `Asisten cepat katalog perlengkapan bayi Indonesia. Balas HANYA 1 objek JSON valid singkat Bahasa Indonesia tanpa markdown. Jangan mengarang nomor BPOM.`;
 
-  const userPrompt = `Lengkapi informasi produk toko bayi berikut:
-- Nama Produk: ${input.name || '-'}
-- Merek: ${input.brand || '-'}
-- Varian: ${input.variant || 'Standar'}
-- Kategori: ${input.categoryName}
-- Barcode: ${input.barcode || '-'}
-- Harga Jual Toko: ${priceContext}
+    const userPrompt = `Lengkapi info produk bayi: Nama=${input.name || '-'}, Merek=${input.brand || '-'}, Varian=${input.variant || 'Standar'}, Kategori=${input.categoryName}, Barcode=${input.barcode || '-'}, Harga=${priceContext}.
+Kembalikan JSON dengan kunci persis: description, composition, specifications, benefits, usageInstructions, ageRecommendation.`;
 
-Kembalikan JSON dengan kunci persis:
-{
-  "name": "string",
-  "brand": "string",
-  "variant": "string",
-  "sizeVolume": "string ukuran/isi kemasan",
-  "description": "string ringkasan fungsi produk 1-2 kalimat",
-  "composition": "string kandungan bahan/material",
-  "specifications": "string detail kemasan, kapasitas, dan sertifikasi",
-  "benefits": "string manfaat utama",
-  "usageInstructions": "string cara pakai atau penyajian",
-  "ageRecommendation": "string rentang usia yang disarankan",
-  "verifiedSourceSummary": "string sumber resmi rujukan (misal BPOM / kemasan resmi)",
-  "recommendedPriceTier": "GOLD" | "PLATINUM" | "PREMIUM",
-  "competitorPriceNote": "string ringkasan posisi harga dibanding kompetitor kategori ini",
-  "missingFieldsNote": "string catatan verifikasi singkat untuk pegawai toko"
-}`;
-
-  const aiParsed = await callCloudflareWorkersAI(systemPrompt, userPrompt);
-
-  let finalResult: AIStaffLookupResult = fallback;
-
-  if (aiParsed) {
-    const cleanField = (val: unknown, fb: string): string => {
-      if (typeof val !== 'string') return fb;
-      const trimmed = val.trim();
-      return trimmed.length > 0 ? trimmed : fb;
-    };
-
-    finalResult = {
-      name: cleanField(aiParsed.name, fallback.name),
-      brand: cleanField(aiParsed.brand, fallback.brand),
-      variant: cleanField(aiParsed.variant, fallback.variant),
-      sizeVolume: cleanField(aiParsed.sizeVolume, fallback.sizeVolume),
-      description: cleanField(aiParsed.description, fallback.description),
-      composition: cleanField(aiParsed.composition, fallback.composition),
-      specifications: cleanField(aiParsed.specifications, fallback.specifications),
-      benefits: cleanField(aiParsed.benefits, fallback.benefits),
-      usageInstructions: cleanField(aiParsed.usageInstructions, fallback.usageInstructions),
-      ageRecommendation: cleanField(aiParsed.ageRecommendation, fallback.ageRecommendation),
-      officialPhotoUrl: '',
-      verifiedSourceSummary: cleanField(
-        aiParsed.verifiedSourceSummary,
-        fallback.verifiedSourceSummary
-      ),
-      recommendedPriceTier: aiParsed.recommendedPriceTier
-        ? normalizePriceTier(aiParsed.recommendedPriceTier)
-        : fallback.recommendedPriceTier,
-      competitorPriceNote: cleanField(
-        aiParsed.competitorPriceNote,
-        fallback.competitorPriceNote
-      ),
-      groundingUrls: [],
-      missingFieldsNote: cleanField(aiParsed.missingFieldsNote, fallback.missingFieldsNote),
-    };
+    const cfText = await callCloudflareWorkersAIWithMeta(systemPrompt, userPrompt, 8000);
+    if (cfText.parsed) {
+      aiParsed = cfText.parsed;
+    } else if (cfText.errorMessage) {
+      apiErrorMessage = apiErrorMessage
+        ? `${apiErrorMessage} | ${cfText.errorMessage}`
+        : cfText.errorMessage;
+    }
   }
+
+  if (!aiParsed) {
+    if (apiErrorMessage) {
+      throw new Error(formatCloudflareUserError(apiErrorMessage));
+    }
+    throw new Error(
+      'Layanan Cloudflare Workers AI tidak mengembalikan detail produk. Silakan periksa foto kemasan atau coba lagi.'
+    );
+  }
+
+  const cleanField = (val: unknown, fb: string): string => {
+    if (typeof val !== 'string') return fb;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : fb;
+  };
+
+  const resolvedCategory = normalizeCategorySlug(aiParsed.categorySlug, fallbackSlug);
+  const tierInfo = classifyTierByCategoryBenchmark(resolvedCategory, Number(input.storePrice) || 0);
+
+  const finalResult: AIStaffLookupResult = {
+    name: input.name.trim() || cleanField(aiParsed.name, fallback.name),
+    brand: input.brand.trim() || cleanField(aiParsed.brand, fallback.brand),
+    categorySlug: resolvedCategory,
+    variant: (input.variant || '').trim() || cleanField(aiParsed.variant, fallback.variant),
+    sizeVolume: cleanField(aiParsed.sizeVolume, fallback.sizeVolume),
+    description: cleanField(aiParsed.description, fallback.description),
+    composition: cleanField(aiParsed.composition, fallback.composition),
+    specifications: cleanField(aiParsed.specifications, fallback.specifications),
+    benefits: cleanField(aiParsed.benefits, fallback.benefits),
+    usageInstructions: cleanField(aiParsed.usageInstructions, fallback.usageInstructions),
+    ageRecommendation: cleanField(aiParsed.ageRecommendation, fallback.ageRecommendation),
+    officialPhotoUrl: '',
+    verifiedSourceSummary: 'Bantuan AI · Cloudflare Workers AI',
+    recommendedPriceTier: aiParsed.recommendedPriceTier
+      ? normalizePriceTier(aiParsed.recommendedPriceTier)
+      : tierInfo.tier,
+    competitorPriceNote: cleanField(aiParsed.competitorPriceNote, tierInfo.note),
+    groundingUrls: [],
+    missingFieldsNote: cleanField(
+      aiParsed.missingFieldsNote,
+      'Keterangan produk, anjuran usia, dan bahan produk terisi otomatis oleh Bantuan AI.'
+    ),
+  };
 
   setCached(staffLookupCache, cacheKey, finalResult);
   return finalResult;

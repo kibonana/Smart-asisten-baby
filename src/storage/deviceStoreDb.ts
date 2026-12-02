@@ -5,6 +5,7 @@ import type {
   BrandSalesSummary,
   CategorySlug,
   DashboardReport,
+  DiscountType,
   HomeAdsPayload,
   PriceTier,
   ProductRecord,
@@ -44,6 +45,7 @@ interface DeviceMetaRecord {
   };
   customBackgrounds?: Record<number, string>;
   offlineAuth?: OfflineAuthVerifier;
+  offlineOwnerAuth?: OfflineAuthVerifier;
   updatedAt: string;
 }
 
@@ -456,6 +458,89 @@ export async function verifyOfflineStoreLogin(
   return { ok: true, store };
 }
 
+export async function saveOfflineOwnerVerifier(
+  store: StorePublicInfo,
+  ownerUserId: string,
+  plainPassword: string
+): Promise<void> {
+  const cleanOwnerId = ownerUserId.trim() || store.ownerUserId?.trim() || '';
+  if (!cleanOwnerId || !plainPassword) return;
+  const randomBytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(randomBytes);
+  } else {
+    for (let i = 0; i < randomBytes.length; i += 1) {
+      randomBytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const salt = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const algo: 'pbkdf2' | 'iter-fnv' =
+    typeof crypto !== 'undefined' && Boolean(crypto.subtle) ? 'pbkdf2' : 'iter-fnv';
+  const hash = await computeSaltedVerifier(plainPassword, salt, algo);
+
+  const meta = await getDeviceMeta();
+  await saveDeviceMeta({
+    ...meta,
+    boundStoreId: store.id,
+    storeInfo: store,
+    offlineOwnerAuth: {
+      storeId: store.id,
+      userId: cleanOwnerId,
+      salt,
+      hash,
+      algo,
+    },
+  });
+}
+
+export async function verifyOfflineOwnerLogin(
+  userId: string,
+  password: string,
+  expectedStoreId?: number
+): Promise<{ ok: boolean; store?: StorePublicInfo; error?: string }> {
+  const meta = await getDeviceMeta();
+  const verifier = meta.offlineOwnerAuth;
+  const store = meta.storeInfo;
+  if (!verifier || !store || store.id !== verifier.storeId) {
+    return {
+      ok: false,
+      error: 'Perangkat sedang offline dan belum memiliki riwayat login Menu Owner di perangkat ini.',
+    };
+  }
+  if (expectedStoreId && store.id !== expectedStoreId) {
+    return {
+      ok: false,
+      error: 'User ID Owner bukan milik toko pada perangkat ini.',
+    };
+  }
+  if (verifier.userId.trim().toLowerCase() !== userId.trim().toLowerCase()) {
+    return {
+      ok: false,
+      error: 'User ID Owner tidak cocok dengan toko yang tersimpan di perangkat ini.',
+    };
+  }
+  const candidate = await computeSaltedVerifier(password, verifier.salt, verifier.algo);
+  if (candidate.length !== verifier.hash.length) {
+    return { ok: false, error: 'Password Owner salah.' };
+  }
+  let diff = 0;
+  for (let i = 0; i < candidate.length; i += 1) {
+    diff |= candidate.charCodeAt(i) ^ verifier.hash.charCodeAt(i);
+  }
+  if (diff !== 0) {
+    return { ok: false, error: 'Password Owner salah.' };
+  }
+  if (!store.isSubscriptionValid) {
+    return {
+      ok: false,
+      error: store.blockReason || 'Masa paket toko tidak aktif.',
+    };
+  }
+  return { ok: true, store };
+}
+
 export async function replaceDeviceProductRecord(
   oldLocalId: number,
   serverProduct: ProductRecord
@@ -572,8 +657,57 @@ export interface UpsertDeviceProductInput {
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
+  originalPrice?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   storePrice: number;
   stockQty: number;
+}
+
+export function computeClientDiscountedPricing(input: {
+  originalPrice?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  storePriceFallback?: number;
+}): {
+  originalPrice: number;
+  discountType: DiscountType;
+  discountValue: number;
+  storePrice: number;
+} {
+  const baseOriginal = Math.max(
+    0,
+    Math.round(Number(input.originalPrice ?? input.storePriceFallback ?? 0) || 0)
+  );
+  const rawType = input.discountType;
+  const discountType: DiscountType =
+    rawType === 'percent' || rawType === 'nominal' ? rawType : 'none';
+  const rawVal = Math.max(0, Math.round(Number(input.discountValue) || 0));
+
+  if (discountType === 'percent') {
+    const pct = Math.min(100, rawVal);
+    return {
+      originalPrice: baseOriginal,
+      discountType: pct > 0 ? 'percent' : 'none',
+      discountValue: pct,
+      storePrice: Math.max(0, Math.round((baseOriginal * (100 - pct)) / 100)),
+    };
+  }
+  if (discountType === 'nominal') {
+    const nom = Math.min(baseOriginal, rawVal);
+    return {
+      originalPrice: baseOriginal,
+      discountType: nom > 0 ? 'nominal' : 'none',
+      discountValue: nom,
+      storePrice: Math.max(0, baseOriginal - nom),
+    };
+  }
+  return {
+    originalPrice: baseOriginal,
+    discountType: 'none',
+    discountValue: 0,
+    storePrice: baseOriginal,
+  };
 }
 
 export async function upsertDeviceProduct(
@@ -588,6 +722,13 @@ export async function upsertDeviceProduct(
     existing?.id ??
     input.id ??
     Math.max(1000, Date.now(), ...existingList.map((p) => Number(p.id) || 0)) + 1;
+
+  const pricing = computeClientDiscountedPricing({
+    originalPrice: input.originalPrice,
+    discountType: input.discountType,
+    discountValue: input.discountValue,
+    storePriceFallback: input.storePrice,
+  });
 
   const record: ProductRecord = {
     id,
@@ -614,7 +755,10 @@ export async function upsertDeviceProduct(
     primaryPhotoUrl: input.primaryPhotoUrl.trim(),
     frontPackagingUrl: input.frontPackagingUrl.trim(),
     backPackagingUrl: input.backPackagingUrl.trim(),
-    storePrice: Math.max(0, Math.round(Number(input.storePrice) || 0)),
+    originalPrice: pricing.originalPrice,
+    discountType: pricing.discountType,
+    discountValue: pricing.discountValue,
+    storePrice: pricing.storePrice,
     stockQty: Math.max(0, Math.round(Number(input.stockQty) || 0)),
   };
 
@@ -628,7 +772,12 @@ export async function updateDeviceProductInventory(
   storeId: number,
   productId: number,
   storePrice: number,
-  stockQty: number
+  stockQty: number,
+  discountInput?: {
+    originalPrice?: number;
+    discountType?: DiscountType;
+    discountValue?: number;
+  }
 ): Promise<ProductRecord | null> {
   const db = await openDeviceDb();
   const txRead = db.transaction(STORE_PRODUCTS, 'readonly');
@@ -637,9 +786,19 @@ export async function updateDeviceProductInventory(
     | undefined;
   if (!existing || existing.storeId !== storeId) return null;
 
+  const pricing = computeClientDiscountedPricing({
+    originalPrice: discountInput?.originalPrice ?? storePrice,
+    discountType: discountInput?.discountType ?? 'none',
+    discountValue: discountInput?.discountValue ?? 0,
+    storePriceFallback: storePrice,
+  });
+
   const updated: ProductRecord = {
     ...existing,
-    storePrice: Math.max(0, Math.round(Number(storePrice) || 0)),
+    originalPrice: pricing.originalPrice,
+    discountType: pricing.discountType,
+    discountValue: pricing.discountValue,
+    storePrice: pricing.storePrice,
     stockQty: Math.max(0, Math.round(Number(stockQty) || 0)),
     updatedAt: new Date().toISOString(),
   };
