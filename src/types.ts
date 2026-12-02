@@ -5,7 +5,8 @@ export type CategorySlug =
   | 'botol-susu'
   | 'dot-bayi'
   | 'perlengkapan-makan'
-  | 'perlengkapan-ibu-bayi';
+  | 'perlengkapan-ibu-bayi'
+  | 'perlengkapan-jalan-bayi';
 
 export type PriceTier = 'GOLD' | 'PLATINUM' | 'PREMIUM';
 

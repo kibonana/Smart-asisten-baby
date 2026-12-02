@@ -17,6 +17,7 @@ const VALID_CATEGORY_SLUGS: CategorySlug[] = [
   'dot-bayi',
   'perlengkapan-makan',
   'perlengkapan-ibu-bayi',
+  'perlengkapan-jalan-bayi',
 ];
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
@@ -439,6 +440,16 @@ function normalizeCategorySlug(raw: unknown, fallbackSlug?: CategorySlug): Categ
   if (val.includes('botol')) return 'botol-susu';
   if (val.includes('dot') || val.includes('teat') || val.includes('empeng')) return 'dot-bayi';
   if (val.includes('makan') || val.includes('sendok') || val.includes('mangkuk') || val.includes('mpasi')) return 'perlengkapan-makan';
+  if (
+    val.includes('jalan') ||
+    val.includes('stroller') ||
+    val.includes('kereta') ||
+    val.includes('car seat') ||
+    val.includes('bepergian') ||
+    val.includes('travel')
+  ) {
+    return 'perlengkapan-jalan-bayi';
+  }
   if (val.includes('ibu') || val.includes('asi') || val.includes('pompa') || val.includes('gendong')) return 'perlengkapan-ibu-bayi';
   return fallbackSlug || 'susu-bayi';
 }
@@ -450,6 +461,9 @@ function mapCategoryNameToSlug(categoryName: string): CategorySlug {
   if (lower.includes('popok')) return 'popok';
   if (lower.includes('skincare') || lower.includes('kulit')) return 'skincare-bayi';
   if (lower.includes('makan')) return 'perlengkapan-makan';
+  if (lower.includes('jalan') || lower.includes('stroller') || lower.includes('bepergian')) {
+    return 'perlengkapan-jalan-bayi';
+  }
   if (lower.includes('ibu')) return 'perlengkapan-ibu-bayi';
   return 'susu-bayi';
 }
@@ -506,6 +520,9 @@ function classifyTierByCategoryBenchmark(
   } else if (cat.includes('makan')) {
     goldMax = 60000;
     platinumMax = 135000;
+  } else if (cat.includes('jalan') || cat.includes('stroller') || cat.includes('bepergian')) {
+    goldMax = 450000;
+    platinumMax = 1200000;
   } else if (cat.includes('ibu')) {
     goldMax = 90000;
     platinumMax = 190000;

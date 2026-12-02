@@ -41,6 +41,11 @@ export const CATEGORIES: CategoryInfo[] = [
     name: 'Perlengkapan Ibu dan Bayi',
     subtitle: 'Pompa ASI, kantong ASI & kebutuhan menyusui',
   },
+  {
+    slug: 'perlengkapan-jalan-bayi',
+    name: 'Perlengkapan Jalan Bayi',
+    subtitle: 'Stroller, car seat, gendongan & perlengkapan bepergian bayi',
+  },
 ];
 
 export const CATEGORY_MAP: Record<CategorySlug, CategoryInfo> = CATEGORIES.reduce(

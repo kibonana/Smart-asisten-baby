@@ -7,7 +7,11 @@ import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView, type BerandaFeatureIntent } from './components/LandingView';
-import { PastelBagHeartIcon, ScallopedCloudWave } from './components/MockupIcons';
+import {
+  LoginBabyFaceIcon,
+  PastelBagHeartIcon,
+  ScallopedCloudWave,
+} from './components/MockupIcons';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
 import { StaffPortalView } from './components/StaffPortalView';
@@ -82,7 +86,6 @@ export default function App() {
 
   const [view, setView] = useState<AppView>(() => (barcodeStoreId !== null ? 'landing' : 'login'));
   const [selectedStore, setSelectedStore] = useState<StorePublicInfo | null>(null);
-  const [lastBoundStoreName, setLastBoundStoreName] = useState<string | null>(null);
   const [initialDevToken, setInitialDevToken] = useState<string | null>(null);
   const [initialOwnerAuth, setInitialOwnerAuth] = useState<{
     store: StorePublicInfo;
@@ -212,7 +215,6 @@ export default function App() {
         }
         if (cancelled) return;
         if (resolvedStore.isRegistered) {
-          setLastBoundStoreName(resolvedStore.name);
           const bg = await getDeviceCustomBackground(resolvedStore.id).catch(() => '');
           if (!cancelled && bg) {
             setCustomBackgroundUrl(bg);
@@ -287,7 +289,6 @@ export default function App() {
         const latest = data.store as StorePublicInfo;
         await refreshBoundStoreInfo(latest);
         setSelectedStore(latest);
-        setLastBoundStoreName(latest.name);
       }
     } catch {
       // Keep local device store info if offline
@@ -386,23 +387,26 @@ export default function App() {
 
       {/* Top Navigation Bar (Hidden on startup login screen) */}
       {view !== 'login' && (
-        <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-sky-100 shadow-[0_2px_14px_rgba(110,165,220,0.10)]">
+        <header className="sticky top-0 z-30 bg-gradient-to-r from-[#DCEEFF]/95 via-[#EAF5FF]/95 to-[#E1F1FF]/95 backdrop-blur-md border-b border-[#CBE4FA] shadow-[0_2px_14px_rgba(110,165,220,0.12)]">
           <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
               onClick={() => setView('landing')}
-              className="text-left cursor-pointer shrink-0 min-w-0"
+              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer shrink-0 min-w-0"
             >
-              <span className="block font-display text-[17px] sm:text-xl font-extrabold tracking-tight text-[#16365D] whitespace-nowrap leading-tight">
-                {isBarcodeConsumerMode && selectedStore?.name
-                  ? selectedStore.name
-                  : 'Smart Baby Assistant'}
-              </span>
-              {isBarcodeConsumerMode && selectedStore?.name && (
-                <span className="block text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
-                  Smart Baby Assistant
+              <LoginBabyFaceIcon className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-xs" />
+              <div className="min-w-0">
+                <span className="block font-display text-[16px] sm:text-xl font-extrabold tracking-tight text-[#16365D] whitespace-nowrap leading-tight">
+                  {isBarcodeConsumerMode && selectedStore?.name
+                    ? selectedStore.name
+                    : 'Smart Baby Assistant'}
                 </span>
-              )}
+                {isBarcodeConsumerMode && selectedStore?.name && (
+                  <span className="block text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+                    Smart Baby Assistant
+                  </span>
+                )}
+              </div>
             </button>
 
             <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-semibold text-[#364D68] h-full">
@@ -586,10 +590,8 @@ export default function App() {
         {view === 'login' && !isBarcodeConsumerMode && (
           <InitialLoginView
             isOnline={isOnline}
-            lastBoundStoreName={lastBoundStoreName}
             onStoreLoginSuccess={(store, role, token) => {
               setSelectedStore(store);
-              setLastBoundStoreName(store.name);
               setSelectedProducts([]);
               setCartItems([]);
               setCustomerOrderInfo(null);
@@ -732,7 +734,6 @@ export default function App() {
             }}
             onStoreAuthenticated={(store) => {
               setSelectedStore(store);
-              setLastBoundStoreName(store.name);
               setSelectedProducts([]);
               setCartItems([]);
               setCustomerOrderInfo(null);
@@ -769,7 +770,6 @@ export default function App() {
                     seedFromServerIfEmpty: true,
                   });
                   setSelectedStore(bound);
-                  setLastBoundStoreName(bound.name);
                   if (!selectedStore || selectedStore.id !== bound.id) {
                     setSelectedProducts([]);
                     setCartItems([]);
@@ -788,7 +788,6 @@ export default function App() {
                     if (active) {
                       const bound = await bindDeviceToStore(active, { seedFromServerIfEmpty: true });
                       setSelectedStore(bound);
-                      setLastBoundStoreName(bound.name);
                     }
                   }
                 } catch {

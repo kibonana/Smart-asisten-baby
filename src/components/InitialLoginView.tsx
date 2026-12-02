@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, LogIn, User, WifiOff } from 'lucide-react';
+import { Eye, EyeOff, LogIn, User, WifiOff } from 'lucide-react';
 import {
   bindDeviceToStore,
   saveOfflineOwnerVerifier,
@@ -13,11 +13,15 @@ import {
   verifyOfflineDevLogin,
 } from '../storage/developerDeviceDb';
 import type { StorePublicInfo } from '../types';
-import { BabyMascotLogo } from './MockupIcons';
+import {
+  LoginBabyFaceIcon,
+  LoginCornerDecorations,
+  LoginFooterFlorals,
+  PastelPadlockIcon,
+} from './MockupIcons';
 
 interface InitialLoginViewProps {
   isOnline: boolean;
-  lastBoundStoreName?: string | null;
   onStoreLoginSuccess: (
     store: StorePublicInfo,
     role?: 'staff' | 'owner',
@@ -28,7 +32,6 @@ interface InitialLoginViewProps {
 
 export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   isOnline,
-  lastBoundStoreName,
   onStoreLoginSuccess,
   onDeveloperLoginSuccess,
 }) => {
@@ -182,114 +185,184 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   };
 
   return (
-    <main className="min-h-screen w-full flex items-center justify-center px-4 py-8 sm:px-6 lg:px-8">
-      <div className="w-full max-w-md bg-white/95 backdrop-blur-sm rounded-3xl border border-sky-200/80 shadow-xl overflow-hidden">
-        <div className="bg-gradient-to-br from-[#0F2744] via-[#133A63] to-[#0F4C81] text-white px-6 py-7 flex items-center gap-4">
-          <BabyMascotLogo className="w-14 h-14 shrink-0 drop-shadow-sm" />
-          <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight leading-tight">
-              Smart Baby Assistant
-            </h1>
-            <p className="text-xs sm:text-sm text-sky-200 mt-1">
-              Masuk untuk membuka aplikasi toko Anda
-            </p>
+    <main className="relative min-h-screen w-full flex items-center justify-center px-4 py-10 sm:px-6 lg:px-8 overflow-x-clip">
+      {/* Subtle sky clouds & bottom pastel toy car accents framing the login canvas */}
+      <div className="pointer-events-none select-none fixed inset-0 overflow-hidden" aria-hidden="true">
+        <svg
+          viewBox="0 0 180 86"
+          className="hidden sm:block absolute top-[4%] left-[4%] w-36 md:w-44 opacity-90 animate-baby-cloud"
+        >
+          <path
+            d="M36 68h104c16 0 28-10 28-23 0-12-10-21-24-23-5-12-18-20-34-20-15 0-28 8-33 19-3-1-7-2-11-2-15 0-28 10-28 23 0 1.4.2 2.8.5 4C19 47 10 55 10 66c0 1.2 12 2 26 2z"
+            fill="#FFFFFF"
+            fillOpacity="0.92"
+            stroke="#CBE6FA"
+            strokeWidth="2"
+          />
+        </svg>
+
+        <svg
+          viewBox="0 0 140 70"
+          className="hidden sm:block absolute top-[8%] right-[8%] w-28 md:w-36 opacity-85 animate-baby-cloud"
+          style={{ animationDelay: '-6s' }}
+        >
+          <path
+            d="M28 56h82c12 0 22-8 22-18 0-9-8-17-19-18-4-10-14-16-27-16-12 0-22 6-26 15-3-1-6-1.5-9-1.5-12 0-22 8-22 18.5 0 1 .1 2 .3 3C16 40 9 46.5 9 54.5c0 .8 9 1.5 19 1.5z"
+            fill="#FFFFFF"
+            fillOpacity="0.9"
+            stroke="#CBE6FA"
+            strokeWidth="1.8"
+          />
+        </svg>
+
+        {/* Bottom pastel toy car accents */}
+        <svg
+          viewBox="0 0 68 44"
+          className="absolute bottom-3 left-[6%] sm:left-[12%] w-14 sm:w-16 opacity-85 animate-baby-float-a"
+        >
+          <path d="M13 26l6-13c2-3.5 6-6 12-6h10c6 0 10 2.5 12 6l6 13z" fill="#FFB8C4" stroke="#75535B" strokeWidth="2" strokeLinejoin="round" />
+          <rect x="6" y="23" width="56" height="12" rx="5.5" fill="#FFA6B5" stroke="#75535B" strokeWidth="2" />
+          <rect x="21" y="12" width="12" height="9.5" rx="2.5" fill="#ECF7FF" stroke="#75535B" strokeWidth="1.5" />
+          <rect x="36" y="12" width="12" height="9.5" rx="2.5" fill="#ECF7FF" stroke="#75535B" strokeWidth="1.5" />
+          <circle cx="19" cy="36" r="6" fill="#64748B" stroke="#334155" strokeWidth="1.6" />
+          <circle cx="19" cy="36" r="2.2" fill="#E2E8F0" />
+          <circle cx="49" cy="36" r="6" fill="#64748B" stroke="#334155" strokeWidth="1.6" />
+          <circle cx="49" cy="36" r="2.2" fill="#E2E8F0" />
+        </svg>
+
+        <svg
+          viewBox="0 0 68 44"
+          className="absolute bottom-3 right-[6%] sm:right-[12%] w-14 sm:w-16 opacity-85 animate-baby-float-c"
+          style={{ animationDelay: '-2.5s' }}
+        >
+          <path d="M13 26l6-13c2-3.5 6-6 12-6h10c6 0 10 2.5 12 6l6 13z" fill="#FFE38A" stroke="#6E5A3E" strokeWidth="2" strokeLinejoin="round" />
+          <rect x="6" y="23" width="56" height="12" rx="5.5" fill="#FFD86B" stroke="#6E5A3E" strokeWidth="2" />
+          <rect x="21" y="12" width="12" height="9.5" rx="2.5" fill="#E8F6FF" stroke="#6E5A3E" strokeWidth="1.5" />
+          <rect x="36" y="12" width="12" height="9.5" rx="2.5" fill="#E8F6FF" stroke="#6E5A3E" strokeWidth="1.5" />
+          <circle cx="19" cy="36" r="6" fill="#64748B" stroke="#334155" strokeWidth="1.6" />
+          <circle cx="19" cy="36" r="2.2" fill="#E2E8F0" />
+          <circle cx="49" cy="36" r="6" fill="#64748B" stroke="#334155" strokeWidth="1.6" />
+          <circle cx="49" cy="36" r="2.2" fill="#E2E8F0" />
+        </svg>
+      </div>
+
+      {/* Main Baby-Themed Login Card Shell */}
+      <div className="relative w-full max-w-[420px] sm:max-w-md my-4">
+        <LoginCornerDecorations />
+
+        <div className="relative z-10 w-full bg-white/95 backdrop-blur-md rounded-[36px] border-2 border-white shadow-[0_18px_46px_rgba(110,165,220,0.24)] overflow-hidden">
+          {/* Pastel Sky-Blue Header with Cheerful Baby Avatar */}
+          <div className="relative bg-gradient-to-br from-[#D6EEFF] via-[#DCEEFF] to-[#C8E7FF] px-5 sm:px-7 py-6 sm:py-7 border-b border-[#CBE4FA]/80 flex items-center gap-4">
+            <LoginBabyFaceIcon className="w-16 h-16 sm:w-18 sm:h-18 shrink-0 drop-shadow-xs" />
+            <div className="min-w-0 pr-2">
+              <h1
+                className="font-display text-xl sm:text-2xl font-extrabold text-[#15253B] tracking-tight leading-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Smart Baby Assistant
+              </h1>
+              <p className="text-xs sm:text-sm font-medium text-[#2C3E55] mt-1 leading-snug">
+                Masuk untuk membuka aplikasi toko Anda
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="p-6 sm:p-8 space-y-5">
-          {!isOnline && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
-              <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-              <span>
-                Perangkat sedang <strong>offline</strong>. Anda tetap bisa masuk menggunakan User ID
-                &amp; Password toko atau Owner yang tersimpan di perangkat ini.
-              </span>
-            </div>
-          )}
-
-          {lastBoundStoreName && (
-            <div className="px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-100 text-xs text-[#0F4C81]">
-              Data terakhir tersimpan aman di perangkat untuk:{' '}
-              <strong className="font-semibold">{lastBoundStoreName}</strong>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm"
-            >
-              {errorMsg}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="startup-userid"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                User ID
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="startup-userid"
-                  type="text"
-                  value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
-                  placeholder="Masukkan User ID"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#1D63DC]/30 focus:border-[#1D63DC]"
-                  required
-                />
+          <div className="p-6 sm:p-8 pt-6 sm:pt-7 space-y-5 bg-gradient-to-b from-white via-white to-[#FFFDFB]">
+            {!isOnline && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>
+                  Perangkat sedang <strong>offline</strong>. Anda tetap bisa masuk menggunakan User
+                  ID &amp; Password toko atau Owner yang tersimpan di perangkat ini.
+                </span>
               </div>
-            </div>
+            )}
 
-            <div>
-              <label
-                htmlFor="startup-password"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+            {errorMsg && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium"
               >
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="startup-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Masukkan Password"
-                  autoComplete="current-password"
-                  className="w-full min-h-[48px] pl-10 pr-11 py-2.5 rounded-xl border border-slate-300 text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#1D63DC]/30 focus:border-[#1D63DC]"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label="Tampilkan atau sembunyikan password"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="startup-userid"
+                  className="block text-xs sm:text-sm font-bold text-[#1D2D44] mb-1.5 ml-1"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  User ID
+                </label>
+                <div className="relative flex items-center rounded-[22px] bg-white border-2 border-[#B7D7F6] shadow-[0_3px_10px_rgba(140,185,235,0.12)] focus-within:border-[#6EA8F5] focus-within:ring-4 focus-within:ring-[#B7D7F6]/40 transition-all">
+                  <User
+                    className="w-5 h-5 text-[#6A8CC7] absolute left-4 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="startup-userid"
+                    type="text"
+                    value={userId}
+                    onChange={(e) => setUserId(e.target.value)}
+                    placeholder="Masukkan User ID"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    className="w-full min-h-[50px] pl-12 pr-4 py-2.5 rounded-[20px] bg-transparent text-slate-900 placeholder:text-slate-500 font-sans text-sm sm:text-[15px] focus:outline-none focus-visible:outline-none"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="startup-password"
+                  className="block text-xs sm:text-sm font-bold text-[#1D2D44] mb-1.5 ml-1"
+                >
+                  Password
+                </label>
+                <div className="relative flex items-center rounded-[22px] bg-white border-2 border-[#F5CFC7] shadow-[0_3px_10px_rgba(235,175,165,0.12)] focus-within:border-[#EB9F91] focus-within:ring-4 focus-within:ring-[#F5CFC7]/40 transition-all">
+                  <PastelPadlockIcon className="w-5 h-5 absolute left-4 pointer-events-none" />
+                  <input
+                    id="startup-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Masukkan Password"
+                    autoComplete="current-password"
+                    className="w-full min-h-[50px] pl-12 pr-12 py-2.5 rounded-[20px] bg-transparent text-slate-900 placeholder:text-slate-500 text-sm sm:text-[15px] focus:outline-none focus-visible:outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label="Tampilkan atau sembunyikan password"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] rounded-full hover:bg-rose-50 flex items-center justify-center text-slate-600 cursor-pointer transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full min-h-[54px] px-6 py-3 rounded-full bg-gradient-to-b from-[#7AA5FA] via-[#638FF2] to-[#4F7BE8] hover:from-[#6B99F8] hover:via-[#5684EE] hover:to-[#4370DF] active:scale-[0.985] text-white font-display font-extrabold text-base inline-flex items-center justify-center gap-2.5 transition-all duration-150 cursor-pointer disabled:opacity-60 shadow-[0_10px_22px_rgba(95,138,242,0.34),inset_0_2px_0_rgba(255,255,255,0.45)]"
+                >
+                  <LogIn className="w-5 h-5 shrink-0" />
+                  <span>{loading ? 'Memverifikasi...' : 'Masuk'}</span>
                 </button>
               </div>
+            </form>
+
+            <div className="pt-1 space-y-1">
+              <p className="text-xs sm:text-[13px] text-[#3B4B5E] text-center leading-relaxed px-2">
+                Gunakan User ID dan Password menu Pegawai Toko atau akun Menu Owner dari pengembang.
+              </p>
+              <LoginFooterFlorals />
             </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full min-h-[50px] px-6 py-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 shadow-sm"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{loading ? 'Memverifikasi...' : 'Masuk'}</span>
-            </button>
-          </form>
-
-          <p className="text-xs text-slate-500 text-center leading-relaxed pt-1">
-            Gunakan User ID dan Password menu Pegawai Toko atau akun Menu Owner dari pengembang.
-          </p>
+          </div>
         </div>
       </div>
     </main>

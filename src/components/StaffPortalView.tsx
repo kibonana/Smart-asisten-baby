@@ -423,9 +423,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const availableCategoriesForSelectedBrand = useMemo(() => {
     if (selectedBrandFilter === 'ALL') {
-      return CATEGORIES.filter(
-        (c) => (brandCatalogMeta.allCategoryCounts.get(c.slug) || 0) > 0
-      ).map((c) => ({
+      return CATEGORIES.map((c) => ({
         ...c,
         count: brandCatalogMeta.allCategoryCounts.get(c.slug) || 0,
       }));

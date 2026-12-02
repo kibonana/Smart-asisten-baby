@@ -97,6 +97,7 @@ const VALID_CATEGORIES = new Set<CategorySlug>([
   'dot-bayi',
   'perlengkapan-makan',
   'perlengkapan-ibu-bayi',
+  'perlengkapan-jalan-bayi',
 ]);
 
 const VALID_PLANS = new Set<SubscriptionPlanId>(['3_months', '6_months', '12_months']);
@@ -109,6 +110,7 @@ const CATEGORY_LABELS: Record<CategorySlug, string> = {
   'dot-bayi': 'Dot Bayi',
   'perlengkapan-makan': 'Perlengkapan Makan Bayi',
   'perlengkapan-ibu-bayi': 'Perlengkapan Ibu dan Bayi',
+  'perlengkapan-jalan-bayi': 'Perlengkapan Jalan Bayi',
 };
 
 interface StaffRequest extends Request {

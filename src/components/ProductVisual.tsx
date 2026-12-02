@@ -82,6 +82,43 @@ function CategoryIllustrationSVG({ categorySlug }: { categorySlug: CategorySlug 
     );
   }
 
+  if (categorySlug === 'perlengkapan-jalan-bayi') {
+    return (
+      <svg
+        viewBox="0 0 120 120"
+        className="w-24 h-24 text-sky-700"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+      >
+        <circle cx="60" cy="60" r="52" fill="#E9F5FF" />
+        <path
+          d="M28 36h10l9 32h39l7-20H50"
+          stroke="#1D63DC"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M52 48V29c11 0 21 7 24 19H52z"
+          fill="#CFE5FA"
+          stroke="#1D63DC"
+          strokeWidth="3"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M47 68h39l-3.5 11H50.5L47 68z"
+          fill="#FFFFFF"
+          stroke="#1D63DC"
+          strokeWidth="3"
+          strokeLinejoin="round"
+        />
+        <circle cx="52" cy="87" r="7" fill="#FFFFFF" stroke="#1D63DC" strokeWidth="3.2" />
+        <circle cx="80" cy="87" r="7" fill="#FFFFFF" stroke="#1D63DC" strokeWidth="3.2" />
+      </svg>
+    );
+  }
+
   return (
     <svg
       viewBox="0 0 120 120"
