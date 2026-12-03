@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, LogIn, User, WifiOff } from 'lucide-react';
 import {
-  bindDeviceToStore,
   saveOfflineOwnerVerifier,
   saveOfflineStoreVerifier,
   verifyOfflineOwnerLogin,
@@ -12,26 +11,189 @@ import {
   saveOfflineDevVerifier,
   verifyOfflineDevLogin,
 } from '../storage/developerDeviceDb';
-import type { StorePublicInfo } from '../types';
+import { dataRepository } from '../services/dataRepository';
+import type { ProductRecord, StorePublicInfo } from '../types';
 import {
   LoginBabyFaceIcon,
   LoginCornerDecorations,
   LoginFooterFlorals,
   PastelPadlockIcon,
+  PastelSparkleKeyIcon,
 } from './MockupIcons';
 
 interface InitialLoginViewProps {
   isOnline: boolean;
+  sessionNotice?: string;
+  onClearSessionNotice?: () => void;
   onStoreLoginSuccess: (
     store: StorePublicInfo,
-    role?: 'staff' | 'owner',
+    role?: 'staff' | 'owner' | 'trial',
     token?: string
   ) => void;
   onDeveloperLoginSuccess: (devToken: string) => void;
 }
 
+function buildOfflineTrialStore(): StorePublicInfo {
+  const now = new Date();
+  const plusOneYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    id: 999901,
+    store_id: 999901,
+    name: 'Toko Trial Smart Baby',
+    userId: 'trial account',
+    ownerUserId: 'trial account',
+    subscriptionPlan: '12_months',
+    subscriptionEndAt: plusOneYear,
+    adMode: 'store',
+    adPlan: '12_months',
+    adEndAt: plusOneYear,
+    isActive: true,
+    isRegistered: false,
+    isTrial: true,
+    isSubscriptionValid: true,
+    isAdPackageValid: true,
+    blockReason: '',
+  };
+}
+
+function buildOfflineTrialProducts(storeId: number): ProductRecord[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 9901,
+      storeId,
+      store_id: storeId,
+      categorySlug: 'susu-bayi',
+      name: 'Lactogen 1 Gold Formula Bayi',
+      brand: 'Nestle',
+      variant: '0–6 Bulan',
+      sizeVolume: '750 g',
+      barcode: '8992696410121',
+      description: 'Susu formula bayi awal dengan probiotik L. reuteri, zat besi, dan prebiotik FOS/GOS.',
+      composition: 'Laktosa, minyak nabati, protein whey, DHA, ARA, L. reuteri, vitamin & mineral.',
+      specifications: 'Kemasan kotak 750 gram, usia 0–6 bulan.',
+      benefits: 'Membantu memenuhi kebutuhan nutrisi awal si kecil.',
+      usageInstructions: 'Larutkan 3 sendok takar ke dalam 90 ml air matang hangat.',
+      ageRecommendation: 'Bayi 0–6 bulan',
+      verifiedSource: 'Data Demo Trial',
+      aiVerified: true,
+      aiPriceTier: 'GOLD',
+      competitorPriceNote: 'Ekonomis di kelas susu bayi 750 g',
+      primaryPhotoUrl: '',
+      frontPackagingUrl: '',
+      backPackagingUrl: '',
+      originalPrice: 125000,
+      discountType: 'percent',
+      discountValue: 10,
+      storePrice: 112500,
+      stockQty: 14,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 9902,
+      storeId,
+      store_id: storeId,
+      categorySlug: 'susu-bayi',
+      name: 'Morinaga Chil-Mil PHP',
+      brand: 'Morinaga',
+      variant: '6–12 Bulan',
+      sizeVolume: '800 g',
+      barcode: '8992802410104',
+      description: 'Formula lanjutan dengan protein terhidrolisis parsial untuk bayi sensitif.',
+      composition: 'Whey terhidrolisis parsial, laktosa, AA, DHA, prebiotik GOS, nukleotida.',
+      specifications: 'Kaleng 800 gram, mudah larut.',
+      benefits: 'Ramah pencernaan bayi sensitif dan mendukung tumbuh kembang optimal.',
+      usageInstructions: 'Gunakan sendok takar bawaan dengan air matang hangat 70°C.',
+      ageRecommendation: 'Bayi 6–12 bulan',
+      verifiedSource: 'Data Demo Trial',
+      aiVerified: true,
+      aiPriceTier: 'PREMIUM',
+      competitorPriceNote: 'Varian sensitif kelas premium',
+      primaryPhotoUrl: '',
+      frontPackagingUrl: '',
+      backPackagingUrl: '',
+      originalPrice: 285000,
+      discountType: 'none',
+      discountValue: 0,
+      storePrice: 285000,
+      stockQty: 9,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 9903,
+      storeId,
+      store_id: storeId,
+      categorySlug: 'popok',
+      name: 'MamyPoko Royal Soft Pants M42',
+      brand: 'MamyPoko',
+      variant: 'Celana Size M',
+      sizeVolume: '42 pcs',
+      barcode: '8993189270019',
+      description: 'Popok celana berbahan kapas organik lembut dengan daya serap hingga 12 jam.',
+      composition: 'Pulp kayu lembut, lapisan kapas organik, gel penyerap super.',
+      specifications: 'Isi 42 lembar, ukuran M (7–12 kg), indikator pipis.',
+      benefits: 'Mencegah ruam popok dan menjaga kulit bayi tetap kering semalaman.',
+      usageInstructions: 'Ganti popok setiap 4–6 jam atau saat garis indikator berubah warna.',
+      ageRecommendation: 'Berat bayi 7–12 kg',
+      verifiedSource: 'Data Demo Trial',
+      aiVerified: true,
+      aiPriceTier: 'PLATINUM',
+      competitorPriceNote: 'Harga menengah untuk popok celana isi 42',
+      primaryPhotoUrl: '',
+      frontPackagingUrl: '',
+      backPackagingUrl: '',
+      originalPrice: 118000,
+      discountType: 'nominal',
+      discountValue: 12000,
+      storePrice: 106000,
+      stockQty: 20,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 9904,
+      storeId,
+      store_id: storeId,
+      categorySlug: 'botol-susu',
+      name: 'Pigeon Wide Neck PPSU SoftTouch',
+      brand: 'Pigeon',
+      variant: 'Botol Anti-Kolik',
+      sizeVolume: '240 ml',
+      barcode: '4902508003490',
+      description: 'Botol susu PPSU bebas BPA tahan panas dengan dot silikon peristaltik.',
+      composition: 'Polyphenylsulfone (PPSU) Food Grade, dot silikon lembut bebas BPA.',
+      specifications: 'Kapasitas 240 ml, tahan sterilisasi hingga 180°C.',
+      benefits: 'Mengurangi risiko kolik dan memudahkan transisi menyusui.',
+      usageInstructions: 'Cuci dan sterilkan botol serta dot selama 5 menit sebelum pemakaian.',
+      ageRecommendation: 'Bayi 3+ bulan',
+      verifiedSource: 'Data Demo Trial',
+      aiVerified: true,
+      aiPriceTier: 'PLATINUM',
+      competitorPriceNote: 'Pilihan utama kategori botol PPSU 240 ml',
+      primaryPhotoUrl: '',
+      frontPackagingUrl: '',
+      backPackagingUrl: '',
+      originalPrice: 149000,
+      discountType: 'none',
+      discountValue: 0,
+      storePrice: 149000,
+      stockQty: 12,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
 export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   isOnline,
+  sessionNotice = '',
+  onClearSessionNotice,
   onStoreLoginSuccess,
   onDeveloperLoginSuccess,
 }) => {
@@ -39,42 +201,55 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [trialLoading, setTrialLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performLogin = async (rawUserId: string, rawPassword: string, isTrialTrigger = false) => {
     setErrorMsg('');
+    onClearSessionNotice?.();
 
-    const cleanUserId = userId.trim();
-    if (!cleanUserId || !password) {
+    const cleanUserId = rawUserId.trim();
+    if (!cleanUserId || !rawPassword) {
       setErrorMsg('User ID dan password wajib diisi.');
       return;
     }
 
-    setLoading(true);
+    if (isTrialTrigger) {
+      setTrialLoading(true);
+    } else {
+      setLoading(true);
+    }
+
     try {
       if (isOnline) {
         try {
           let res = await fetch('/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: cleanUserId, password }),
+            body: JSON.stringify({ userId: cleanUserId, password: rawPassword }),
           });
           let data = await res.json();
 
-          // If server does not have this User ID yet (e.g. fresh server restart before Developer sync),
-          // check whether this browser's Developer DB or Device DB holds the registered store record
-          if (!res.ok && data?.code === 'USER_NOT_FOUND' && cleanUserId !== '280308') {
+          if (
+            !res.ok &&
+            data?.code === 'USER_NOT_FOUND' &&
+            cleanUserId !== '280308' &&
+            cleanUserId.toLowerCase() !== 'trial account'
+          ) {
             const devBackupRow = await findDevBackupRowByUserId(cleanUserId);
             if (devBackupRow) {
               res = await fetch('/api/auth/login', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ userId: cleanUserId, password, deviceBackupRow: devBackupRow }),
+                body: JSON.stringify({
+                  userId: cleanUserId,
+                  password: rawPassword,
+                  deviceBackupRow: devBackupRow,
+                }),
               });
               data = await res.json();
             } else {
-              const offlineStaffCheck = await verifyOfflineStoreLogin(cleanUserId, password).catch(
+              const offlineStaffCheck = await verifyOfflineStoreLogin(cleanUserId, rawPassword).catch(
                 () => ({
                   ok: false,
                   store: undefined,
@@ -83,7 +258,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
               const offlineOwnerCheck =
                 offlineStaffCheck.ok
                   ? { ok: false, store: undefined }
-                  : await verifyOfflineOwnerLogin(cleanUserId, password).catch(() => ({
+                  : await verifyOfflineOwnerLogin(cleanUserId, rawPassword).catch(() => ({
                       ok: false,
                       store: undefined,
                     }));
@@ -94,7 +269,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     userId: cleanUserId,
-                    password,
+                    password: rawPassword,
                     deviceStoreInfo: matchedStore,
                   }),
                 });
@@ -108,16 +283,28 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
           }
 
           if (data.role === 'developer' && data.token) {
-            await saveOfflineDevVerifier(password).catch(() => {});
+            await saveOfflineDevVerifier(rawPassword).catch(() => {});
             setPassword('');
             onDeveloperLoginSuccess(String(data.token));
             return;
           }
 
+          if (data.role === 'trial' && data.store) {
+            const trialStore = data.store as StorePublicInfo;
+            const boundStore = await dataRepository.bindActiveStore(trialStore, {
+              seedFromServerIfEmpty: true,
+            });
+            setPassword('');
+            onStoreLoginSuccess(boundStore, 'trial', String(data.token || ''));
+            return;
+          }
+
           if (data.role === 'staff' && data.store) {
             const store = data.store as StorePublicInfo;
-            const boundStore = await bindDeviceToStore(store, { seedFromServerIfEmpty: true });
-            await saveOfflineStoreVerifier(boundStore, password);
+            const boundStore = await dataRepository.bindActiveStore(store, {
+              seedFromServerIfEmpty: true,
+            });
+            await saveOfflineStoreVerifier(boundStore, rawPassword);
             setPassword('');
             onStoreLoginSuccess(boundStore, 'staff', String(data.token || ''));
             return;
@@ -125,8 +312,10 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
 
           if (data.role === 'owner' && data.store) {
             const store = data.store as StorePublicInfo;
-            const boundStore = await bindDeviceToStore(store, { seedFromServerIfEmpty: true });
-            await saveOfflineOwnerVerifier(boundStore, cleanUserId, password);
+            const boundStore = await dataRepository.bindActiveStore(store, {
+              seedFromServerIfEmpty: true,
+            });
+            await saveOfflineOwnerVerifier(boundStore, cleanUserId, rawPassword);
             setPassword('');
             onStoreLoginSuccess(boundStore, 'owner', String(data.token || ''));
             return;
@@ -134,7 +323,6 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
 
           throw new Error('Respons login tidak valid.');
         } catch (err: any) {
-          // Only fall back to offline verifier if this is a network/fetch error
           const isNetworkErr =
             err instanceof TypeError ||
             String(err?.message || '')
@@ -146,9 +334,29 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
         }
       }
 
+      // Offline fallback for Trial Account
+      if (cleanUserId.toLowerCase() === 'trial account' && rawPassword === '1111') {
+        const offlineTrialStore = buildOfflineTrialStore();
+        const boundStore = await dataRepository.bindActiveStore(offlineTrialStore, {
+          seedFromServerIfEmpty: false,
+        });
+        const existing = await dataRepository.listProducts(boundStore.id, {
+          includeInactive: true,
+        });
+        if (existing.length === 0) {
+          await dataRepository.syncProductsSnapshot(
+            boundStore.id,
+            buildOfflineTrialProducts(boundStore.id)
+          );
+        }
+        setPassword('');
+        onStoreLoginSuccess(boundStore, 'trial', 'offline-trial');
+        return;
+      }
+
       // Offline fallback for Developer account (only on devices where Developer has logged in)
       if (cleanUserId === '280308') {
-        const offlineDev = await verifyOfflineDevLogin(cleanUserId, password);
+        const offlineDev = await verifyOfflineDevLogin(cleanUserId, rawPassword);
         if (!offlineDev.ok) {
           throw new Error(offlineDev.error || 'Gagal masuk akun Pengembang dalam mode offline.');
         }
@@ -158,14 +366,14 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
       }
 
       // Offline / unreachable server fallback using device-stored salted PBKDF2 verifier
-      const offlineResult = await verifyOfflineStoreLogin(cleanUserId, password);
+      const offlineResult = await verifyOfflineStoreLogin(cleanUserId, rawPassword);
       if (offlineResult.ok && offlineResult.store) {
         setPassword('');
         onStoreLoginSuccess(offlineResult.store, 'staff', 'offline-staff');
         return;
       }
 
-      const offlineOwnerResult = await verifyOfflineOwnerLogin(cleanUserId, password);
+      const offlineOwnerResult = await verifyOfflineOwnerLogin(cleanUserId, rawPassword);
       if (offlineOwnerResult.ok && offlineOwnerResult.store) {
         setPassword('');
         onStoreLoginSuccess(offlineOwnerResult.store, 'owner', 'offline-owner');
@@ -181,8 +389,23 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
       setErrorMsg(err?.message || 'User ID atau password tidak sesuai.');
     } finally {
       setLoading(false);
+      setTrialLoading(false);
     }
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performLogin(userId, password, false);
+  };
+
+  const handleTrialLogin = async () => {
+    if (loading || trialLoading) return;
+    setUserId('trial account');
+    setPassword('1111');
+    await performLogin('trial account', '1111', true);
+  };
+
+  const isBusy = loading || trialLoading;
 
   return (
     <main className="relative min-h-screen w-full flex items-center justify-center px-4 py-10 sm:px-6 lg:px-8 overflow-x-clip">
@@ -273,8 +496,17 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                 <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
                 <span>
                   Perangkat sedang <strong>offline</strong>. Anda tetap bisa masuk menggunakan User
-                  ID &amp; Password toko atau Owner yang tersimpan di perangkat ini.
+                  ID &amp; Password toko, Owner, atau Trial Account.
                 </span>
+              </div>
+            )}
+
+            {sessionNotice && (
+              <div
+                role="status"
+                className="p-3.5 rounded-2xl bg-sky-50 border border-[#B7D7F6] text-[#153254] text-xs sm:text-sm font-medium"
+              >
+                {sessionNotice}
               </div>
             )}
 
@@ -344,14 +576,24 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                 </div>
               </div>
 
-              <div className="pt-1">
+              <div className="pt-1 space-y-3">
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={isBusy}
                   className="w-full min-h-[54px] px-6 py-3 rounded-full bg-gradient-to-b from-[#7AA5FA] via-[#638FF2] to-[#4F7BE8] hover:from-[#6B99F8] hover:via-[#5684EE] hover:to-[#4370DF] active:scale-[0.985] text-white font-display font-extrabold text-base inline-flex items-center justify-center gap-2.5 transition-all duration-150 cursor-pointer disabled:opacity-60 shadow-[0_10px_22px_rgba(95,138,242,0.34),inset_0_2px_0_rgba(255,255,255,0.45)]"
                 >
                   <LogIn className="w-5 h-5 shrink-0" />
                   <span>{loading ? 'Memverifikasi...' : 'Masuk'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleTrialLogin}
+                  className="w-full min-h-[54px] px-6 py-3 rounded-full bg-gradient-to-b from-[#F4F8FF] via-[#EBF2FF] to-[#DFE9FF] hover:from-[#ECF3FF] hover:via-[#E0EBFF] hover:to-[#D3E1FE] active:scale-[0.985] border-2 border-[#C7D9FA] text-[#1D2D44] font-display font-extrabold text-base inline-flex items-center justify-center gap-2.5 transition-all duration-150 cursor-pointer disabled:opacity-60 shadow-[0_6px_16px_rgba(130,165,235,0.20),inset_0_2px_0_rgba(255,255,255,0.85)]"
+                >
+                  <PastelSparkleKeyIcon className="w-6 h-6 shrink-0" />
+                  <span>{trialLoading ? 'Membuka Trial...' : 'Trial Account'}</span>
                 </button>
               </div>
             </form>

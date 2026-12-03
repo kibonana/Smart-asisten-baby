@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Loader2, Lock, LogOut, WifiOff } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Home,
+  Loader2,
+  Lock,
+  LogOut,
+  WifiOff,
+} from 'lucide-react';
 import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ComparisonResultView } from './components/ComparisonResultView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
@@ -9,30 +18,33 @@ import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView, type BerandaFeatureIntent } from './components/LandingView';
 import {
   LoginBabyFaceIcon,
+  NurseryBabyAvatar,
   PastelBagHeartIcon,
   ScallopedCloudWave,
 } from './components/MockupIcons';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
 import { StaffPortalView } from './components/StaffPortalView';
+import {
+  formatTrialCountdown,
+  TRIAL_SESSION_DURATION_MS,
+} from './components/TrialInfoBadge';
+import { VideoAdInterstitialModal } from './components/VideoAdInterstitialModal';
 import { AnimatedBabyBackground } from './components/AnimatedBabyBackground';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import {
-  bindDeviceToStore,
-  getDeviceCustomBackground,
-  getDeviceMeta,
   getHomeAdsForDevice,
-  hasDeviceSessionRated,
-  logDeviceActivity,
-  refreshBoundStoreInfo,
   revokeDeviceMediaUrls,
-  syncServerProductsToDevice,
 } from './storage/deviceStoreDb';
+import { dispatchLocalStoreSync, subscribeToStoreEvents } from './utils/storeSync';
 import type {
+  AdVideoRecord,
   CartItem,
   CustomerOrderInfo,
   HomeAdsPayload,
   ProductRecord,
+  SalesOrderRecord,
   StorePublicInfo,
 } from './types';
 
@@ -42,7 +54,9 @@ type AppView =
   | 'catalog'
   | 'compare'
   | 'checkout'
+  | 'post_order_wait'
   | 'rating'
+  | 'post_order_done'
   | 'staff'
   | 'developer';
 
@@ -91,6 +105,16 @@ export default function App() {
     store: StorePublicInfo;
     token: string;
   } | null>(null);
+  const [initialTrialAuth, setInitialTrialAuth] = useState<{
+    store: StorePublicInfo;
+    token: string;
+  } | null>(null);
+  const [isTrialMode, setIsTrialMode] = useState(false);
+  const [trialExpiresAt, setTrialExpiresAt] = useState<number | null>(null);
+  const [trialRemainingSec, setTrialRemainingSec] = useState<number>(
+    Math.floor(TRIAL_SESSION_DURATION_MS / 1000)
+  );
+  const [loginNotice, setLoginNotice] = useState('');
   const [barcodeBootLoading, setBarcodeBootLoading] = useState<boolean>(isBarcodeConsumerMode);
   const [barcodeBootError, setBarcodeBootError] = useState('');
 
@@ -102,6 +126,19 @@ export default function App() {
   const [alreadyRated, setAlreadyRated] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
   const [catalogIntent, setCatalogIntent] = useState<BerandaFeatureIntent | null>(null);
+
+  const [isPostOrderRatingFlow, setIsPostOrderRatingFlow] = useState(false);
+  const [postOrderWaitSec, setPostOrderWaitSec] = useState(5);
+  const [postOrderDoneSec, setPostOrderDoneSec] = useState(4);
+  const [adInterstitial, setAdInterstitial] = useState<{
+    open: boolean;
+    videos: AdVideoRecord[];
+    skipDelaySeconds: 5 | 10;
+    contextLabel: string;
+    mode: 'consumer_entry' | 'submit_order';
+    pendingTarget?: 'catalog' | 'compare';
+    pendingIntent?: BerandaFeatureIntent | null;
+  } | null>(null);
 
   const syncStoreBackground = useCallback(
     async (storeId: number, preferServer = false) => {
@@ -120,7 +157,7 @@ export default function App() {
         }
       }
       try {
-        const localBg = await getDeviceCustomBackground(storeId);
+        const localBg = await dataRepository.getCustomBackground(storeId);
         if (localBg) {
           setCustomBackgroundUrl(localBg);
           return;
@@ -155,7 +192,10 @@ export default function App() {
           if (!res.ok || !data?.store) {
             throw new Error(data?.error || 'Toko dari barcode ini tidak ditemukan.');
           }
-          const store = data.store as StorePublicInfo;
+          const store = normalizeStoreEntity(data.store as StorePublicInfo);
+          if (store.isTrial) {
+            throw new Error('Fitur barcode Orderan Prioritas terkunci pada mode Trial Account.');
+          }
           if (!cancelled) {
             setSelectedStore(store);
           }
@@ -166,8 +206,11 @@ export default function App() {
             if (prodRes.ok) {
               const prodData = await prodRes.json();
               if (Array.isArray(prodData.products)) {
-                await bindDeviceToStore(store, { seedFromServerIfEmpty: false });
-                await syncServerProductsToDevice(store.id, prodData.products as ProductRecord[]);
+                await dataRepository.bindActiveStore(store, { seedFromServerIfEmpty: false });
+                await dataRepository.syncProductsSnapshot(
+                  store.id,
+                  prodData.products as ProductRecord[]
+                );
               }
             }
           } catch {
@@ -178,9 +221,9 @@ export default function App() {
         } catch (err: any) {
           if (!cancelled) {
             // Offline fallback if same store was previously cached on this device
-            const meta = await getDeviceMeta().catch(() => null);
+            const meta = await dataRepository.getDeviceMeta().catch(() => null);
             if (meta?.storeInfo && meta.storeInfo.id === barcodeStoreId) {
-              setSelectedStore(meta.storeInfo);
+              setSelectedStore(normalizeStoreEntity(meta.storeInfo));
               await syncStoreBackground(meta.storeInfo.id, false);
             } else {
               setBarcodeBootError(
@@ -197,17 +240,21 @@ export default function App() {
       }
 
       // Normal app startup: read local device binding metadata so last store info persists across reboots
-      const meta = await getDeviceMeta().catch(() => null);
+      const meta = await dataRepository.getDeviceMeta().catch(() => null);
       if (cancelled) return;
       if (meta?.storeInfo) {
-        let resolvedStore = meta.storeInfo;
+        if (meta.storeInfo.isTrial) {
+          await dataRepository.clearTrialSession(meta.storeInfo.id).catch(() => {});
+          return;
+        }
+        let resolvedStore = normalizeStoreEntity(meta.storeInfo);
         try {
           const res = await fetch(`/api/stores/${meta.storeInfo.id}`);
           if (res.ok) {
             const data = await res.json();
             if (data?.store) {
-              resolvedStore = data.store as StorePublicInfo;
-              await refreshBoundStoreInfo(resolvedStore);
+              resolvedStore = normalizeStoreEntity(data.store as StorePublicInfo);
+              await dataRepository.refreshActiveStore(resolvedStore);
             }
           }
         } catch {
@@ -215,7 +262,7 @@ export default function App() {
         }
         if (cancelled) return;
         if (resolvedStore.isRegistered) {
-          const bg = await getDeviceCustomBackground(resolvedStore.id).catch(() => '');
+          const bg = await dataRepository.getCustomBackground(resolvedStore.id).catch(() => '');
           if (!cancelled && bg) {
             setCustomBackgroundUrl(bg);
           }
@@ -232,13 +279,13 @@ export default function App() {
   const loadHomeAds = useCallback(async () => {
     try {
       const payload = await getHomeAdsForDevice(selectedStore, {
-        preferServer: isBarcodeConsumerMode,
+        preferServer: isOnline,
       });
       setHomeAds(payload);
     } catch {
       setHomeAds(EMPTY_HOME_ADS);
     }
-  }, [selectedStore, isBarcodeConsumerMode]);
+  }, [selectedStore, isOnline]);
 
   useEffect(() => {
     loadHomeAds();
@@ -247,6 +294,14 @@ export default function App() {
     };
   }, [loadHomeAds]);
 
+  const activeVideoAds = useMemo(
+    () =>
+      [...homeAds.topVideos, ...homeAds.bottomVideos].sort(
+        (a, b) => a.slotNumber - b.slotNumber
+      ),
+    [homeAds.topVideos, homeAds.bottomVideos]
+  );
+
   useEffect(() => {
     if (!selectedStore?.id) {
       return;
@@ -254,10 +309,10 @@ export default function App() {
     syncStoreBackground(selectedStore.id, isBarcodeConsumerMode);
   }, [selectedStore?.id, isBarcodeConsumerMode, syncStoreBackground]);
 
-  // Log consumer session start in device IndexedDB
+  // Log consumer session start in device repository
   useEffect(() => {
     if (!selectedStore || !selectedStore.isSubscriptionValid) return;
-    logDeviceActivity(selectedStore.id, sessionId, 'app_session_start', null, {}).catch(() => {});
+    dataRepository.logActivity(selectedStore.id, sessionId, 'app_session_start', null, {}).catch(() => {});
   }, [selectedStore, sessionId]);
 
   useEffect(() => {
@@ -265,7 +320,8 @@ export default function App() {
       setAlreadyRated(false);
       return;
     }
-    hasDeviceSessionRated(selectedStore.id, sessionId)
+    dataRepository
+      .hasSessionRatedApp(selectedStore.id, sessionId)
       .then((rated) => setAlreadyRated(rated))
       .catch(() => {});
   }, [selectedStore, sessionId]);
@@ -286,14 +342,35 @@ export default function App() {
       if (!res.ok) return;
       const data = await res.json();
       if (data?.store) {
-        const latest = data.store as StorePublicInfo;
-        await refreshBoundStoreInfo(latest);
+        const latest = normalizeStoreEntity(data.store as StorePublicInfo);
+        await dataRepository.refreshActiveStore(latest);
         setSelectedStore(latest);
       }
     } catch {
       // Keep local device store info if offline
     }
   }, [selectedStore?.id]);
+
+  // Multi-device live SSE sync per active store_id
+  useEffect(() => {
+    const storeId = selectedStore?.id;
+    if (!storeId) return;
+
+    const unsubscribe = subscribeToStoreEvents(storeId, (ev) => {
+      dispatchLocalStoreSync(ev.topic, ev.storeId, ev.detail);
+      if (ev.topic === 'ads') {
+        void loadHomeAds();
+      } else if (ev.topic === 'background') {
+        void syncStoreBackground(storeId, true);
+      } else if (ev.topic === 'store') {
+        void refreshActiveStoreFromServer();
+      } else if (ev.topic === 'products') {
+        void dataRepository.listProducts(storeId, { preferServer: true }).catch(() => {});
+      }
+    });
+
+    return unsubscribe;
+  }, [selectedStore?.id, loadHomeAds, syncStoreBackground, refreshActiveStoreFromServer]);
 
   const handleToggleSelectProduct = (product: ProductRecord) => {
     setSelectedProducts((prev) => {
@@ -321,6 +398,7 @@ export default function App() {
       }
       return [...prev, { product, quantity: 1 }];
     });
+    setIsPostOrderRatingFlow(false);
     setView('checkout');
   };
 
@@ -341,36 +419,191 @@ export default function App() {
     setCartItems((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
-  const handleCompleteCheckoutToRating = useCallback(() => {
-    setCartItems([]);
-    setCustomerOrderInfo(null);
-    setView('rating');
-  }, []);
-
-  const handleResetKioskSession = () => {
+  const handleResetKioskSession = useCallback(() => {
     const nextSessionId = createSessionId();
     setSessionId(nextSessionId);
     setSelectedProducts([]);
     setCartItems([]);
     setCustomerOrderInfo(null);
     setAlreadyRated(false);
+    setIsPostOrderRatingFlow(false);
     setView('landing');
-  };
+  }, []);
+
+  const handleOrderSubmitted = useCallback(
+    (order: SalesOrderRecord) => {
+      setCartItems([]);
+      setCustomerOrderInfo(null);
+      setIsPostOrderRatingFlow(true);
+      if (alreadyRated) {
+        setSessionId(createSessionId());
+        setAlreadyRated(false);
+      }
+      if (selectedStore?.id) {
+        dispatchLocalStoreSync('orders', selectedStore.id, order.receiptNumber);
+      }
+      if (activeVideoAds.length > 0) {
+        setAdInterstitial({
+          open: true,
+          videos: activeVideoAds,
+          skipDelaySeconds: 10,
+          contextLabel: 'Iklan Setelah Submit Order · Terima kasih sudah berbelanja',
+          mode: 'submit_order',
+        });
+      } else {
+        setPostOrderWaitSec(5);
+        setView('post_order_wait');
+      }
+    },
+    [activeVideoAds, alreadyRated, selectedStore?.id]
+  );
+
+  const openConsumerMenuWithAd = useCallback(
+    (target: 'catalog' | 'compare', intent?: BerandaFeatureIntent | null) => {
+      if (!selectedStore || !selectedStore.isSubscriptionValid) {
+        setView('landing');
+        return;
+      }
+      setIsPostOrderRatingFlow(false);
+      const isEnteringConsumerFromOutside =
+        view !== 'catalog' && view !== 'compare' && view !== 'checkout';
+
+      if (isEnteringConsumerFromOutside && activeVideoAds.length > 0) {
+        setAdInterstitial({
+          open: true,
+          videos: activeVideoAds,
+          skipDelaySeconds: 5,
+          contextLabel: 'Iklan Pembuka Menu Konsumen',
+          mode: 'consumer_entry',
+          pendingTarget: target,
+          pendingIntent: intent ?? null,
+        });
+        return;
+      }
+
+      setCatalogIntent(intent ?? null);
+      setView(target);
+    },
+    [activeVideoAds, selectedStore, view]
+  );
+
+  const handleAdInterstitialComplete = useCallback(() => {
+    const current = adInterstitial;
+    setAdInterstitial(null);
+    if (!current) return;
+
+    if (current.mode === 'consumer_entry') {
+      setCatalogIntent(current.pendingIntent ?? null);
+      setView(current.pendingTarget || 'catalog');
+    } else if (current.mode === 'submit_order') {
+      setPostOrderWaitSec(5);
+      setView('post_order_wait');
+    }
+  }, [adInterstitial]);
+
+  // 5-second countdown (5 -> 1) on Waiting Screen before auto-opening Rating page
+  useEffect(() => {
+    if (view !== 'post_order_wait') return;
+    const timer = window.setInterval(() => {
+      setPostOrderWaitSec((prev) => {
+        if (prev <= 1) {
+          setView('rating');
+          return 1;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [view]);
+
+  // Auto-return to Beranda after displaying cashier info confirmation
+  useEffect(() => {
+    if (view !== 'post_order_done') return;
+    const timer = window.setInterval(() => {
+      setPostOrderDoneSec((prev) => {
+        if (prev <= 1) {
+          handleResetKioskSession();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [view, handleResetKioskSession]);
 
   const handleGuardConsumerNav = (targetView: 'catalog' | 'rating') => {
     if (!selectedStore || !selectedStore.isSubscriptionValid) {
       setView('landing');
       return;
     }
+    if (targetView === 'catalog') {
+      openConsumerMenuWithAd('catalog', null);
+      return;
+    }
+    setIsPostOrderRatingFlow(false);
     setView(targetView);
   };
 
+  const handleEndTrialSession = useCallback(
+    async (noticeMsg: string) => {
+      const trialStoreId = selectedStore?.isTrial ? selectedStore.id : undefined;
+      setIsTrialMode(false);
+      setTrialExpiresAt(null);
+      setTrialRemainingSec(Math.floor(TRIAL_SESSION_DURATION_MS / 1000));
+      setSelectedStore(null);
+      setSelectedProducts([]);
+      setCartItems([]);
+      setCustomerOrderInfo(null);
+      setInitialDevToken(null);
+      setInitialOwnerAuth(null);
+      setInitialTrialAuth(null);
+      setCustomBackgroundUrl('');
+      setHomeAds(EMPTY_HOME_ADS);
+      if (noticeMsg) {
+        setLoginNotice(noticeMsg);
+      }
+      setView('login');
+      await dataRepository.clearTrialSession(trialStoreId).catch(() => {});
+    },
+    [selectedStore]
+  );
+
+  // Automatic 15-minute Trial Account countdown & session expiration cleanup
+  useEffect(() => {
+    if (!isTrialMode || !trialExpiresAt) return;
+    const tick = () => {
+      const remaining = Math.ceil((trialExpiresAt - Date.now()) / 1000);
+      if (remaining <= 0) {
+        void handleEndTrialSession(
+          'Waktu sesi Trial Account (15 menit) telah berakhir. Data sesi trial dibersihkan, silakan masuk kembali.'
+        );
+        return;
+      }
+      setTrialRemainingSec(remaining);
+    };
+    tick();
+    const timerId = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timerId);
+  }, [isTrialMode, trialExpiresAt, handleEndTrialSession]);
+
+  // Ensure Developer view can never be accessed while Trial Mode is active
+  useEffect(() => {
+    if (isTrialMode && view === 'developer') {
+      setView('landing');
+    }
+  }, [isTrialMode, view]);
+
   const handleLogoutToLogin = () => {
+    if (isTrialMode) {
+      void handleEndTrialSession('');
+      return;
+    }
     setSelectedProducts([]);
     setCartItems([]);
     setCustomerOrderInfo(null);
     setInitialDevToken(null);
     setInitialOwnerAuth(null);
+    setInitialTrialAuth(null);
     setView('login');
   };
 
@@ -391,7 +624,10 @@ export default function App() {
           <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
-              onClick={() => setView('landing')}
+              onClick={() => {
+                setIsPostOrderRatingFlow(false);
+                setView('landing');
+              }}
               className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer shrink-0 min-w-0"
             >
               <LoginBabyFaceIcon className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-xs" />
@@ -412,7 +648,10 @@ export default function App() {
             <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-semibold text-[#364D68] h-full">
               <button
                 type="button"
-                onClick={() => setView('landing')}
+                onClick={() => {
+                  setIsPostOrderRatingFlow(false);
+                  setView('landing');
+                }}
                 className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   view === 'landing' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                 }`}
@@ -452,7 +691,10 @@ export default function App() {
               {!isBarcodeConsumerMode && (
                 <button
                   type="button"
-                  onClick={() => setView('staff')}
+                  onClick={() => {
+                    setIsPostOrderRatingFlow(false);
+                    setView('staff');
+                  }}
                   className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     view === 'staff' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
                   }`}
@@ -466,6 +708,18 @@ export default function App() {
             </nav>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {isTrialMode && (
+                <div
+                  role="timer"
+                  aria-live="off"
+                  title="Sisa waktu sesi Trial Account"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#EDF4FF] border border-[#BBD6FA] text-[#153254] text-xs font-mono font-bold tabular-nums shrink-0"
+                >
+                  <Clock className="w-3.5 h-3.5 text-[#1D63DC]" />
+                  <span>Trial {formatTrialCountdown(trialRemainingSec)}</span>
+                </div>
+              )}
+
               <div className="hidden sm:block">
                 <PWAInstallButton />
               </div>
@@ -484,20 +738,22 @@ export default function App() {
 
               {!isBarcodeConsumerMode && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setView('developer')}
-                    className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full ${
-                      view === 'developer'
-                        ? 'text-[#153254] bg-sky-100'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-sky-50'
-                    }`}
-                    title="Akses Pengembang (Terkunci)"
-                    aria-label="Akses Pengembang"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span className="hidden lg:inline">Pengembang</span>
-                  </button>
+                  {!isTrialMode && (
+                    <button
+                      type="button"
+                      onClick={() => setView('developer')}
+                      className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full ${
+                        view === 'developer'
+                          ? 'text-[#153254] bg-sky-100'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-sky-50'
+                      }`}
+                      title="Akses Pengembang (Terkunci)"
+                      aria-label="Akses Pengembang"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span className="hidden lg:inline">Pengembang</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -514,11 +770,24 @@ export default function App() {
             </div>
           </div>
 
+          {isTrialMode && (
+            <div className="sm:hidden flex items-center justify-center gap-1.5 px-3 py-1 bg-[#EDF4FF]/95 border-t border-[#CBE4FA] text-[11px] font-bold text-[#153254]">
+              <Clock className="w-3 h-3 text-[#1D63DC]" />
+              <span>Mode Trial Account · Sisa Waktu:</span>
+              <span className="font-mono tabular-nums text-[#1D63DC]">
+                {formatTrialCountdown(trialRemainingSec)}
+              </span>
+            </div>
+          )}
+
           {/* Mobile Quick Navigation Strip (Matches mockup sub-header with scalloped cloud active crest) */}
           <div className="flex md:hidden items-stretch justify-around border-t border-sky-100/80 bg-white/95 px-2 text-[13px] font-semibold text-[#2E4259]">
             <button
               type="button"
-              onClick={() => setView('landing')}
+              onClick={() => {
+                setIsPostOrderRatingFlow(false);
+                setView('landing');
+              }}
               className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
                 view === 'landing' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
               }`}
@@ -558,7 +827,10 @@ export default function App() {
             {!isBarcodeConsumerMode && (
               <button
                 type="button"
-                onClick={() => setView('staff')}
+                onClick={() => {
+                  setIsPostOrderRatingFlow(false);
+                  setView('staff');
+                }}
                 className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
                   view === 'staff' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
                 }`}
@@ -590,22 +862,46 @@ export default function App() {
         {view === 'login' && !isBarcodeConsumerMode && (
           <InitialLoginView
             isOnline={isOnline}
+            sessionNotice={loginNotice}
+            onClearSessionNotice={() => setLoginNotice('')}
             onStoreLoginSuccess={(store, role, token) => {
-              setSelectedStore(store);
+              const normalizedStore = normalizeStoreEntity(store);
+              setSelectedStore(normalizedStore);
               setSelectedProducts([]);
               setCartItems([]);
               setCustomerOrderInfo(null);
               setSessionId(createSessionId());
               setAlreadyRated(false);
-              if (role === 'owner' && token) {
-                setInitialOwnerAuth({ store, token });
+              setLoginNotice('');
+              if (role === 'trial' || normalizedStore.isTrial) {
+                setIsTrialMode(true);
+                setTrialExpiresAt(Date.now() + TRIAL_SESSION_DURATION_MS);
+                setTrialRemainingSec(Math.ceil(TRIAL_SESSION_DURATION_MS / 1000));
+                setInitialDevToken(null);
+                setInitialOwnerAuth(null);
+                setInitialTrialAuth({
+                  store: normalizedStore,
+                  token: token || 'trial-token',
+                });
+                setView('staff');
+              } else if (role === 'owner' && token) {
+                setIsTrialMode(false);
+                setTrialExpiresAt(null);
+                setInitialTrialAuth(null);
+                setInitialOwnerAuth({ store: normalizedStore, token });
                 setView('staff');
               } else {
+                setIsTrialMode(false);
+                setTrialExpiresAt(null);
+                setInitialTrialAuth(null);
                 setInitialOwnerAuth(null);
                 setView('landing');
               }
             }}
             onDeveloperLoginSuccess={(token) => {
+              setIsTrialMode(false);
+              setTrialExpiresAt(null);
+              setInitialTrialAuth(null);
               setInitialDevToken(token);
               setInitialOwnerAuth(null);
               setView('developer');
@@ -637,13 +933,13 @@ export default function App() {
             selectedStore={selectedStore}
             homeAds={homeAds}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
+            isTrialMode={isTrialMode}
             onSelectConsumer={(intent) => {
               if (intent === 'compare' && selectedProducts.length >= 2 && selectedStore?.isSubscriptionValid) {
-                setView('compare');
+                openConsumerMenuWithAd('compare', null);
                 return;
               }
-              setCatalogIntent(intent ?? null);
-              handleGuardConsumerNav('catalog');
+              openConsumerMenuWithAd('catalog', intent ?? null);
             }}
             onSelectStaff={() => {
               if (!selectedStore || !selectedStore.isSubscriptionValid) return;
@@ -657,6 +953,7 @@ export default function App() {
             store={selectedStore}
             sessionId={sessionId}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
+            isTrialMode={isTrialMode}
             initialIntent={catalogIntent}
             onClearIntent={() => setCatalogIntent(null)}
             selectedProducts={selectedProducts}
@@ -666,7 +963,10 @@ export default function App() {
             onStartAIComparison={() => setView('compare')}
             onBuyProduct={handleBuyProduct}
             onOpenCheckout={() => setView('checkout')}
-            onOpenRating={() => setView('rating')}
+            onOpenRating={() => {
+              setIsPostOrderRatingFlow(false);
+              setView('rating');
+            }}
             onBackHome={() => setView('landing')}
           />
         )}
@@ -675,11 +975,15 @@ export default function App() {
           <ComparisonResultView
             store={selectedStore}
             sessionId={sessionId}
+            isTrialMode={isTrialMode}
             selectedProducts={selectedProducts}
             onBackToCatalog={() => setView('catalog')}
             onRemoveProduct={handleToggleSelectProduct}
             onBuyProduct={handleBuyProduct}
-            onOpenRating={() => setView('rating')}
+            onOpenRating={() => {
+              setIsPostOrderRatingFlow(false);
+              setView('rating');
+            }}
           />
         )}
 
@@ -689,13 +993,52 @@ export default function App() {
             sessionId={sessionId}
             cartItems={cartItems}
             customerInfo={customerOrderInfo}
-            isPriorityOrderDefault={isBarcodeConsumerMode}
+            isPriorityOrderDefault={isBarcodeConsumerMode && !isTrialMode}
+            isTrialMode={isTrialMode}
             onSaveCustomerInfo={setCustomerOrderInfo}
             onUpdateQuantity={handleUpdateCartQuantity}
             onRemoveItem={handleRemoveCartItem}
             onAddMoreProducts={() => setView('catalog')}
-            onCompleteToRating={handleCompleteCheckoutToRating}
+            onOrderSubmitted={handleOrderSubmitted}
           />
+        )}
+
+        {view === 'post_order_wait' && selectedStore && (
+          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
+            <section className="rounded-[34px] bg-white/95 border-2 border-[#CBE4FA] p-3 shadow-[0_16px_42px_rgba(120,170,220,0.22)]">
+              <div className="rounded-[26px] border-2 border-dashed border-[#B7D7F2] bg-gradient-to-b from-[#F4FAFF] via-white to-[#FFF7F3] px-6 py-10 sm:px-10 sm:py-12 text-center space-y-6">
+                <NurseryBabyAvatar className="w-20 h-20 mx-auto drop-shadow-xs" />
+
+                <div className="space-y-2">
+                  <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    Orderan Berhasil Dikirim ke {selectedStore.name}
+                  </p>
+                  <h1
+                    className="font-display text-xl sm:text-2xl font-extrabold text-[#16365D] leading-snug max-w-lg mx-auto"
+                    style={{ textWrap: 'balance' }}
+                  >
+                    Sambil menunggu orderan kamu di siapkan, bantu rating aplikasi ini yuk.
+                  </h1>
+                </div>
+
+                <div className="flex flex-col items-center gap-2">
+                  <div
+                    role="timer"
+                    aria-live="polite"
+                    className="w-24 h-24 rounded-full bg-gradient-to-b from-[#FFE89E] via-[#FFDC7A] to-[#FFC95B] border-2 border-[#F3BD52] shadow-[0_10px_24px_rgba(245,180,65,0.32)] flex items-center justify-center"
+                  >
+                    <span className="font-display text-4xl font-black text-[#1D2D44] tabular-nums">
+                      {postOrderWaitSec}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-slate-500">
+                    Menuju halaman rating dalam {postOrderWaitSec} detik...
+                  </p>
+                </div>
+              </div>
+            </section>
+          </main>
         )}
 
         {view === 'rating' && selectedStore && selectedStore.isSubscriptionValid && (
@@ -704,10 +1047,56 @@ export default function App() {
             storeName={selectedStore.name}
             sessionId={sessionId}
             alreadyRated={alreadyRated}
-            onRatedSuccess={() => setAlreadyRated(true)}
-            onBackToCatalog={() => setView('catalog')}
+            isTrialMode={isTrialMode}
+            isPostOrderFlow={isPostOrderRatingFlow}
+            onRatedSuccess={() => {
+              setAlreadyRated(true);
+              dispatchLocalStoreSync('ratings', selectedStore.id);
+            }}
+            onPostOrderComplete={() => {
+              setIsPostOrderRatingFlow(false);
+              setPostOrderDoneSec(4);
+              setView('post_order_done');
+            }}
+            onBackToCatalog={() => {
+              setIsPostOrderRatingFlow(false);
+              setView('catalog');
+            }}
             onResetKioskSession={handleResetKioskSession}
           />
+        )}
+
+        {view === 'post_order_done' && selectedStore && (
+          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
+            <section className="rounded-[34px] bg-white/95 border-2 border-[#BFE4D3] p-3 shadow-[0_16px_42px_rgba(64,155,120,0.18)]">
+              <div className="rounded-[26px] border-2 border-dashed border-[#A7DEC3] bg-gradient-to-b from-[#F2FCF7] via-white to-[#F7FBFF] px-6 py-10 sm:px-10 sm:py-12 text-center space-y-6">
+                <div className="w-20 h-20 rounded-full bg-gradient-to-b from-[#DDF8EB] to-[#C2F0DA] border-2 border-[#98DFBE] flex items-center justify-center mx-auto shadow-xs">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-700" />
+                </div>
+
+                <div className="space-y-3">
+                  <h1
+                    className="font-display text-2xl sm:text-3xl font-extrabold text-[#16365D] leading-snug max-w-lg mx-auto"
+                    style={{ textWrap: 'balance' }}
+                  >
+                    Jika orderan sudah siap, nanti akan di infokan oleh kasir.
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-500 tabular-nums">
+                    Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleResetKioskSession}
+                  className="min-h-[48px] px-7 py-3 rounded-full bg-gradient-to-b from-[#5FA0F3] to-[#2F78E6] hover:brightness-[1.03] text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(47,120,230,0.28)]"
+                >
+                  <Home className="w-4 h-4 shrink-0" />
+                  <span>Kembali ke Beranda</span>
+                </button>
+              </div>
+            </section>
+          </main>
         )}
 
         {homeAds.banners.length > 0 &&
@@ -726,8 +1115,13 @@ export default function App() {
         {view === 'staff' && !isBarcodeConsumerMode && (
           <StaffPortalView
             selectedStore={selectedStore}
+            isTrialMode={isTrialMode}
             initialOwnerAuth={initialOwnerAuth}
-            onClearInitialOwnerAuth={() => setInitialOwnerAuth(null)}
+            initialTrialAuth={initialTrialAuth}
+            onClearInitialOwnerAuth={() => {
+              setInitialOwnerAuth(null);
+              setInitialTrialAuth(null);
+            }}
             onBackHome={() => {
               setInitialOwnerAuth(null);
               setView('landing');
@@ -745,7 +1139,7 @@ export default function App() {
           />
         )}
 
-        {view === 'developer' && !isBarcodeConsumerMode && (
+        {view === 'developer' && !isBarcodeConsumerMode && !isTrialMode && (
           <DeveloperPortalView
             initialDevToken={initialDevToken}
             onBackHome={() => {
@@ -766,7 +1160,7 @@ export default function App() {
                   !selectedStore.isRegistered ||
                   selectedStore.id === newlyRegisteredStore.id
                 ) {
-                  const bound = await bindDeviceToStore(newlyRegisteredStore, {
+                  const bound = await dataRepository.bindActiveStore(newlyRegisteredStore, {
                     seedFromServerIfEmpty: true,
                   });
                   setSelectedStore(bound);
@@ -786,7 +1180,7 @@ export default function App() {
                     const list = (data?.stores || []) as StorePublicInfo[];
                     const active = list.find((s) => s.isRegistered && s.isSubscriptionValid);
                     if (active) {
-                      const bound = await bindDeviceToStore(active, { seedFromServerIfEmpty: true });
+                      const bound = await dataRepository.bindActiveStore(active, { seedFromServerIfEmpty: true });
                       setSelectedStore(bound);
                     }
                   }
@@ -799,6 +1193,16 @@ export default function App() {
           />
         )}
       </div>
+
+      {adInterstitial?.open && (
+        <VideoAdInterstitialModal
+          open={adInterstitial.open}
+          videos={adInterstitial.videos}
+          skipDelaySeconds={adInterstitial.skipDelaySeconds}
+          contextLabel={adInterstitial.contextLabel}
+          onComplete={handleAdInterstitialComplete}
+        />
+      )}
     </div>
   );
 }

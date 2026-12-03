@@ -861,4 +861,35 @@ export const CatalogCardDecorations: React.FC<{ variant?: number }> = ({ variant
   );
 };
 
+/** Pastel star-and-key icon matching the Trial Account button mockup */
+export const PastelSparkleKeyIcon: React.FC<{ className?: string }> = ({
+  className = 'w-6 h-6',
+}) => (
+  <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
+    {/* Small twinkling gold star */}
+    <path
+      d="M7.5 4.5l1.1 2.4 2.6.4-1.9 1.8.5 2.6-2.3-1.2-2.3 1.2.5-2.6-1.9-1.8 2.6-.4z"
+      fill="#FFE074"
+      stroke="#3B4254"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+    />
+    {/* Key head */}
+    <circle cx="18" cy="11.5" r="4.5" fill="#E3EDFF" stroke="#2D3648" strokeWidth="1.7" />
+    <circle cx="18.6" cy="11" r="1.3" fill="#2D3648" />
+    {/* Key shaft & teeth */}
+    <path
+      d="M14.7 14.8l-6.2 6.2c-.5.5-.5 1.3 0 1.8.5.5 1.3.5 1.8 0l1.1-1.1 1.4 1.3 1.6-1.5-1.4-1.3 1-1 1.1 1.1 1.4-1.4-1.1-1.1 1.2-1.2"
+      stroke="#2D3648"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    {/* Tiny sparkle dots */}
+    <circle cx="12.5" cy="5" r="0.9" fill="#3B4254" />
+    <circle cx="23.5" cy="6.5" r="0.9" fill="#3B4254" />
+  </svg>
+);
+
+
 

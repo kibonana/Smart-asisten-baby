@@ -1,25 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Bluetooth,
-  CheckCircle2,
+  FileText,
   Loader2,
+  Lock,
   MessageCircle,
   Minus,
   Pencil,
   Plus,
-  Printer,
-  Receipt,
+  Send,
   ShoppingBag,
   Trash2,
   User,
 } from 'lucide-react';
 import { formatRupiah, PRIORITY_ORDER_FEE } from '../constants/categories';
-import type { CartItem, CustomerOrderInfo, StorePublicInfo } from '../types';
-import { saveDeviceSaleOrder } from '../storage/deviceStoreDb';
-import { connectAndPrintBluetoothReceipt } from '../utils/bluetoothPrinter';
+import { dataRepository } from '../services/dataRepository';
+import type { CartItem, CustomerOrderInfo, SalesOrderRecord, StorePublicInfo } from '../types';
 import { ProductVisual } from './ProductVisual';
+import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface CheckoutReceiptViewProps {
   store: StorePublicInfo;
@@ -27,16 +25,15 @@ interface CheckoutReceiptViewProps {
   cartItems: CartItem[];
   customerInfo: CustomerOrderInfo | null;
   isPriorityOrderDefault?: boolean;
+  isTrialMode?: boolean;
   onSaveCustomerInfo: (info: CustomerOrderInfo) => void;
   onUpdateQuantity: (productId: number, delta: number) => void;
   onRemoveItem: (productId: number) => void;
   onAddMoreProducts: () => void;
-  onCompleteToRating: () => void;
+  onOrderSubmitted?: (order: SalesOrderRecord) => void;
 }
 
-type PrintPhase = 'review' | 'connecting' | 'cancelled' | 'printing';
-
-function generateReceiptNumber(): string {
+function generateOrderNumber(): string {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
@@ -51,37 +48,41 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   cartItems,
   customerInfo,
   isPriorityOrderDefault = false,
+  isTrialMode = false,
   onSaveCustomerInfo,
   onUpdateQuantity,
   onRemoveItem,
   onAddMoreProducts,
-  onCompleteToRating,
+  onOrderSubmitted,
 }) => {
+  const priorityLocked = Boolean(isTrialMode || store.isTrial);
   const [nameInput, setNameInput] = useState(customerInfo?.customerName || '');
   const [whatsappInput, setWhatsappInput] = useState(customerInfo?.whatsappNumber || '');
+  const [noteInput, setNoteInput] = useState(customerInfo?.note || '');
   const [biodataError, setBiodataError] = useState('');
   const [editingBiodata, setEditingBiodata] = useState(!customerInfo);
-  const [isPriorityOrder, setIsPriorityOrder] = useState<boolean>(isPriorityOrderDefault);
+  const [isPriorityOrder, setIsPriorityOrder] = useState<boolean>(
+    priorityLocked ? false : isPriorityOrderDefault
+  );
+  const [priorityLockNotice, setPriorityLockNotice] = useState('');
 
-  const [printPhase, setPrintPhase] = useState<PrintPhase>('review');
-  const [statusMessage, setStatusMessage] = useState('');
-  const [printerName, setPrinterName] = useState('');
-  const [countdown, setCountdown] = useState<number>(4);
-  const receiptNumber = useMemo(() => generateReceiptNumber(), []);
-  const createdAt = useMemo(() => new Date(), []);
-  const redirectDoneRef = useRef(false);
-  const recordedSaleRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const orderNumber = useMemo(() => generateOrderNumber(), []);
 
   useEffect(() => {
-    if (isPriorityOrderDefault) {
+    if (priorityLocked) {
+      setIsPriorityOrder(false);
+    } else if (isPriorityOrderDefault) {
       setIsPriorityOrder(true);
     }
-  }, [isPriorityOrderDefault]);
+  }, [isPriorityOrderDefault, priorityLocked]);
 
   useEffect(() => {
     if (customerInfo) {
       setNameInput(customerInfo.customerName);
       setWhatsappInput(customerInfo.whatsappNumber);
+      setNoteInput(customerInfo.note || '');
       setEditingBiodata(false);
     } else {
       setEditingBiodata(true);
@@ -96,33 +97,11 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const priorityFee = cartItems.length > 0 && isPriorityOrder ? PRIORITY_ORDER_FEE : 0;
   const totalAmount = itemsSubtotal + priorityFee;
 
-  // Automatic 4-second countdown to Rating page while printing animation is active
-  useEffect(() => {
-    if (printPhase !== 'printing') return;
-    redirectDoneRef.current = false;
-    setCountdown(4);
-
-    const interval = setInterval(() => {
-      setCountdown((prev) => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-
-    const timer = setTimeout(() => {
-      if (!redirectDoneRef.current) {
-        redirectDoneRef.current = true;
-        onCompleteToRating();
-      }
-    }, 4000);
-
-    return () => {
-      clearInterval(interval);
-      clearTimeout(timer);
-    };
-  }, [printPhase, onCompleteToRating]);
-
   const handleBiodataSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameInput.trim();
     const cleanWa = whatsappInput.replace(/[^\d+]/g, '').trim();
+    const cleanNote = noteInput.trim().slice(0, 300);
 
     if (cleanName.length < 2) {
       setBiodataError('Nama konsumen wajib diisi.');
@@ -137,86 +116,52 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     onSaveCustomerInfo({
       customerName: cleanName,
       whatsappNumber: cleanWa,
+      note: cleanNote,
     });
     setEditingBiodata(false);
   };
 
-  const persistCompletedSale = () => {
-    if (recordedSaleRef.current || cartItems.length === 0) return;
-    recordedSaleRef.current = true;
+  const handleSubmitOrder = async () => {
+    if (cartItems.length === 0 || !customerInfo || submitting) return;
+    setSubmitting(true);
+    setSubmitError('');
 
-    const payload = {
-      storeId: store.id,
-      receiptNumber,
-      sessionId,
-      customerName: customerInfo?.customerName || '',
-      whatsappNumber: customerInfo?.whatsappNumber || '',
-      subtotalAmount: itemsSubtotal,
-      priorityFee,
-      totalAmount,
-      isPriorityOrder: priorityFee > 0,
-      createdAt: new Date().toISOString(),
-      items: cartItems.map((item) => ({
-        productId: item.product.id,
-        productName: item.product.name,
-        brand: (item.product.brand || '').trim() || 'Tanpa Merek',
-        categorySlug: item.product.categorySlug,
-        quantity: item.quantity,
-        unitPrice: item.product.storePrice,
-        lineTotal: item.product.storePrice * item.quantity,
-      })),
-    };
+    try {
+      const nowIso = new Date().toISOString();
+      const { order } = await dataRepository.submitConsumerOrder({
+        storeId: store.id,
+        store_id: store.id,
+        receiptNumber: orderNumber,
+        sessionId,
+        customerName: customerInfo.customerName,
+        whatsappNumber: customerInfo.whatsappNumber,
+        note: (customerInfo.note || noteInput || '').trim().slice(0, 300),
+        subtotalAmount: itemsSubtotal,
+        priorityFee,
+        totalAmount,
+        isPriorityOrder: priorityFee > 0,
+        createdAt: nowIso,
+        items: cartItems.map((item) => ({
+          productId: item.product.id,
+          productName: item.product.name,
+          brand: (item.product.brand || '').trim() || 'Tanpa Merek',
+          variant: (item.product.variant || '').trim(),
+          categorySlug: item.product.categorySlug,
+          quantity: item.quantity,
+          unitPrice: item.product.storePrice,
+          lineTotal: item.product.storePrice * item.quantity,
+        })),
+      });
 
-    saveDeviceSaleOrder(payload).catch(() => {});
-
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      fetch('/api/orders/record', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
+      onOrderSubmitted?.(order);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Gagal mengirim pesanan ke toko. Silakan coba lagi.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const startPrintingTransition = (msg: string, devName?: string) => {
-    persistCompletedSale();
-    setStatusMessage(msg);
-    setPrinterName(devName || '');
-    setPrintPhase('printing');
-  };
-
-  const handleCetakStruk = async () => {
-    if (cartItems.length === 0 || !customerInfo) return;
-    setPrintPhase('connecting');
-    setStatusMessage('Menyambungkan ke printer Bluetooth yang aktif...');
-
-    const res = await connectAndPrintBluetoothReceipt({
-      receiptNumber,
-      storeName: store.name,
-      customerName: customerInfo.customerName,
-      whatsappNumber: customerInfo.whatsappNumber,
-      createdAt,
-      items: cartItems,
-      subtotalAmount: itemsSubtotal,
-      priorityFee,
-      totalAmount,
-    });
-
-    if (res.mode === 'bluetooth') {
-      startPrintingTransition(res.message, res.deviceName);
-      return;
-    }
-
-    if (res.mode === 'cancelled') {
-      setStatusMessage(res.message);
-      setPrintPhase('cancelled');
-      return;
-    }
-
-    startPrintingTransition(res.message);
-  };
-
-  // STEP 1: Consumer Biodata Form (Nama Konsumen + Nomor WhatsApp -> Order Sekarang)
+  // STEP 1: Consumer Biodata Form (Nama Konsumen + Nomor WhatsApp + Catatan Opsional)
   if (editingBiodata || !customerInfo) {
     return (
       <main className="max-w-2xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
@@ -224,13 +169,13 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           <button
             type="button"
             onClick={onAddMoreProducts}
-            className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[48px] px-4 py-2.5 rounded-full bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-[#BBD9FA] text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             Kembali ke Katalog
           </button>
           <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#16365D]">
               Biodata Konsumen
             </h1>
             <p className="text-xs sm:text-sm text-slate-600">
@@ -239,9 +184,9 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           </div>
         </div>
 
-        <section className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm">
+        <section className="bg-white/95 rounded-[28px] border-2 border-[#CBE4FA] p-6 sm:p-8 shadow-[0_12px_32px_rgba(115,170,225,0.16)]">
           <div className="mb-6">
-            <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#16365D]">
               Isi Data Pemesan Sebelum Order
             </h2>
             <p className="text-sm text-slate-600 mt-1">
@@ -252,7 +197,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
           <form onSubmit={handleBiodataSubmit} className="space-y-4">
             {biodataError && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
+              <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm">
                 {biodataError}
               </div>
             )}
@@ -265,14 +210,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 Nama Konsumen
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <User className="w-4 h-4 text-[#5A97DA] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="biodata-nama"
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
                   placeholder="Contoh: Ibu Rina"
-                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-slate-900 text-sm sm:text-base"
+                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-2xl border border-[#C3DDF9] focus:border-[#4A96EB] focus:outline-none text-slate-900 text-sm sm:text-base bg-[#FBFDFF]"
                   required
                 />
               </div>
@@ -286,7 +231,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 Nomor WhatsApp
               </label>
               <div className="relative">
-                <MessageCircle className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <MessageCircle className="w-4 h-4 text-[#5A97DA] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="biodata-whatsapp"
                   type="tel"
@@ -294,43 +239,104 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   value={whatsappInput}
                   onChange={(e) => setWhatsappInput(e.target.value)}
                   placeholder="Contoh: 081234567890"
-                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono text-sm sm:text-base"
+                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-2xl border border-[#C3DDF9] focus:border-[#4A96EB] focus:outline-none text-slate-900 font-mono text-sm sm:text-base bg-[#FBFDFF]"
                   required
                 />
               </div>
             </div>
 
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setIsPriorityOrder((prev) => !prev)}
-                className={`w-full min-h-[52px] px-4 py-3 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                  isPriorityOrder
-                    ? 'bg-sky-50 border-[#1D63DC]'
-                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                }`}
+            <div>
+              <label
+                htmlFor="biodata-catatan"
+                className="block text-xs sm:text-sm font-semibold text-slate-700 mb-1.5"
               >
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-900">
-                    Orderan Prioritas
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Biaya tambahan persiapan lebih cepat · masuk ke rincian &amp; struk belanja
-                  </p>
+                Catatan untuk Pegawai Toko (Opsional)
+              </label>
+              <div className="relative">
+                <FileText className="w-4 h-4 text-[#5A97DA] absolute left-3.5 top-3.5 pointer-events-none" />
+                <textarea
+                  id="biodata-catatan"
+                  rows={2}
+                  value={noteInput}
+                  onChange={(e) => setNoteInput(e.target.value)}
+                  placeholder="Contoh: Bungkus kado / ambil di kasir depan"
+                  maxLength={300}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-[#C3DDF9] focus:border-[#4A96EB] focus:outline-none text-slate-900 text-sm bg-[#FBFDFF]"
+                />
+              </div>
+            </div>
+
+            <div className="pt-1 space-y-2">
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-disabled={priorityLocked}
+                  onClick={() => {
+                    if (priorityLocked) {
+                      setPriorityLockNotice(
+                        'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
+                      );
+                      return;
+                    }
+                    setPriorityLockNotice('');
+                    setIsPriorityOrder((prev) => !prev);
+                  }}
+                  className={`w-full min-h-[52px] pl-4 pr-10 py-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                    priorityLocked
+                      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                      : isPriorityOrder
+                        ? 'bg-sky-50 border-[#1D63DC] cursor-pointer'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100 cursor-pointer'
+                  }`}
+                >
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    {priorityLocked && <Lock className="w-4 h-4 text-slate-400 shrink-0" />}
+                    <div>
+                      <p
+                        className={`text-sm font-bold ${
+                          priorityLocked ? 'text-slate-500' : 'text-slate-900'
+                        }`}
+                      >
+                        Orderan Prioritas {priorityLocked ? '(Terkunci)' : ''}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {priorityLocked
+                          ? 'Terkunci pada mode Trial Account'
+                          : 'Biaya tambahan persiapan lebih cepat · tercatat pada pesanan toko'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs sm:text-sm font-bold text-[#0F4C81] tabular-nums shrink-0">
+                    {priorityLocked ? (
+                      <Lock className="w-4 h-4 text-slate-400" />
+                    ) : isPriorityOrder ? (
+                      `+${formatRupiah(PRIORITY_ORDER_FEE)}`
+                    ) : (
+                      'Aktifkan (+Rp 10.000)'
+                    )}
+                  </span>
+                </button>
+                <TrialInfoBadge enabled={priorityLocked} featureKey="priority_order" />
+              </div>
+
+              {priorityLockNotice && (
+                <div
+                  role="status"
+                  className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                  <span>{priorityLockNotice}</span>
                 </div>
-                <span className="font-mono text-xs sm:text-sm font-bold text-[#0F4C81] tabular-nums shrink-0">
-                  {isPriorityOrder ? `+${formatRupiah(PRIORITY_ORDER_FEE)}` : 'Aktifkan (+Rp 10.000)'}
-                </span>
-              </button>
+              )}
             </div>
 
             <div className="pt-2">
               <button
                 type="submit"
-                className="w-full min-h-[52px] px-6 py-3.5 rounded-2xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-bold text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+                className="w-full min-h-[52px] px-6 py-3.5 rounded-full bg-gradient-to-b from-[#6FAEF6] to-[#3B82F6] hover:brightness-[1.03] text-white font-display font-bold text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_18px_rgba(59,130,246,0.28)]"
               >
                 <ShoppingBag className="w-5 h-5 shrink-0" />
-                <span>Order Sekarang</span>
+                <span>Lanjut ke Rincian Belanja</span>
               </button>
             </div>
           </form>
@@ -339,210 +345,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     );
   }
 
-  if (printPhase === 'connecting') {
-    return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-        <section className="bg-white rounded-3xl border border-sky-200 p-8 sm:p-12 text-center shadow-sm">
-          <div className="w-20 h-20 rounded-3xl bg-[#EBF3FE] border border-sky-200 flex items-center justify-center mx-auto mb-6">
-            <Bluetooth className="w-10 h-10 text-[#1D63DC]" />
-          </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mb-3">
-            Menghubungkan ke Printer Bluetooth
-          </h1>
-          <p className="text-sm sm:text-base text-slate-600 max-w-md mx-auto mb-6">
-            Memeriksa printer Bluetooth yang sedang menyala untuk mencetak struk belanja Anda secara
-            otomatis.
-          </p>
-          <div className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-700">
-            <Loader2 className="w-4 h-4 text-[#1D63DC] animate-spin" />
-            <span>{statusMessage}</span>
-          </div>
-        </section>
-      </main>
-    );
-  }
-
-  if (printPhase === 'cancelled') {
-    return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-        <section className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 text-center shadow-sm space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto">
-            <Bluetooth className="w-8 h-8 text-amber-700" />
-          </div>
-          <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 mb-2">
-              Printer Bluetooth Belum Terpilih
-            </h1>
-            <p className="text-sm sm:text-base text-slate-600 max-w-lg mx-auto">
-              {statusMessage}
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg mx-auto">
-            <button
-              type="button"
-              onClick={handleCetakStruk}
-              className="min-h-[48px] px-5 py-3 rounded-2xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Bluetooth className="w-4 h-4 shrink-0" />
-              Sambungkan Bluetooth Lagi
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                startPrintingTransition('Struk belanja digital disiapkan untuk pegawai toko.')
-              }
-              className="min-h-[48px] px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Printer className="w-4 h-4 shrink-0" />
-              Lanjut Cetak Struk Digital
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPrintPhase('review')}
-            className="text-sm font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer"
-          >
-            Kembali ke Rincian Total Belanja
-          </button>
-        </section>
-      </main>
-    );
-  }
-
-  if (printPhase === 'printing') {
-    return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        <section className="bg-white rounded-3xl border border-emerald-200 p-6 sm:p-10 text-center shadow-sm space-y-6">
-          {/* Animated Thermal Printer + Sliding Receipt Paper */}
-          <div className="relative mx-auto w-56 pt-2 pb-1 flex flex-col items-center">
-            <div className="w-44 h-16 rounded-2xl bg-[#0F2744] border border-slate-700 flex items-center justify-between px-4 shadow-md z-10">
-              <div className="flex items-center gap-2 text-white">
-                <Printer className="w-5 h-5 text-sky-300" />
-                <span className="text-xs font-semibold tracking-wide">
-                  {printerName ? printerName.slice(0, 14) : 'Thermal POS'}
-                </span>
-              </div>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            </div>
-
-            {/* Paper slot */}
-            <div className="w-36 h-2 bg-slate-800 rounded-b-md z-10" />
-
-            {/* Animated Receipt emerging from printer slot */}
-            <div className="w-36 overflow-hidden pt-0.5">
-              <motion.div
-                initial={{ y: -72, opacity: 0 }}
-                animate={{ y: 0, opacity: 1 }}
-                transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-                className="bg-[#FFFDF7] border border-slate-200 border-t-0 rounded-b-xl px-3.5 py-3 text-left shadow-sm"
-              >
-                <p className="text-[10px] font-bold text-slate-800 text-center truncate">
-                  {store.name}
-                </p>
-                <p className="text-[9px] font-mono text-slate-500 text-center">
-                  {receiptNumber}
-                </p>
-                <p className="text-[9px] text-slate-700 text-center truncate mb-2">
-                  {customerInfo.customerName} · {customerInfo.whatsappNumber}
-                </p>
-                <div className="border-t border-dashed border-slate-300 pt-1.5 space-y-1">
-                  {cartItems.slice(0, 3).map((item) => (
-                    <div
-                      key={item.product.id}
-                      className="flex items-center justify-between gap-2 text-[9px] text-slate-700"
-                    >
-                      <span className="truncate">
-                        {item.quantity}x {item.product.name}
-                      </span>
-                      <span className="font-mono tabular-nums shrink-0">
-                        {formatRupiah(item.product.storePrice * item.quantity)}
-                      </span>
-                    </div>
-                  ))}
-                  {cartItems.length > 3 && (
-                    <p className="text-[9px] text-slate-500">
-                      +{cartItems.length - 3} produk lainnya
-                    </p>
-                  )}
-                  {priorityFee > 0 && (
-                    <div className="flex items-center justify-between gap-2 text-[9px] font-semibold text-[#0F4C81] pt-0.5">
-                      <span className="truncate">Orderan Prioritas</span>
-                      <span className="font-mono tabular-nums shrink-0">
-                        {formatRupiah(priorityFee)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div className="border-t border-dashed border-slate-300 mt-2 pt-1.5 flex items-center justify-between text-[10px] font-bold text-slate-900">
-                  <span>TOTAL</span>
-                  <span className="font-mono tabular-nums">{formatRupiah(totalAmount)}</span>
-                </div>
-              </motion.div>
-            </div>
-          </div>
-
-          <div className="space-y-3 max-w-xl mx-auto">
-            <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-emerald-700">
-              <Bluetooth className="w-4 h-4 shrink-0" />
-              <span>{statusMessage || 'Sedang mencetak struk belanja...'}</span>
-            </div>
-
-            <h1
-              className="font-display text-2xl sm:text-3xl font-bold text-slate-900 leading-snug"
-              style={{ textWrap: 'balance' }}
-            >
-              Silahkan serahkan struk belanja ke pegawai toko terdekat.
-            </h1>
-
-            <p className="text-base sm:text-lg text-slate-700 font-medium leading-relaxed">
-              Nanti barang akan di info pegawai toko setelah selesai di siapkan.
-            </p>
-          </div>
-
-          <div className="bg-[#F8FBFE] rounded-2xl border border-sky-100 px-5 py-4 max-w-md mx-auto space-y-1.5 text-sm">
-            {priorityFee > 0 && (
-              <div className="flex items-center justify-between text-xs text-slate-600">
-                <span>Biaya Orderan Prioritas</span>
-                <span className="font-mono font-semibold tabular-nums">
-                  {formatRupiah(priorityFee)}
-                </span>
-              </div>
-            )}
-            <div className="flex items-center justify-between">
-              <span className="text-slate-600">Total Belanja ({totalItems} barang)</span>
-              <span className="font-mono text-lg font-bold text-[#0F4C81] tabular-nums">
-                {formatRupiah(totalAmount)}
-              </span>
-            </div>
-          </div>
-
-          <div className="pt-2 space-y-3">
-            <p className="text-sm text-slate-600">
-              Otomatis masuk ke halaman penilaian dalam{' '}
-              <span className="font-mono font-bold text-[#1D63DC] tabular-nums">
-                {countdown} detik
-              </span>
-              ...
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (!redirectDoneRef.current) {
-                  redirectDoneRef.current = true;
-                  onCompleteToRating();
-                }
-              }}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer"
-            >
-              Masuk ke Halaman Penilaian Sekarang →
-            </button>
-          </div>
-        </section>
-      </main>
-    );
-  }
-
-  // STEP 2: Rincian Total Belanja (displays Nama Pemesan + Nomor WhatsApp + Items + Cetak Struk / Tambahan Belanja)
+  // STEP 2: Rincian Total Belanja -> Submit Order to Store
   return (
     <main className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -550,38 +353,49 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           <button
             type="button"
             onClick={onAddMoreProducts}
-            className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[48px] px-4 py-2.5 rounded-full bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-[#BBD9FA] text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             Kembali ke Katalog
           </button>
           <div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#16365D]">
               Rincian Total Belanja
             </h1>
             <p className="text-xs sm:text-sm text-slate-600">
-              {store.name} · No. Struk <span className="font-mono">{receiptNumber}</span>
+              {store.name} · No. Order <span className="font-mono">{orderNumber}</span>
             </p>
           </div>
         </div>
       </div>
 
+      {submitError && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm">
+          {submitError}
+        </div>
+      )}
+
       {/* Purchase Cost Breakdown Card with Customer Info */}
-      <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-        <div className="px-5 sm:px-6 py-4 border-b border-slate-100 bg-[#F8FBFE] flex items-center justify-between gap-3">
+      <section className="relative bg-white/95 rounded-[28px] border-2 border-[#CBE4FA] overflow-hidden shadow-[0_12px_32px_rgba(115,170,225,0.16)]">
+        <TrialInfoBadge
+          enabled={priorityLocked}
+          featureKey="checkout_summary"
+          positionClass="top-3 right-3"
+        />
+        <div className="px-5 sm:px-6 py-4 pr-12 border-b border-[#E3EFFC] bg-gradient-to-r from-[#EFF6FF] to-[#F7FBFF] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Receipt className="w-5 h-5 text-[#1D63DC]" />
-            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
-              Rincian Total Belanja
+            <ShoppingBag className="w-5 h-5 text-[#1D63DC]" />
+            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#16365D]">
+              Rincian Pesanan Konsumen
             </h2>
           </div>
-          <span className="text-xs sm:text-sm font-medium text-slate-600 tabular-nums">
+          <span className="text-xs sm:text-sm font-semibold text-[#1D63DC] tabular-nums">
             {totalItems} barang dipilih
           </span>
         </div>
 
         {/* Customer Biodata Summary */}
-        <div className="px-5 sm:px-6 py-4 bg-sky-50/50 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-5 sm:px-6 py-4 bg-sky-50/40 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-8">
             <div>
               <p className="text-xs text-slate-500">Nama Pemesan</p>
@@ -595,12 +409,18 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 {customerInfo.whatsappNumber}
               </p>
             </div>
+            {customerInfo.note && (
+              <div className="sm:col-span-2">
+                <p className="text-xs text-slate-500">Catatan Tambahan</p>
+                <p className="text-xs sm:text-sm text-slate-700">{customerInfo.note}</p>
+              </div>
+            )}
           </div>
 
           <button
             type="button"
             onClick={() => setEditingBiodata(true)}
-            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shrink-0"
+            className="min-h-[40px] px-4 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-[#CBE4FA] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shrink-0"
           >
             <Pencil className="w-3.5 h-3.5" />
             Ubah Data
@@ -655,13 +475,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between sm:justify-end gap-4 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                      {/* Quantity stepper */}
-                      <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50">
+                      <div className="inline-flex items-center rounded-full border border-[#CBE4FA] bg-[#F7FBFF]">
                         <button
                           type="button"
                           onClick={() => onUpdateQuantity(product.id, -1)}
                           aria-label={`Kurangi jumlah ${product.name}`}
-                          className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 rounded-l-xl cursor-pointer"
+                          className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-sky-100/70 rounded-l-full cursor-pointer"
                         >
                           <Minus className="w-4 h-4" />
                         </button>
@@ -673,7 +492,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                           disabled={quantity >= maxQty}
                           onClick={() => onUpdateQuantity(product.id, 1)}
                           aria-label={`Tambah jumlah ${product.name}`}
-                          className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 rounded-r-xl cursor-pointer disabled:cursor-not-allowed"
+                          className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-sky-100/70 disabled:opacity-40 rounded-r-full cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
@@ -690,7 +509,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                         type="button"
                         onClick={() => onRemoveItem(product.id)}
                         aria-label={`Hapus ${product.name}`}
-                        className="w-10 h-10 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        className="w-10 h-10 rounded-full text-slate-400 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -701,29 +520,61 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             </ul>
 
             {/* Additional Fee Row: Orderan Prioritas (+Rp 10.000) */}
-            <div className="px-5 sm:px-6 py-4 bg-white border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-bold text-slate-900">
-                  Biaya Tambahan: Orderan Prioritas
-                </p>
-                <p className="text-xs text-slate-600">
-                  Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 tercetak di struk belanja
-                </p>
+            <div className="px-5 sm:px-6 py-4 bg-white border-t border-slate-100 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    Biaya Tambahan: Orderan Prioritas {priorityLocked ? '(Terkunci)' : ''}
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    {priorityLocked
+                      ? 'Fitur Orderan Prioritas terkunci pada mode Trial Account'
+                      : 'Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 masuk ke rincian pesanan'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-disabled={priorityLocked}
+                  onClick={() => {
+                    if (priorityLocked) {
+                      setPriorityLockNotice(
+                        'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
+                      );
+                      return;
+                    }
+                    setPriorityLockNotice('');
+                    setIsPriorityOrder((prev) => !prev);
+                  }}
+                  className={`min-h-[44px] px-4 py-2 rounded-full border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                    priorityLocked
+                      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                      : isPriorityOrder
+                        ? 'bg-[#1D63DC] border-[#1D63DC] text-white cursor-pointer'
+                        : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer'
+                  }`}
+                >
+                  {priorityLocked && <Lock className="w-4 h-4 shrink-0" />}
+                  <span>
+                    {priorityLocked
+                      ? 'Terkunci (Trial)'
+                      : isPriorityOrder
+                        ? 'Aktif (+Rp 10.000)'
+                        : 'Aktifkan Orderan Prioritas'}
+                  </span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsPriorityOrder((prev) => !prev)}
-                className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  isPriorityOrder
-                    ? 'bg-[#1D63DC] border-[#1D63DC] text-white'
-                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span>{isPriorityOrder ? 'Aktif (+Rp 10.000)' : 'Aktifkan Orderan Prioritas'}</span>
-              </button>
+              {priorityLockNotice && (
+                <div
+                  role="status"
+                  className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                  <span>{priorityLockNotice}</span>
+                </div>
+              )}
             </div>
 
-            <div className="px-5 sm:px-6 py-5 bg-[#F8FBFE] border-t border-slate-200 space-y-3">
+            <div className="px-5 sm:px-6 py-5 bg-[#F6FAFF] border-t border-[#DDEBFB] space-y-3">
               <div className="flex items-center justify-between text-sm text-slate-700">
                 <span>Subtotal Produk ({totalItems} barang)</span>
                 <span className="font-mono font-semibold tabular-nums">
@@ -740,14 +591,16 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 </div>
               )}
 
-              <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="pt-2 border-t border-[#DCEBFA] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-bold text-slate-900">Total Belanja</p>
                   <p className="text-xs text-slate-500">
-                    Pembayaran dan serah terima barang dilakukan di kasir / pegawai {store.name}
+                    {isPriorityOrder
+                      ? `Pesanan akan langsung dikirim ke Orderan Prioritas pegawai ${store.name}`
+                      : `Pesanan akan langsung dikirim ke daftar Orderan Masuk pegawai ${store.name}`}
                   </p>
                 </div>
-                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0F4C81] tabular-nums">
+                <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0F4C81] tabular-nums">
                   {formatRupiah(totalAmount)}
                 </p>
               </div>
@@ -756,12 +609,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         )}
       </section>
 
-      {/* Side-by-side Action Row Directly Below Rincian Total Belanja: Left = Tambahan Belanja, Right = Cetak Struk */}
+      {/* Side-by-side Action Row: Left = Tambahan Belanja, Right = Submit Order */}
       <section aria-label="Menu Aksi Belanja" className="grid grid-cols-2 gap-3 sm:gap-4">
         <button
           type="button"
           onClick={onAddMoreProducts}
-          className="min-h-[54px] px-4 sm:px-6 py-3.5 rounded-2xl bg-white hover:bg-sky-50 border-2 border-[#1D63DC] text-[#1D63DC] font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="min-h-[54px] px-4 sm:px-6 py-3.5 rounded-full bg-white hover:bg-sky-50 border-2 border-[#6EAFF6] text-[#1D63DC] font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <Plus className="w-5 h-5 shrink-0" />
           <span>Tambahan Belanja</span>
@@ -769,12 +622,16 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
         <button
           type="button"
-          disabled={cartItems.length === 0}
-          onClick={handleCetakStruk}
-          className="min-h-[54px] px-4 sm:px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-sm"
+          disabled={cartItems.length === 0 || submitting}
+          onClick={handleSubmitOrder}
+          className="min-h-[54px] px-4 sm:px-6 py-3.5 rounded-full bg-gradient-to-b from-[#34D399] to-[#059669] hover:brightness-[1.03] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-500 text-white font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_8px_20px_rgba(16,185,129,0.28)]"
         >
-          <Printer className="w-5 h-5 shrink-0" />
-          <span>Cetak Struk</span>
+          {submitting ? (
+            <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
+          ) : (
+            <Send className="w-5 h-5 shrink-0" />
+          )}
+          <span>{submitting ? 'Mengirim...' : 'Submit Order'}</span>
         </button>
       </section>
     </main>

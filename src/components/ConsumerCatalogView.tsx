@@ -11,22 +11,26 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { CATEGORIES, CATEGORY_MAP, formatRupiah } from '../constants/categories';
-import {
-  getAllDeviceProducts,
-  getDeviceProductsByCategory,
-  logDeviceActivity,
-  logDeviceSearch,
-  searchDeviceProducts,
-} from '../storage/deviceStoreDb';
-import type { CategorySlug, PriceTier, ProductRecord, StorePublicInfo } from '../types';
+import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
+import { dataRepository, extractBrandsFromProducts } from '../services/dataRepository';
+import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
+import type {
+  CategorySlug,
+  PriceTier,
+  ProductRecord,
+  ProductReviewRecord,
+  StoreCategoryRecord,
+  StorePublicInfo,
+} from '../types';
 import { CategoryIconBadge, CatalogCardDecorations, TierBadgeIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
+import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface ConsumerCatalogViewProps {
   store: StorePublicInfo;
   sessionId: string;
   isBarcodeConsumerMode?: boolean;
+  isTrialMode?: boolean;
   initialIntent?: 'compare' | 'recommend' | 'info' | null;
   onClearIntent?: () => void;
   selectedProducts: ProductRecord[];
@@ -184,6 +188,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   store,
   sessionId,
   isBarcodeConsumerMode = false,
+  isTrialMode = false,
   initialIntent = null,
   onClearIntent,
   selectedProducts,
@@ -196,49 +201,66 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   onOpenRating,
   onBackHome,
 }) => {
+  const trialBadgeEnabled = Boolean(isTrialMode || store.isTrial);
   const [activeCategory, setActiveCategory] = useState<CategorySlug | null>(null);
   const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
   const [searchInput, setSearchInput] = useState('');
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [products, setProducts] = useState<ProductRecord[]>([]);
-  const [allStoreProducts, setAllStoreProducts] = useState<ProductRecord[]>([]);
+  const [visibleCategories, setVisibleCategories] = useState<StoreCategoryRecord[]>([]);
+  const [categoryPhotosMap, setCategoryPhotosMap] = useState<Map<CategorySlug, string[]>>(
+    () => new Map()
+  );
   const [showcaseLoading, setShowcaseLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [detailProduct, setDetailProduct] = useState<ProductRecord | null>(null);
   const [tierFilter, setTierFilter] = useState<'ALL' | PriceTier>('ALL');
 
+  // Product reviews bound strictly to store_id + product_id (zero AI calls)
+  const [productReviews, setProductReviews] = useState<ProductReviewRecord[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<{
+    averageRating: number;
+    totalReviews: number;
+  }>({ averageRating: 0, totalReviews: 0 });
+  const [reviewRating, setReviewRating] = useState<1 | 2 | 3 | 4 | 5>(5);
+  const [reviewAuthor, setReviewAuthor] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState('');
+  const [syncNonce, setSyncNonce] = useState(0);
+
+  useEffect(() => {
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
+      if (!detail || detail.storeId !== store.id) return;
+      if (detail.topic === 'products') {
+        setSyncNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+    return () => window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+  }, [store.id]);
+
   const selectedIds = new Set(selectedProducts.map((p) => p.id));
 
-  // Load all active products for category visibility & smooth 2-second category thumbnail rotation
+  // Load consumer-visible categories (strictly categories with active product & stock > 0 on store_id)
   useEffect(() => {
     let cancelled = false;
     const loadCatalogShowcase = async () => {
       setShowcaseLoading(true);
       try {
-        if (
-          isBarcodeConsumerMode &&
-          (typeof navigator === 'undefined' || navigator.onLine !== false)
-        ) {
-          try {
-            const res = await fetch(`/api/products?storeId=${store.id}`);
-            if (res.ok) {
-              const data = await res.json();
-              if (!cancelled && Array.isArray(data.products)) {
-                setAllStoreProducts(data.products as ProductRecord[]);
-                return;
-              }
-            }
-          } catch {
-            // Fall through to IndexedDB
-          }
-        }
-        const localAll = await getAllDeviceProducts(store.id, false);
+        const catalogPayload = await dataRepository.listCategoriesForConsumer(store.id, {
+          preferServer: true,
+        });
         if (!cancelled) {
-          setAllStoreProducts(localAll);
+          setVisibleCategories(catalogPayload.categories);
+          setCategoryPhotosMap(catalogPayload.photosMap);
         }
       } catch {
-        // Silent showcase fallback
+        if (!cancelled) {
+          setVisibleCategories([]);
+        }
       } finally {
         if (!cancelled) {
           setShowcaseLoading(false);
@@ -252,54 +274,42 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [store.id, isBarcodeConsumerMode, activeCategory, activeSearchQuery]);
+  }, [store.id, isBarcodeConsumerMode, activeCategory, activeSearchQuery, syncNonce]);
 
-  const categoryShowcase = useMemo(() => {
-    const photosMap = new Map<CategorySlug, string[]>();
-    const countMap = new Map<CategorySlug, number>();
-    const availableCountMap = new Map<CategorySlug, number>();
-
-    for (const cat of CATEGORIES) {
-      photosMap.set(cat.slug, []);
-      countMap.set(cat.slug, 0);
-      availableCountMap.set(cat.slug, 0);
-    }
-
-    for (const p of allStoreProducts) {
-      if (p.isActive === false) continue;
-      const slug = p.categorySlug;
-      countMap.set(slug, (countMap.get(slug) || 0) + 1);
-      if (p.stockQty > 0) {
-        availableCountMap.set(slug, (availableCountMap.get(slug) || 0) + 1);
-      }
-      const list = photosMap.get(slug);
-      if (!list) continue;
-      for (const candidate of [p.primaryPhotoUrl, p.frontPackagingUrl, p.backPackagingUrl]) {
-        const clean = (candidate || '').trim();
-        if (clean && !list.includes(clean)) {
-          list.push(clean);
-        }
-      }
-    }
-
-    return { photosMap, countMap, availableCountMap };
-  }, [allStoreProducts]);
-
-  const visibleCategories = useMemo(
-    () => CATEGORIES.filter((cat) => (categoryShowcase.availableCountMap.get(cat.slug) || 0) > 0),
-    [categoryShowcase]
-  );
-
+  // Load reviews for the opened product detail modal purely from dataRepository
   useEffect(() => {
-    if (!detailProduct) return;
+    if (!detailProduct) {
+      setProductReviews([]);
+      setReviewSummary({ averageRating: 0, totalReviews: 0 });
+      setReviewNotice('');
+      return;
+    }
+    let cancelled = false;
+    const loadReviews = async () => {
+      const [reviews, summary] = await Promise.all([
+        dataRepository.listProductReviews(store.id, detailProduct.id),
+        dataRepository.getProductReviewSummary(store.id, detailProduct.id),
+      ]);
+      if (!cancelled) {
+        setProductReviews(reviews);
+        setReviewSummary({
+          averageRating: summary.averageRating,
+          totalReviews: summary.totalReviews,
+        });
+      }
+    };
+    loadReviews();
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDetailProduct(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [detailProduct]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [store.id, detailProduct]);
 
   useEffect(() => {
     if (!activeCategory && !activeSearchQuery) {
@@ -312,50 +322,21 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       setLoading(true);
       setErrorMsg('');
       try {
-        if (isBarcodeConsumerMode && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-          try {
-            const params = new URLSearchParams({
-              storeId: String(store.id),
-              sessionId,
-            });
-            if (activeSearchQuery) {
-              params.set('q', activeSearchQuery);
-            } else if (activeCategory) {
-              params.set('category', activeCategory);
-            }
-            const res = await fetch(`/api/products?${params.toString()}`);
-            if (res.ok) {
-              const data = await res.json();
-              if (!cancelled) {
-                setProducts((data.products || []) as ProductRecord[]);
-                setLoading(false);
-              }
-              return;
-            }
-          } catch {
-            // Fall through to IndexedDB cached products if offline
-          }
-        }
-
         if (activeSearchQuery) {
-          const results = await searchDeviceProducts(store.id, activeSearchQuery);
-          if (cancelled) return;
-          setProducts(results);
-          if (sessionId) {
-            await logDeviceSearch(store.id, sessionId, activeSearchQuery, '', results.length);
-            await logDeviceActivity(store.id, sessionId, 'search_product', null, {
-              query: activeSearchQuery,
-              count: results.length,
-            });
+          const results = await dataRepository.searchProducts(store.id, activeSearchQuery, {
+            preferServer: true,
+            sessionId,
+          });
+          if (!cancelled) {
+            setProducts(results);
           }
         } else if (activeCategory) {
-          const list = await getDeviceProductsByCategory(store.id, activeCategory);
-          if (cancelled) return;
-          setProducts(list);
-          if (sessionId) {
-            await logDeviceActivity(store.id, sessionId, 'browse_category', null, {
-              category: activeCategory,
-            });
+          const list = await dataRepository.listProductsByCategory(store.id, activeCategory, {
+            preferServer: true,
+            sessionId,
+          });
+          if (!cancelled) {
+            setProducts(list);
           }
         }
       } catch (err: any) {
@@ -373,7 +354,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [store.id, activeCategory, activeSearchQuery, sessionId, isBarcodeConsumerMode]);
+  }, [store.id, activeCategory, activeSearchQuery, sessionId, isBarcodeConsumerMode, syncNonce]);
 
   const handleSelectCategory = (slug: CategorySlug) => {
     setActiveSearchQuery('');
@@ -394,9 +375,45 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   };
 
   const handleOpenDetail = (product: ProductRecord) => {
+    setReviewAuthor('');
+    setReviewComment('');
+    setReviewRating(5);
+    setReviewNotice('');
     setDetailProduct(product);
     if (sessionId) {
-      logDeviceActivity(store.id, sessionId, 'product_view', product.id, {}).catch(() => {});
+      dataRepository.logActivity(store.id, sessionId, 'product_view', product.id, {}).catch(() => {});
+    }
+  };
+
+  const handleSubmitProductReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailProduct || reviewSubmitting) return;
+    setReviewSubmitting(true);
+    setReviewNotice('');
+    try {
+      await dataRepository.submitProductReview({
+        store_id: store.id,
+        product_id: detailProduct.id,
+        session_id: sessionId,
+        rating: reviewRating,
+        customer_name: reviewAuthor,
+        comment: reviewComment,
+      });
+      const [reviews, summary] = await Promise.all([
+        dataRepository.listProductReviews(store.id, detailProduct.id),
+        dataRepository.getProductReviewSummary(store.id, detailProduct.id),
+      ]);
+      setProductReviews(reviews);
+      setReviewSummary({
+        averageRating: summary.averageRating,
+        totalReviews: summary.totalReviews,
+      });
+      setReviewComment('');
+      setReviewNotice('Ulasan Anda berhasil disimpan untuk produk ini.');
+    } catch (err: any) {
+      setReviewNotice(err?.message || 'Gagal menyimpan ulasan produk.');
+    } finally {
+      setReviewSubmitting(false);
     }
   };
 
@@ -408,20 +425,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     setTierFilter('ALL');
   };
 
-  const brandsInCategory = useMemo(() => {
-    const map = new Map<string, { key: string; label: string; count: number }>();
-    for (const p of products) {
-      const cleanBrand = (p.brand || '').trim() || 'Lainnya';
-      const key = cleanBrand.toLowerCase();
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, { key, label: cleanBrand, count: 1 });
-      } else {
-        existing.count += 1;
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'id'));
-  }, [products]);
+  const brandsInCategory = useMemo(() => extractBrandsFromProducts(products), [products]);
 
   const filteredCategoryProducts = useMemo(() => {
     if (selectedBrand === 'ALL') return products;
@@ -450,6 +454,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               : `${theme.border} ${theme.shadow}`
           }`}
         >
+        <TrialInfoBadge
+          enabled={trialBadgeEnabled}
+          featureKey="catalog_detail"
+          positionClass="top-3 right-3"
+        />
         <div>
           <div className="p-2.5 sm:p-3 pb-0">
             <div className="relative rounded-[26px] overflow-hidden border border-[#E6F1FC] bg-[#F6FAFF]">
@@ -541,12 +550,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
           <button
             type="button"
-            disabled={maxReached}
+            disabled={maxReached || outOfStock}
             onClick={() => onToggleSelectProduct(product)}
             className={`w-full min-h-[44px] px-4 py-2 rounded-full font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               isSelected
                 ? 'bg-[#1D63DC] text-white hover:bg-[#1754BE]'
-                : maxReached
+                : outOfStock || maxReached
                   ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                   : 'bg-[#EBF4FF] text-[#1D63DC] border-2 border-[#BFE0FA] hover:bg-[#DCEAFE]'
             }`}
@@ -556,6 +565,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 <Check className="w-4 h-4 shrink-0" />
                 Dipilih untuk Dibandingkan
               </>
+            ) : outOfStock ? (
+              'Stok Habis'
             ) : maxReached ? (
               'Maksimal 3 Produk'
             ) : (
@@ -591,7 +602,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   return (
     <main className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-8 pb-28 space-y-6 overflow-x-clip">
       {/* Structured Pastel Header & Search Bar */}
-      <div className="bg-white/94 backdrop-blur-md rounded-[30px] border-2 border-[#CBE4FA] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(120,170,220,0.14)]">
+      <div className="relative bg-white/94 backdrop-blur-md rounded-[30px] border-2 border-[#CBE4FA] p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(120,170,220,0.14)]">
+        <TrialInfoBadge
+          enabled={trialBadgeEnabled}
+          featureKey="catalog_search"
+          positionClass="top-2.5 right-2.5"
+        />
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -716,7 +732,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       {/* B.1 STRUCTURED CATEGORY GRID WITH BABY-THEMED PASTEL CARDS & SMOOTH 2-SECOND ROTATION */}
       {!activeCategory && !activeSearchQuery && (
         <section aria-label="Daftar Kategori Produk" className="space-y-4">
-          {showcaseLoading && allStoreProducts.length === 0 ? (
+          {showcaseLoading && visibleCategories.length === 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 sm:gap-7">
               {[1, 2, 3, 4].map((n) => (
                 <div
@@ -745,13 +761,18 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 sm:gap-7">
               {visibleCategories.map((cat, idx) => {
-                const catPhotos = categoryShowcase.photosMap.get(cat.slug) || [];
-                const catCount = categoryShowcase.countMap.get(cat.slug) || 0;
+                const catPhotos = categoryPhotosMap.get(cat.slug) || [];
+                const catCount = cat.availableCount;
                 const theme = PASTEL_CARD_THEMES[idx % PASTEL_CARD_THEMES.length];
 
                 return (
                   <div key={cat.slug} className="relative">
                     <CatalogCardDecorations variant={idx} />
+                    <TrialInfoBadge
+                      enabled={trialBadgeEnabled}
+                      featureKey="catalog_categories"
+                      positionClass="top-3 right-3"
+                    />
 
                     <button
                       type="button"
@@ -1141,6 +1162,110 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 </div>
               </div>
 
+              {/* Ulasan Konsumen terikat store_id + product_id (tanpa panggilan AI) */}
+              <div className="bg-[#FFFDF6] rounded-2xl p-4 border border-[#F3DFB1] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display font-bold text-slate-900">
+                      Ulasan Konsumen
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {reviewSummary.totalReviews > 0
+                        ? `Rata-rata ${reviewSummary.averageRating.toFixed(1)} / 5 dari ${reviewSummary.totalReviews} ulasan produk di toko ini`
+                        : 'Belum ada ulasan untuk produk ini. Jadilah yang pertama memberi ulasan.'}
+                    </p>
+                  </div>
+                  {reviewSummary.totalReviews > 0 && (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#FFE9A3] border border-[#F2C964] text-xs font-extrabold text-[#593F0A]">
+                      <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
+                      {reviewSummary.averageRating.toFixed(1)} ({reviewSummary.totalReviews})
+                    </span>
+                  )}
+                </div>
+
+                <form onSubmit={handleSubmitProductReview} className="space-y-2.5 bg-white rounded-xl p-3 border border-amber-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">Beri Rating Produk:</span>
+                    <div className="flex items-center gap-1">
+                      {([1, 2, 3, 4, 5] as const).map((starVal) => (
+                        <button
+                          key={starVal}
+                          type="button"
+                          onClick={() => setReviewRating(starVal)}
+                          aria-label={`Beri ${starVal} bintang`}
+                          className="p-1 rounded-lg hover:bg-amber-50 cursor-pointer"
+                        >
+                          <Star
+                            className={`w-5 h-5 ${
+                              starVal <= reviewRating
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-slate-300'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={reviewAuthor}
+                      onChange={(e) => setReviewAuthor(e.target.value)}
+                      placeholder="Nama Anda (opsional)"
+                      maxLength={60}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Tulis pengalaman/ulasan produk..."
+                      maxLength={400}
+                      className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {reviewNotice ? (
+                      <p className="text-xs font-medium text-emerald-700">{reviewNotice}</p>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">
+                        Tersimpan aman untuk toko ini
+                      </span>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={reviewSubmitting}
+                      className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#1D63DC] hover:bg-[#1754BE] disabled:bg-slate-300 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {reviewSubmitting ? 'Menyimpan...' : 'Kirim Ulasan'}
+                    </button>
+                  </div>
+                </form>
+
+                {productReviews.length > 0 && (
+                  <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                    {productReviews.slice(0, 6).map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="bg-white rounded-xl p-2.5 border border-slate-100 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800">{rev.customer_name}</span>
+                          <span className="inline-flex items-center gap-0.5 text-amber-500 font-bold">
+                            {Array.from({ length: rev.rating }).map((_, idx) => (
+                              <Star key={idx} className="w-3 h-3 fill-amber-400 text-amber-500" />
+                            ))}
+                          </span>
+                        </div>
+                        {rev.comment && <p className="text-slate-600 leading-snug">{rev.comment}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
                 <p className="text-xs text-slate-500 flex items-center gap-1.5">
                   <PackageCheck className="w-4 h-4 text-sky-600 shrink-0" />
@@ -1152,16 +1277,21 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={!selectedIds.has(detailProduct.id) && selectedProducts.length >= 3}
+                    disabled={
+                      detailProduct.stockQty <= 0 ||
+                      (!selectedIds.has(detailProduct.id) && selectedProducts.length >= 3)
+                    }
                     onClick={() => {
                       onToggleSelectProduct(detailProduct);
                       setDetailProduct(null);
                     }}
                     className="min-h-[48px] px-5 py-3 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 disabled:bg-slate-200 disabled:text-slate-500 text-[#1D63DC] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {selectedIds.has(detailProduct.id)
-                      ? 'Hapus dari Perbandingan'
-                      : 'Pilih untuk Bandingkan'}
+                    {detailProduct.stockQty <= 0
+                      ? 'Stok Habis'
+                      : selectedIds.has(detailProduct.id)
+                        ? 'Hapus dari Perbandingan'
+                        : 'Pilih untuk Bandingkan'}
                   </button>
 
                   <button
@@ -1187,7 +1317,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       {/* B.3 STICKY BOTTOM COMPARISON BAR */}
       {selectedProducts.length > 0 && (
         <div className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-3">
+          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 pr-10 flex items-center justify-between gap-3">
+            <TrialInfoBadge
+              enabled={trialBadgeEnabled}
+              featureKey="catalog_compare_bar"
+              positionClass="top-2 right-2"
+            />
             <div className="min-w-0">
               <p className="text-sm font-bold text-slate-900 truncate">
                 {selectedProducts.length}/3 produk dipilih untuk dibandingkan

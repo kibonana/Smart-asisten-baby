@@ -13,6 +13,9 @@ import {
   Filter,
   FolderKanban,
   HardDrive,
+  History,
+  Inbox,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -32,50 +35,47 @@ import {
   X,
 } from 'lucide-react';
 import {
-  CATEGORIES,
   CATEGORY_MAP,
   formatDateId,
   formatRupiah,
 } from '../constants/categories';
+import { dataRepository } from '../services/dataRepository';
 import {
   formatIndonesianDateLabel,
   getActiveIndonesianHolidayTheme,
 } from '../utils/indonesianHolidays';
-import {
-  bindDeviceToStore,
-  clearDeviceCustomBackground,
-  computeClientDiscountedPricing,
-  deleteDeviceProduct,
-  exportStoreBackupJson,
-  getAllDeviceProducts,
-  getDeviceCustomBackground,
-  getDeviceStorageSummary,
-  importStoreBackupJson,
-  replaceDeviceProductRecord,
-  saveDeviceCustomBackground,
-  saveOfflineOwnerVerifier,
-  saveOfflineStoreVerifier,
-  updateDeviceProductInventory,
-  upsertDeviceProduct,
-  verifyOfflineOwnerLogin,
-  verifyOfflineStoreLogin,
-} from '../storage/deviceStoreDb';
 import type {
   AIStaffLookupResult,
   CategorySlug,
   DiscountType,
   PriceTier,
   ProductRecord,
+  SalesOrderRecord,
+  StoreCategoryRecord,
   StorePublicInfo,
 } from '../types';
 import { TierBadgeIcon } from './MockupIcons';
 import { OwnerDashboardView } from './OwnerDashboardView';
 import { ProductVisual } from './ProductVisual';
+import {
+  ConnectPrinterBar,
+  StaffIncomingOrdersView,
+  StaffOrderHistoryView,
+} from './StaffOrdersPanel';
+import { TrialInfoBadge } from './TrialInfoBadge';
 import { VideoAdsManager } from './VideoAdsManager';
+
+import {
+  STORE_SYNC_WINDOW_EVENT,
+  subscribeToStoreEvents,
+  type StoreSyncEvent,
+} from '../utils/storeSync';
 
 interface StaffPortalViewProps {
   selectedStore: StorePublicInfo | null;
+  isTrialMode?: boolean;
   initialOwnerAuth?: { store: StorePublicInfo; token: string } | null;
+  initialTrialAuth?: { store: StorePublicInfo; token: string } | null;
   onClearInitialOwnerAuth?: () => void;
   onBackHome: () => void;
   onStoreAuthenticated?: (store: StorePublicInfo) => void;
@@ -83,7 +83,15 @@ interface StaffPortalViewProps {
   onBackgroundChanged?: (dataUrl: string) => void;
 }
 
-type StaffTab = 'products' | 'inventory' | 'dashboard' | 'ads' | 'background';
+type StaffTab =
+  | 'products'
+  | 'inventory'
+  | 'incoming'
+  | 'priority'
+  | 'history'
+  | 'dashboard'
+  | 'ads'
+  | 'background';
 
 const TIER_LABELS: Record<PriceTier, { label: string }> = {
   GOLD: { label: 'Gold' },
@@ -246,22 +254,25 @@ function formatDiscountSummary(p: ProductRecord): string | null {
 
 export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   selectedStore: _selectedStore,
+  isTrialMode = false,
   initialOwnerAuth = null,
+  initialTrialAuth = null,
   onClearInitialOwnerAuth,
   onBackHome,
   onStoreAuthenticated,
   onAdsChanged,
   onBackgroundChanged,
 }) => {
+  const initialSessionAuth = initialOwnerAuth || initialTrialAuth;
   // In-memory tokens ONLY (never localStorage/sessionStorage)
   const [staffToken, setStaffToken] = useState<string | null>(() =>
-    initialOwnerAuth ? initialOwnerAuth.token : null
+    initialSessionAuth ? initialSessionAuth.token : null
   );
   const [ownerToken, setOwnerToken] = useState<string | null>(() =>
-    initialOwnerAuth ? initialOwnerAuth.token : null
+    initialSessionAuth ? initialSessionAuth.token : null
   );
   const [loggedInStore, setLoggedInStore] = useState<StorePublicInfo | null>(() =>
-    initialOwnerAuth ? initialOwnerAuth.store : null
+    initialSessionAuth ? initialSessionAuth.store : null
   );
   const [userIdInput, setUserIdInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -276,6 +287,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [ownerAuthError, setOwnerAuthError] = useState('');
   const [ownerAuthLoading, setOwnerAuthLoading] = useState(false);
 
+  // Owner: Edit Password Login Pegawai Toko
+  const [newStaffPasswordInput, setNewStaffPasswordInput] = useState('');
+  const [confirmStaffPasswordInput, setConfirmStaffPasswordInput] = useState('');
+  const [showNewStaffPassword, setShowNewStaffPassword] = useState(false);
+  const [savingStaffPassword, setSavingStaffPassword] = useState(false);
+  const [staffPasswordMsg, setStaffPasswordMsg] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
   const [savingBackground, setSavingBackground] = useState(false);
 
@@ -283,6 +304,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     initialOwnerAuth ? 'dashboard' : 'products'
   );
   const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [staffCategories, setStaffCategories] = useState<StoreCategoryRecord[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
   const [selectedBrandFilter, setSelectedBrandFilter] = useState<string>('ALL');
@@ -290,6 +312,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [bannerMessage, setBannerMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+  const [incomingOrders, setIncomingOrders] = useState<SalesOrderRecord[]>([]);
+  const [loadingIncomingOrders, setLoadingIncomingOrders] = useState(false);
+  const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
 
   // Quick inventory inline edits
   const [inventoryEdits, setInventoryEdits] = useState<Record<number, InventoryEditRow>>({});
@@ -331,13 +356,19 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setOwnerToken(initialOwnerAuth.token);
       setLoggedInStore(initialOwnerAuth.store);
       setActiveTab('dashboard');
+    } else if (initialTrialAuth) {
+      setStaffToken(initialTrialAuth.token);
+      setOwnerToken(initialTrialAuth.token);
+      setLoggedInStore(initialTrialAuth.store);
+      setActiveTab('products');
     }
-  }, [initialOwnerAuth]);
+  }, [initialOwnerAuth, initialTrialAuth]);
 
   const handleUnauthorized = useCallback(() => {
     setStaffToken(null);
     setOwnerToken(null);
     setLoggedInStore(null);
+    setIncomingOrders([]);
     onClearInitialOwnerAuth?.();
     setAuthError('Sesi berakhir atau masa langganan toko tidak aktif.');
   }, [onClearInitialOwnerAuth]);
@@ -347,7 +378,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setCustomBackgroundUrl('');
       return;
     }
-    getDeviceCustomBackground(loggedInStore.id)
+    dataRepository
+      .getCustomBackground(loggedInStore.id)
       .then((url) => setCustomBackgroundUrl(url))
       .catch(() => setCustomBackgroundUrl(''));
   }, [loggedInStore?.id]);
@@ -359,10 +391,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setLoadingProducts(true);
       try {
         const [list, summary] = await Promise.all([
-          getAllDeviceProducts(targetStoreId, true),
-          getDeviceStorageSummary(targetStoreId),
+          dataRepository.listProducts(targetStoreId, { includeInactive: true }),
+          dataRepository.getStorageSummary(targetStoreId),
         ]);
+        const cats = await dataRepository.listCategoriesForStaff(targetStoreId, list);
         setProducts(list);
+        setStaffCategories(cats);
         setStorageSummary(summary);
         const nextEdits: Record<number, InventoryEditRow> = {};
         for (const p of list) {
@@ -387,13 +421,119 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     [loggedInStore?.id]
   );
 
+  const loadIncomingOrders = useCallback(
+    async (storeIdToLoad?: number, tokenOverride?: string | null) => {
+      const targetStoreId = storeIdToLoad ?? loggedInStore?.id;
+      const tokenToUse = tokenOverride ?? staffToken;
+      if (!targetStoreId) return;
+      setLoadingIncomingOrders(true);
+      try {
+        const list = await dataRepository.listIncomingOrders(targetStoreId, {
+          staffToken: tokenToUse || undefined,
+        });
+        setIncomingOrders(list);
+      } catch {
+        // Keep current list on transient offline error
+      } finally {
+        setLoadingIncomingOrders(false);
+      }
+    },
+    [loggedInStore?.id, staffToken]
+  );
+
   useEffect(() => {
     if (staffToken && loggedInStore) {
       loadProducts(loggedInStore.id);
+      loadIncomingOrders(loggedInStore.id, staffToken);
     }
-  }, [staffToken, loggedInStore, loadProducts]);
+  }, [staffToken, loggedInStore, loadProducts, loadIncomingOrders]);
 
-  // Cascading Brand -> Category maps derived from store products
+  useEffect(() => {
+    if (
+      (activeTab === 'incoming' || activeTab === 'priority') &&
+      staffToken &&
+      loggedInStore
+    ) {
+      loadIncomingOrders(loggedInStore.id, staffToken);
+    }
+  }, [activeTab, staffToken, loggedInStore, loadIncomingOrders]);
+
+  // Multi-device live sync inside Staff Portal (orders, priority orders, products, ads, background, store)
+  useEffect(() => {
+    if (!staffToken || !loggedInStore?.id) return;
+    const storeId = loggedInStore.id;
+
+    const handleSyncTopic = (topic: StoreSyncEvent['topic']) => {
+      if (topic === 'orders') {
+        void loadIncomingOrders(storeId, staffToken);
+        setHistoryRefreshSignal((n) => n + 1);
+      } else if (topic === 'products') {
+        void loadProducts(storeId);
+      } else if (topic === 'ads') {
+        onAdsChanged?.();
+      } else if (topic === 'background') {
+        fetch(`/api/stores/${storeId}/background`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (data && typeof data.backgroundUrl === 'string') {
+              setCustomBackgroundUrl(data.backgroundUrl);
+              onBackgroundChanged?.(data.backgroundUrl);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const unsubscribeSse = subscribeToStoreEvents(storeId, (ev) => {
+      handleSyncTopic(ev.topic);
+    });
+
+    const onLocalSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
+      if (!detail || detail.storeId !== storeId) return;
+      handleSyncTopic(detail.topic);
+    };
+    window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
+
+    const pollTimer =
+      activeTab === 'incoming' || activeTab === 'priority'
+        ? window.setInterval(() => {
+            void loadIncomingOrders(storeId, staffToken);
+          }, 15000)
+        : null;
+
+    return () => {
+      unsubscribeSse();
+      window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
+      if (pollTimer) window.clearInterval(pollTimer);
+    };
+  }, [
+    staffToken,
+    loggedInStore?.id,
+    activeTab,
+    loadIncomingOrders,
+    loadProducts,
+    onAdsChanged,
+    onBackgroundChanged,
+  ]);
+
+  const regularIncomingOrders = useMemo(
+    () =>
+      incomingOrders.filter(
+        (o) => !o.isPriorityOrder && (Number(o.priorityFee) || 0) <= 0
+      ),
+    [incomingOrders]
+  );
+
+  const priorityIncomingOrders = useMemo(
+    () =>
+      incomingOrders.filter(
+        (o) => Boolean(o.isPriorityOrder) || (Number(o.priorityFee) || 0) > 0
+      ),
+    [incomingOrders]
+  );
+
+  // Cascading Brand -> Category maps derived from store products (all scoped to active store_id)
   const brandCatalogMeta = useMemo(() => {
     const brandMap = new Map<
       string,
@@ -423,18 +563,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const availableCategoriesForSelectedBrand = useMemo(() => {
     if (selectedBrandFilter === 'ALL') {
-      return CATEGORIES.map((c) => ({
+      return staffCategories.map((c) => ({
         ...c,
-        count: brandCatalogMeta.allCategoryCounts.get(c.slug) || 0,
+        count: brandCatalogMeta.allCategoryCounts.get(c.slug) ?? c.productCount,
       }));
     }
     const brandInfo = brandCatalogMeta.brandMap.get(selectedBrandFilter.toLowerCase());
     if (!brandInfo) return [];
-    return CATEGORIES.filter((c) => (brandInfo.categories.get(c.slug) || 0) > 0).map((c) => ({
-      ...c,
-      count: brandInfo.categories.get(c.slug) || 0,
-    }));
-  }, [selectedBrandFilter, brandCatalogMeta]);
+    return staffCategories
+      .filter((c) => (brandInfo.categories.get(c.slug) || 0) > 0)
+      .map((c) => ({
+        ...c,
+        count: brandInfo.categories.get(c.slug) || 0,
+      }));
+  }, [selectedBrandFilter, brandCatalogMeta, staffCategories]);
 
   useEffect(() => {
     if (selectedBrandFilter === 'ALL') return;
@@ -473,8 +615,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           const staffData = await staffRes.json();
 
           if (staffRes.ok && staffData?.store) {
-            const boundStore = await bindDeviceToStore(staffData.store as StorePublicInfo);
-            await saveOfflineStoreVerifier(boundStore, passwordInput);
+            const boundStore = await dataRepository.bindActiveStore(
+              staffData.store as StorePublicInfo
+            );
+            await dataRepository.saveOfflineStoreVerifier(boundStore, passwordInput);
             setStaffToken(String(staffData.token));
             setOwnerToken(null);
             setLoggedInStore(boundStore);
@@ -492,8 +636,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           });
           const ownerData = await ownerRes.json();
           if (ownerRes.ok && ownerData?.store) {
-            const boundStore = await bindDeviceToStore(ownerData.store as StorePublicInfo);
-            await saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
+            const boundStore = await dataRepository.bindActiveStore(
+              ownerData.store as StorePublicInfo
+            );
+            await dataRepository.saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
             setStaffToken(String(ownerData.token));
             setOwnerToken(String(ownerData.token));
             setLoggedInStore(boundStore);
@@ -514,25 +660,31 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
       }
 
-      const offlineStaff = await verifyOfflineStoreLogin(cleanUid, passwordInput);
+      const offlineStaff = await dataRepository.verifyOfflineStoreLogin(cleanUid, passwordInput);
       if (offlineStaff.ok && offlineStaff.store) {
+        const boundOffline = await dataRepository.bindActiveStore(offlineStaff.store, {
+          seedFromServerIfEmpty: false,
+        });
         setStaffToken('offline-staff');
         setOwnerToken(null);
-        setLoggedInStore(offlineStaff.store);
+        setLoggedInStore(boundOffline);
         setActiveTab('products');
         setPasswordInput('');
-        onStoreAuthenticated?.(offlineStaff.store);
+        onStoreAuthenticated?.(boundOffline);
         return;
       }
 
-      const offlineOwner = await verifyOfflineOwnerLogin(cleanUid, passwordInput);
+      const offlineOwner = await dataRepository.verifyOfflineOwnerLogin(cleanUid, passwordInput);
       if (offlineOwner.ok && offlineOwner.store) {
+        const boundOffline = await dataRepository.bindActiveStore(offlineOwner.store, {
+          seedFromServerIfEmpty: false,
+        });
         setStaffToken('offline-owner');
         setOwnerToken('offline-owner');
-        setLoggedInStore(offlineOwner.store);
+        setLoggedInStore(boundOffline);
         setActiveTab('dashboard');
         setPasswordInput('');
-        onStoreAuthenticated?.(offlineOwner.store);
+        onStoreAuthenticated?.(boundOffline);
         return;
       }
 
@@ -575,7 +727,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           if (!res.ok) {
             throw new Error(data.error || 'User ID atau Password Menu Owner tidak sesuai.');
           }
-          await saveOfflineOwnerVerifier(loggedInStore, cleanUid, ownerPasswordInput);
+          await dataRepository.saveOfflineOwnerVerifier(
+            loggedInStore,
+            cleanUid,
+            ownerPasswordInput
+          );
           setOwnerToken(String(data.token));
           setOwnerPasswordInput('');
           return;
@@ -589,7 +745,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
       }
 
-      const offlineOwner = await verifyOfflineOwnerLogin(cleanUid, ownerPasswordInput);
+      const offlineOwner = await dataRepository.verifyOfflineOwnerLogin(
+        cleanUid,
+        ownerPasswordInput
+      );
       if (!offlineOwner.ok || !offlineOwner.store || offlineOwner.store.id !== loggedInStore.id) {
         throw new Error(
           offlineOwner.error || 'Akun Menu Owner tidak cocok atau belum tersimpan di perangkat ini.'
@@ -701,7 +860,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       return;
     }
 
-    const previewPrice = computeClientDiscountedPricing({
+    const previewPrice = dataRepository.computeDiscountedPricing({
       originalPrice: Number(draft.originalPrice) || 0,
       discountType: draft.discountType,
       discountValue: Number(draft.discountValue) || 0,
@@ -888,7 +1047,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         storePrice: product.storePrice,
         stockQty: product.stockQty,
       };
-      const localSaved = await upsertDeviceProduct(updatedPayload);
+      const targetStoreId = loggedInStore?.id ?? product.store_id ?? product.storeId;
+      const localSaved = await dataRepository.upsertProduct(targetStoreId, updatedPayload);
 
       if (
         isServerSyncToken(staffToken) &&
@@ -915,12 +1075,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             if (postRes.ok) {
               const postData = await postRes.json();
               if (postData?.product) {
-                await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+                await dataRepository.replaceProductRecord(
+                  targetStoreId,
+                  localSaved.id,
+                  postData.product as ProductRecord
+                );
               }
             }
           }
         } catch {
-          // Offline safe: IndexedDB remains authoritative
+          // Offline safe: IndexedDB + localStorage repository remains authoritative
         }
       }
 
@@ -953,7 +1117,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       });
       return;
     }
-    const netPrice = computeClientDiscountedPricing({
+    const netPrice = dataRepository.computeDiscountedPricing({
       originalPrice: Number(form.originalPrice) || 0,
       discountType: form.discountType,
       discountValue: Number(form.discountValue) || 0,
@@ -1014,7 +1178,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       return;
     }
 
-    const pricing = computeClientDiscountedPricing({
+    const pricing = dataRepository.computeDiscountedPricing({
       originalPrice: Number(form.originalPrice) || 0,
       discountType: form.discountType,
       discountValue: Number(form.discountValue) || 0,
@@ -1052,7 +1216,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         storePrice: pricing.storePrice,
         stockQty: Math.max(0, Math.round(Number(form.stockQty) || 0)),
       };
-      const localSaved = await upsertDeviceProduct(productPayload);
+      const localSaved = await dataRepository.upsertProduct(loggedInStore.id, productPayload);
 
       if (
         isServerSyncToken(staffToken) &&
@@ -1080,7 +1244,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               if (postRes.ok) {
                 const postData = await postRes.json();
                 if (postData?.product) {
-                  await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+                  await dataRepository.replaceProductRecord(
+                    loggedInStore.id,
+                    localSaved.id,
+                    postData.product as ProductRecord
+                  );
                 }
               }
             }
@@ -1096,12 +1264,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             if (postRes.ok) {
               const postData = await postRes.json();
               if (postData?.product) {
-                await replaceDeviceProductRecord(localSaved.id, postData.product as ProductRecord);
+                await dataRepository.replaceProductRecord(
+                  loggedInStore.id,
+                  localSaved.id,
+                  postData.product as ProductRecord
+                );
               }
             }
           }
         } catch {
-          // Offline safe: product remains saved in local IndexedDB
+          // Offline safe: product remains saved in repository storage
         }
       }
 
@@ -1129,14 +1301,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       [productId]: { ...prev[productId], saving: true },
     }));
     try {
-      const pricing = computeClientDiscountedPricing({
+      const pricing = dataRepository.computeDiscountedPricing({
         originalPrice: Number(entry.originalPrice) || 0,
         discountType: entry.discountType,
         discountValue: Number(entry.discountValue) || 0,
       });
       const nextStock = Math.max(0, Math.round(Number(entry.stock) || 0));
 
-      const updated = await updateDeviceProductInventory(
+      const updated = await dataRepository.updateInventory(
         loggedInStore.id,
         productId,
         pricing.storePrice,
@@ -1180,7 +1352,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             if (postRes.ok) {
               const postData = await postRes.json();
               if (postData?.product) {
-                await replaceDeviceProductRecord(updated.id, postData.product as ProductRecord);
+                await dataRepository.replaceProductRecord(
+                  loggedInStore.id,
+                  updated.id,
+                  postData.product as ProductRecord
+                );
               }
             }
           }
@@ -1204,7 +1380,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setDeleting(true);
     try {
       const targetId = deleteTarget.id;
-      const ok = await deleteDeviceProduct(loggedInStore.id, targetId);
+      const ok = await dataRepository.deleteProduct(loggedInStore.id, targetId);
       if (!ok) throw new Error('Produk tidak ditemukan.');
 
       if (
@@ -1231,7 +1407,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (!loggedInStore) return;
     setBackupBusy(true);
     try {
-      const jsonText = await exportStoreBackupJson(loggedInStore);
+      const jsonText = await dataRepository.exportStoreBackup(loggedInStore);
       const blob = new Blob([jsonText], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1257,7 +1433,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setBackupBusy(true);
     try {
       const text = await file.text();
-      const res = await importStoreBackupJson(loggedInStore, text);
+      const res = await dataRepository.importStoreBackup(loggedInStore, text);
       await loadProducts(loggedInStore.id);
       onAdsChanged?.();
       setBannerMessage({
@@ -1435,9 +1611,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     );
   });
 
-  const canManageStoreAds = Boolean(loggedInStore?.isAdPackageValid);
+  const trialBadgeEnabled = Boolean(isTrialMode || loggedInStore?.isTrial);
+  const canManageStoreAds = Boolean(loggedInStore?.isAdPackageValid || trialBadgeEnabled);
 
-  const modalPricingPreview = computeClientDiscountedPricing({
+  const modalPricingPreview = dataRepository.computeDiscountedPricing({
     originalPrice: Number(form.originalPrice) || 0,
     discountType: form.discountType,
     discountValue: Number(form.discountValue) || 0,
@@ -1588,71 +1765,208 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         )}
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('products')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-                activeTab === 'products'
-                  ? 'bg-[#1D63DC] text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              <Package className="w-4 h-4" />
-              Kelola Produk
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('inventory')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-                activeTab === 'inventory'
-                  ? 'bg-[#1D63DC] text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              <Wallet className="w-4 h-4" />
-              Harga, Diskon &amp; Stok
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-                activeTab === 'dashboard'
-                  ? 'bg-[#1D63DC] text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {ownerToken ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-              Menu Owner
-            </button>
-
-            {canManageStoreAds && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setActiveTab('ads')}
-                className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-                  activeTab === 'ads'
+                onClick={() => setActiveTab('products')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'products'
                     ? 'bg-[#1D63DC] text-white'
-                    : 'bg-sky-50 border border-sky-200 text-[#0F4C81] hover:bg-sky-100'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                <Film className="w-4 h-4" />
-                Iklan Berbayar
+                <Package className="w-4 h-4" />
+                Kelola Produk
               </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_products"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('inventory')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'inventory'
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Wallet className="w-4 h-4" />
+                Harga, Diskon &amp; Stok
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_inventory"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('incoming')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'incoming'
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Inbox className="w-4 h-4" />
+                Orderan Masuk
+                <span
+                  className={`font-mono text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${
+                    activeTab === 'incoming'
+                      ? 'bg-white/20 text-white'
+                      : regularIncomingOrders.length > 0
+                        ? 'bg-[#1D63DC] text-white'
+                        : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {regularIncomingOrders.length}
+                </span>
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_incoming_orders"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                aria-disabled={trialBadgeEnabled}
+                onClick={() => {
+                  if (trialBadgeEnabled) {
+                    setBannerMessage({
+                      type: 'err',
+                      text: 'Fitur Orderan Prioritas terkunci pada mode Trial Account.',
+                    });
+                    return;
+                  }
+                  setActiveTab('priority');
+                }}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap ${
+                  trialBadgeEnabled
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+                    : activeTab === 'priority'
+                      ? 'bg-amber-500 text-white cursor-pointer'
+                      : 'bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100 cursor-pointer'
+                }`}
+              >
+                {trialBadgeEnabled ? (
+                  <Lock className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                )}
+                Orderan Prioritas
+                {!trialBadgeEnabled && (
+                  <span
+                    className={`font-mono text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded-md ${
+                      activeTab === 'priority'
+                        ? 'bg-white/25 text-white'
+                        : priorityIncomingOrders.length > 0
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-amber-200/80 text-amber-950'
+                    }`}
+                  >
+                    {priorityIncomingOrders.length}
+                  </span>
+                )}
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_priority_orders"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'history'
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <History className="w-4 h-4" />
+                History Orderan
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_order_history"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('dashboard')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'dashboard'
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {ownerToken ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                Menu Owner
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_owner"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+
+            {canManageStoreAds && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ads')}
+                  className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                    activeTab === 'ads'
+                      ? 'bg-[#1D63DC] text-white'
+                      : 'bg-sky-50 border border-sky-200 text-[#0F4C81] hover:bg-sky-100'
+                  }`}
+                >
+                  <Film className="w-4 h-4" />
+                  Iklan Berbayar
+                </button>
+                <TrialInfoBadge
+                  enabled={trialBadgeEnabled}
+                  featureKey="staff_ads"
+                  positionClass="-top-1.5 -right-1.5"
+                />
+              </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('background')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-                activeTab === 'background'
-                  ? 'bg-[#1D63DC] text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              <Paintbrush className="w-4 h-4" />
-              Customize Background
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('background')}
+                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                  activeTab === 'background'
+                    ? 'bg-[#1D63DC] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Paintbrush className="w-4 h-4" />
+                Customize Background
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_background"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-2 self-end lg:self-auto">
@@ -1662,6 +1976,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 setStaffToken(null);
                 setOwnerToken(null);
                 setLoggedInStore(null);
+                setIncomingOrders([]);
                 setUserIdInput('');
                 setPasswordInput('');
                 onClearInitialOwnerAuth?.();
@@ -1695,11 +2010,23 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </div>
       )}
 
+      {loggedInStore && (
+        <ConnectPrinterBar
+          trialBadgeEnabled={trialBadgeEnabled}
+          onNotice={setBannerMessage}
+        />
+      )}
+
       {/* TAB 1: KELOLA PRODUK */}
       {activeTab === 'products' && (
         <section className="space-y-4">
           {loggedInStore && (
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative bg-white rounded-2xl border border-slate-200 p-4 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_backup"
+                positionClass="top-2.5 right-2.5"
+              />
               <div className="flex items-start gap-3">
                 <span className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-[#1D63DC] flex items-center justify-center shrink-0">
                   <HardDrive className="w-5 h-5" />
@@ -1945,7 +2272,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       discountValue: String(p.discountValue || 0),
                       stock: String(p.stockQty),
                     };
-                    const rowPricing = computeClientDiscountedPricing({
+                    const rowPricing = dataRepository.computeDiscountedPricing({
                       originalPrice: Number(edit.originalPrice) || 0,
                       discountType: edit.discountType,
                       discountValue: Number(edit.discountValue) || 0,
@@ -2048,10 +2375,63 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </section>
       )}
 
+      {/* TAB: ORDERAN MASUK */}
+      {activeTab === 'incoming' && loggedInStore && (
+        <StaffIncomingOrdersView
+          store={loggedInStore}
+          orders={regularIncomingOrders}
+          loading={loadingIncomingOrders}
+          mode="regular"
+          trialBadgeEnabled={trialBadgeEnabled}
+          staffToken={staffToken}
+          onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
+          onOrderPrinted={(printedOrder, noticeText) => {
+            setIncomingOrders((prev) =>
+              prev.filter((o) => o.receiptNumber !== printedOrder.receiptNumber)
+            );
+            setHistoryRefreshSignal((n) => n + 1);
+            setBannerMessage({ type: 'ok', text: noticeText });
+          }}
+          onNotice={setBannerMessage}
+        />
+      )}
+
+      {/* TAB: ORDERAN PRIORITAS */}
+      {activeTab === 'priority' && !trialBadgeEnabled && loggedInStore && (
+        <StaffIncomingOrdersView
+          store={loggedInStore}
+          orders={priorityIncomingOrders}
+          loading={loadingIncomingOrders}
+          mode="priority"
+          trialBadgeEnabled={trialBadgeEnabled}
+          staffToken={staffToken}
+          onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
+          onOrderPrinted={(printedOrder, noticeText) => {
+            setIncomingOrders((prev) =>
+              prev.filter((o) => o.receiptNumber !== printedOrder.receiptNumber)
+            );
+            setHistoryRefreshSignal((n) => n + 1);
+            setBannerMessage({ type: 'ok', text: noticeText });
+          }}
+          onNotice={setBannerMessage}
+        />
+      )}
+
+      {/* TAB: HISTORY ORDERAN */}
+      {activeTab === 'history' && loggedInStore && (
+        <StaffOrderHistoryView
+          store={loggedInStore}
+          staffToken={staffToken}
+          refreshSignal={historyRefreshSignal}
+          trialBadgeEnabled={trialBadgeEnabled}
+          onNotice={setBannerMessage}
+        />
+      )}
+
       {/* TAB 3: MENU OWNER (DIPROTEKSI USER ID & PASSWORD MENU OWNER) */}
       {activeTab === 'dashboard' && loggedInStore && (
         ownerToken ? (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs sm:text-sm text-emerald-950">
                 <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -2060,18 +2440,171 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   performa toko {loggedInStore.name}.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setOwnerToken(null);
-                  onClearInitialOwnerAuth?.();
-                }}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Kunci Menu Owner
-              </button>
+              {!trialBadgeEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOwnerToken(null);
+                    onClearInitialOwnerAuth?.();
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Kunci Menu Owner
+                </button>
+              )}
             </div>
+
+            {/* Owner: Edit Password Login Pegawai Toko */}
+            <section className="relative bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="owner_staff_password"
+                positionClass="top-3 right-3"
+              />
+
+              <div className="flex items-start gap-3 pr-8">
+                <span className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-[#1D63DC] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                    Edit Password Login Pegawai Toko
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    Ubah password login pegawai untuk toko{' '}
+                    <strong>{loggedInStore.name}</strong> (User ID Pegawai:{' '}
+                    <span className="font-mono font-semibold text-[#0F4C81]">
+                      {loggedInStore.userId}
+                    </span>
+                    ). Perubahan langsung berlaku saat pegawai login di perangkat mana saja.
+                  </p>
+                </div>
+              </div>
+
+              {trialBadgeEnabled || loggedInStore.isTrial ? (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs sm:text-sm text-amber-900">
+                  Akun Trial Account menggunakan kredensial tetap (User ID:{' '}
+                  <strong className="font-mono">trial account</strong> · Password:{' '}
+                  <strong className="font-mono">1111</strong>) dan tidak dapat diubah.
+                </div>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setStaffPasswordMsg(null);
+                    const nextPass = newStaffPasswordInput.trim();
+                    const confirmPass = confirmStaffPasswordInput.trim();
+                    if (nextPass.length < 4) {
+                      setStaffPasswordMsg({
+                        type: 'err',
+                        text: 'Password baru pegawai minimal 4 karakter.',
+                      });
+                      return;
+                    }
+                    if (confirmPass && nextPass !== confirmPass) {
+                      setStaffPasswordMsg({
+                        type: 'err',
+                        text: 'Konfirmasi password tidak cocok dengan password baru.',
+                      });
+                      return;
+                    }
+                    setSavingStaffPassword(true);
+                    try {
+                      const res = await dataRepository.updateStaffPassword(ownerToken, nextPass);
+                      setLoggedInStore(res.store);
+                      onStoreAuthenticated?.(res.store);
+                      setNewStaffPasswordInput('');
+                      setConfirmStaffPasswordInput('');
+                      setStaffPasswordMsg({ type: 'ok', text: res.message });
+                    } catch (err: any) {
+                      setStaffPasswordMsg({
+                        type: 'err',
+                        text: err?.message || 'Gagal memperbarui password pegawai toko.',
+                      });
+                    } finally {
+                      setSavingStaffPassword(false);
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  {staffPasswordMsg && (
+                    <div
+                      role="status"
+                      className={`p-3.5 rounded-xl border text-xs sm:text-sm font-medium ${
+                        staffPasswordMsg.type === 'ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-red-50 border-red-200 text-red-700'
+                      }`}
+                    >
+                      {staffPasswordMsg.text}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Password Baru Pegawai Toko
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type={showNewStaffPassword ? 'text' : 'password'}
+                          value={newStaffPasswordInput}
+                          onChange={(e) => setNewStaffPasswordInput(e.target.value)}
+                          placeholder="Minimal 4 karakter"
+                          minLength={4}
+                          maxLength={100}
+                          required
+                          className="w-full min-h-[44px] pl-10 pr-10 py-2 rounded-xl border border-slate-300 text-sm text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewStaffPassword((prev) => !prev)}
+                          aria-label="Tampilkan atau sembunyikan password baru pegawai"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                        >
+                          {showNewStaffPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ulangi Password Baru (Opsional)
+                      </label>
+                      <input
+                        type={showNewStaffPassword ? 'text' : 'password'}
+                        value={confirmStaffPasswordInput}
+                        onChange={(e) => setConfirmStaffPasswordInput(e.target.value)}
+                        placeholder="Ketik ulang password baru"
+                        maxLength={100}
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 text-sm text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingStaffPassword}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {savingStaffPassword ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      {savingStaffPassword ? 'Menyimpan...' : 'Simpan Password Pegawai'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </section>
 
             <OwnerDashboardView storeId={loggedInStore.id} staffToken={ownerToken} />
           </div>
@@ -2152,7 +2685,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       {activeTab === 'ads' && canManageStoreAds && loggedInStore && (
         <VideoAdsManager
           title="Iklan Berbayar Toko (10 Video Maks. 60 Detik & 10 Banner Gambar)"
-          subtitle="Semua video dan banner gambar tersimpan langsung di perangkat toko ini. Video (16:9 suara otomatis) tayang di atas & bawah hero beranda, sedangkan banner tampil di halaman konsumen."
+          subtitle="Semua video dan banner tersinkronisasi untuk toko ini. Video (utama 1080×1920 / 9:16, mendukung 16:9 & 1:1) diputar full-screen saat konsumen membuka Katalog (Skip 5 dtk) dan klik Submit Order (Skip 10 dtk), sedangkan banner tampil di halaman konsumen."
           storageMode="device"
           storeId={loggedInStore.id}
           authToken={staffToken || ''}
@@ -2198,7 +2731,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     setBannerMessage(null);
                     try {
                       const dataUrl = await compressBackgroundToDataUrl(file);
-                      await saveDeviceCustomBackground(loggedInStore.id, dataUrl);
+                      await dataRepository.saveCustomBackground(loggedInStore.id, dataUrl);
                       if (
                         isServerSyncToken(staffToken) &&
                         (typeof navigator === 'undefined' || navigator.onLine !== false)
@@ -2238,7 +2771,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     setSavingBackground(true);
                     setBannerMessage(null);
                     try {
-                      await clearDeviceCustomBackground(loggedInStore.id);
+                      await dataRepository.clearCustomBackground(loggedInStore.id);
                       if (
                         isServerSyncToken(staffToken) &&
                         (typeof navigator === 'undefined' || navigator.onLine !== false)
@@ -2461,22 +2994,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       {modalBrandCategories.size > 0 ? (
                         <>
                           <optgroup label={`Kategori Produk Brand ${form.brand}`}>
-                            {CATEGORIES.filter((c) => modalBrandCategories.has(c.slug)).map((c) => (
-                              <option key={c.slug} value={c.slug}>
-                                {c.name}
-                              </option>
-                            ))}
+                            {staffCategories
+                              .filter((c) => modalBrandCategories.has(c.slug))
+                              .map((c) => (
+                                <option key={c.slug} value={c.slug}>
+                                  {c.name}
+                                </option>
+                              ))}
                           </optgroup>
                           <optgroup label="Kategori Produk Lainnya">
-                            {CATEGORIES.filter((c) => !modalBrandCategories.has(c.slug)).map((c) => (
-                              <option key={c.slug} value={c.slug}>
-                                {c.name}
-                              </option>
-                            ))}
+                            {staffCategories
+                              .filter((c) => !modalBrandCategories.has(c.slug))
+                              .map((c) => (
+                                <option key={c.slug} value={c.slug}>
+                                  {c.name}
+                                </option>
+                              ))}
                           </optgroup>
                         </>
                       ) : (
-                        CATEGORIES.map((c) => (
+                        staffCategories.map((c) => (
                           <option key={c.slug} value={c.slug}>
                             {c.name}
                           </option>
@@ -2737,8 +3274,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               </div>
 
               {/* LANGKAH 4: BANTUAN AI UNTUK KETERANGAN, ANJURAN USIA & BAHAN-BAHAN PRODUK */}
-              <div className="rounded-2xl border border-sky-200 bg-sky-50/40 p-4 sm:p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative rounded-2xl border border-sky-200 bg-sky-50/40 p-4 sm:p-5 space-y-4">
+                <TrialInfoBadge
+                  enabled={trialBadgeEnabled}
+                  featureKey="staff_ai_helper"
+                  positionClass="top-2.5 right-2.5"
+                />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-8">
                   <div>
                     <h3 className="font-display text-sm font-bold text-slate-900">
                       4. Keterangan Produk, Anjuran Pemakaian Usia &amp; Bahan-Bahan Produk

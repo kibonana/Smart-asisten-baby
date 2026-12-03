@@ -12,14 +12,16 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { formatRupiah, QUICK_PRIORITIES } from '../constants/categories';
-import { logDeviceActivity } from '../storage/deviceStoreDb';
+import { dataRepository } from '../services/dataRepository';
 import type { AIComparisonResult, ProductRecord, StorePublicInfo } from '../types';
 import { PriorityIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
+import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface ComparisonResultViewProps {
   store: StorePublicInfo;
   sessionId: string;
+  isTrialMode?: boolean;
   selectedProducts: ProductRecord[];
   onBackToCatalog: () => void;
   onRemoveProduct: (product: ProductRecord) => void;
@@ -30,12 +32,14 @@ interface ComparisonResultViewProps {
 export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   store,
   sessionId,
+  isTrialMode = false,
   selectedProducts,
   onBackToCatalog,
   onRemoveProduct,
   onBuyProduct,
   onOpenRating,
 }) => {
+  const trialBadgeEnabled = Boolean(isTrialMode || store.isTrial);
   const [selectedPriorities, setSelectedPriorities] = useState<string[]>([]);
   const [customNeed, setCustomNeed] = useState('');
   const [loading, setLoading] = useState(false);
@@ -50,6 +54,18 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       setErrorMsg('Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.');
       return;
     }
+    const compactInStockProducts = dataRepository.prepareComparisonProductsForAI(
+      store.id,
+      selectedProducts
+    );
+    if (compactInStockProducts.length < 2) {
+      setResult(null);
+      setErrorMsg(
+        'Pilih minimal 2 produk aktif dengan stok tersedia pada toko ini untuk dibandingkan oleh AI.'
+      );
+      return;
+    }
+
     setLoading(true);
     setErrorMsg('');
     const controller = new AbortController();
@@ -61,28 +77,9 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           storeId: store.id,
+          store_id: store.id,
           sessionId,
-          products: selectedProducts.map((p) => ({
-            id: p.id,
-            categorySlug: p.categorySlug,
-            name: p.name,
-            brand: p.brand,
-            variant: p.variant,
-            sizeVolume: p.sizeVolume,
-            description: p.description,
-            composition: p.composition,
-            specifications: p.specifications,
-            benefits: p.benefits,
-            usageInstructions: p.usageInstructions,
-            ageRecommendation: p.ageRecommendation,
-            verifiedSource: p.verifiedSource,
-            aiVerified: p.aiVerified,
-            aiPriceTier: p.aiPriceTier,
-            competitorPriceNote: p.competitorPriceNote,
-            storePrice: p.storePrice,
-            stockQty: p.stockQty,
-            priceTier: p.priceTier,
-          })),
+          products: compactInStockProducts,
           priorities: prioritiesOverride ?? selectedPriorities,
           customNeed: needOverride ?? customNeed,
         }),
@@ -105,16 +102,18 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       }
       setResult(data.comparison);
       if (sessionId) {
-        logDeviceActivity(
-          store.id,
-          sessionId,
-          'compare_ai',
-          data.comparison?.recommendedProductId || null,
-          {
-            productIds: selectedProducts.map((p) => p.id),
-            priorities: prioritiesOverride ?? selectedPriorities,
-          }
-        ).catch(() => {});
+        dataRepository
+          .logActivity(
+            store.id,
+            sessionId,
+            'compare_ai',
+            data.comparison?.recommendedProductId || null,
+            {
+              productIds: compactInStockProducts.map((p) => p.id),
+              priorities: prioritiesOverride ?? selectedPriorities,
+            }
+          )
+          .catch(() => {});
       }
     } catch (err: any) {
       setResult(null);
@@ -220,8 +219,13 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       </section>
 
       {/* Consumer Needs Customizer with Mockup Priority Icons */}
-      <section className="bg-white rounded-3xl border border-sky-100 p-5 sm:p-6 space-y-4">
-        <div>
+      <section className="relative bg-white rounded-3xl border border-sky-100 p-5 sm:p-6 space-y-4">
+        <TrialInfoBadge
+          enabled={trialBadgeEnabled}
+          featureKey="compare_priority"
+          positionClass="top-3 right-3"
+        />
+        <div className="pr-8">
           <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
             Apa yang paling penting untuk Anda?
           </h2>
@@ -309,7 +313,12 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       {result && !loading && (
         <div className="space-y-6">
           {/* Golden "Rekomendasi Utama" Banner matching Mockup Panel 5 */}
-          <section className="bg-gradient-to-br from-amber-50 via-[#FFFBEB] to-sky-50 rounded-3xl border border-amber-200 p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center gap-6">
+          <section className="relative bg-gradient-to-br from-amber-50 via-[#FFFBEB] to-sky-50 rounded-3xl border border-amber-200 p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center gap-6">
+            <TrialInfoBadge
+              enabled={trialBadgeEnabled}
+              featureKey="compare_result"
+              positionClass="top-3 right-3"
+            />
             {recommendedProduct && (
               <ProductVisual
                 categorySlug={recommendedProduct.categorySlug}

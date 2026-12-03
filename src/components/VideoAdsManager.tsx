@@ -132,6 +132,30 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           setBanners([]);
           return;
         }
+        const canUseServer =
+          Boolean(authToken && authToken !== 'offline-staff' && authToken !== 'offline-owner') &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+        if (canUseServer) {
+          try {
+            const [vRes, bRes] = await Promise.all([
+              fetch('/api/staff/ads/videos', {
+                headers: { Authorization: `Bearer ${authToken}` },
+              }),
+              fetch('/api/staff/ads/banners', {
+                headers: { Authorization: `Bearer ${authToken}` },
+              }),
+            ]);
+            if (vRes.ok && bRes.ok) {
+              const vData = await vRes.json();
+              const bData = await bRes.json();
+              setVideos((vData.videos || []) as AdVideoRecord[]);
+              setBanners((bData.banners || []) as AdBannerRecord[]);
+              return;
+            }
+          } catch {
+            // Fallback to local device storage when offline
+          }
+        }
         const [vList, bList] = await Promise.all([
           listDeviceAdVideos(storeId),
           listDeviceAdBanners(storeId),
@@ -232,8 +256,13 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           brandName: cleanBrand,
           packageMonths,
         });
-        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
-          fetch(`/api/staff/ads/upload/${slot}`, {
+        if (
+          authToken &&
+          authToken !== 'offline-staff' &&
+          authToken !== 'offline-owner' &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const res = await fetch(`/api/staff/ads/upload/${slot}`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${authToken}`,
@@ -243,7 +272,15 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               'X-Brand-Name': encodeURIComponent(cleanBrand),
             },
             body: file,
-          }).catch(() => {});
+          });
+          if (res.status === 401) {
+            onUnauthorized?.();
+            return;
+          }
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData?.error || 'Gagal menyinkronkan video iklan ke server.');
+          }
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
         await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
@@ -279,7 +316,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
 
       setMessage({
         type: 'ok',
-        text: `Video Baris ${slot}${cleanBrand ? ` (${cleanBrand})` : ''} paket ${packageMonths} bulan berhasil diunggah dan langsung aktif di beranda rasio 16:9 dengan suara otomatis.`,
+        text: `Video Baris ${slot}${cleanBrand ? ` (${cleanBrand})` : ''} paket ${packageMonths} bulan berhasil diunggah dan langsung aktif sebagai iklan full-screen bersuara (mendukung 9:16, 16:9 & 1:1).`,
       });
       await loadAllAds();
       onAdsChanged?.();
@@ -297,8 +334,13 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung.');
         await deleteDeviceAdVideo(storeId, slot);
-        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
-          fetch(`/api/staff/ads/videos/${slot}`, {
+        if (
+          authToken &&
+          authToken !== 'offline-staff' &&
+          authToken !== 'offline-owner' &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          await fetch(`/api/staff/ads/videos/${slot}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${authToken}` },
           }).catch(() => {});
@@ -355,8 +397,13 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           brandName: cleanBrand,
           packageMonths,
         });
-        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
-          fetch(`/api/staff/ads/banners/upload/${slot}`, {
+        if (
+          authToken &&
+          authToken !== 'offline-staff' &&
+          authToken !== 'offline-owner' &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const res = await fetch(`/api/staff/ads/banners/upload/${slot}`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${authToken}`,
@@ -365,7 +412,15 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               'X-Brand-Name': encodeURIComponent(cleanBrand),
             },
             body: file,
-          }).catch(() => {});
+          });
+          if (res.status === 401) {
+            onUnauthorized?.();
+            return;
+          }
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData?.error || 'Gagal menyinkronkan banner iklan ke server.');
+          }
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
         await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
@@ -418,8 +473,13 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       if (storageMode === 'device') {
         if (!storeId) throw new Error('Toko belum terhubung.');
         await deleteDeviceAdBanner(storeId, slot);
-        if (authToken && authToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine)) {
-          fetch(`/api/staff/ads/banners/${slot}`, {
+        if (
+          authToken &&
+          authToken !== 'offline-staff' &&
+          authToken !== 'offline-owner' &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          await fetch(`/api/staff/ads/banners/${slot}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${authToken}` },
           }).catch(() => {});
@@ -485,7 +545,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                     src={item.videoUrl}
                     controls
                     playsInline
-                    className="w-full sm:w-52 aspect-video rounded-xl bg-slate-900 object-cover border border-slate-200 shrink-0"
+                    className="w-full sm:w-52 aspect-video rounded-xl bg-slate-950 object-contain border border-slate-200 shrink-0"
                   />
                 ) : (
                   <div className="w-full sm:w-52 aspect-video rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-xs text-slate-400 shrink-0">
@@ -502,7 +562,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                   {item ? (
                     <div className="space-y-0.5 text-xs">
                       <p className="text-emerald-700 font-mono font-semibold tabular-nums">
-                        Aktif (16:9 · Suara Otomatis) · {Math.round(item.durationSeconds)} detik ·{' '}
+                        Aktif (Full-Screen · Suara Otomatis) · {Math.round(item.durationSeconds)} detik ·{' '}
                         {formatBytes(item.fileSizeBytes)}
                       </p>
                       <p className="text-slate-600 font-medium tabular-nums">
@@ -514,7 +574,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                     </div>
                   ) : (
                     <p className="text-xs text-slate-500">
-                      Format MP4/WebM, rasio 16:9, durasi maksimal 60 detik.
+                      Utama 1080×1920 px (9:16 Portrait Full-Screen), mendukung 16:9 &amp; 1:1 · MP4/WebM maks 60 detik.
                     </p>
                   )}
                 </div>
@@ -873,15 +933,19 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             </div>
           ) : mediaTab === 'video' ? (
             <div className="space-y-8">
+              <div className="rounded-2xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs sm:text-sm text-sky-950">
+                Video iklan diputar <strong>full-screen bersuara</strong> sebanyak 2 kali pada alur konsumen:
+                saat membuka Katalog (<strong>Skip Iklan</strong> setelah 5 detik) dan saat klik <strong>Submit Order</strong> (<strong>Skip Iklan</strong> setelah 10 detik). Rekomendasi utama: <strong>1080×1920 px (9:16 portrait)</strong>, mendukung <strong>16:9</strong> dan <strong>1:1</strong> tanpa terpotong.
+              </div>
               {renderVideoSlots(
                 [1, 2, 3, 4, 5],
-                'Baris 1–5 · Video Iklan Atas Beranda (16:9)',
-                'Diputar otomatis bersuara & bergantian di bagian atas beranda'
+                'Baris 1–5 · Video Iklan Masuk Katalog & Order (9:16 / 16:9 / 1:1)',
+                'Diputar saat konsumen masuk Katalog (Skip 5 detik) & bergantian saat Submit Order'
               )}
               {renderVideoSlots(
                 [6, 7, 8, 9, 10],
-                'Baris 6–10 · Video Iklan Bawah Beranda (16:9)',
-                'Diputar otomatis bersuara & bergantian di bagian bawah hero'
+                'Baris 6–10 · Video Iklan Tambahan & Submit Order (9:16 / 16:9 / 1:1)',
+                'Ikut antrean putar penuh bersuara saat Submit Order (Skip 10 detik) & rotasi Katalog'
               )}
             </div>
           ) : (

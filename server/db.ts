@@ -11,6 +11,8 @@ import type {
   CategorySlug,
   DiscountType,
   HomeAdsPayload,
+  OrderHistoryPeriod,
+  OrderStatus,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
@@ -170,6 +172,9 @@ export function initDatabase(): void {
   if (!hasColumn('stores', 'owner_password_hash')) {
     db.exec(`ALTER TABLE stores ADD COLUMN owner_password_hash TEXT NOT NULL DEFAULT '';`);
   }
+  if (!hasColumn('stores', 'is_trial')) {
+    db.exec(`ALTER TABLE stores ADD COLUMN is_trial INTEGER NOT NULL DEFAULT 0;`);
+  }
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_owner_user_id
      ON stores(LOWER(TRIM(owner_user_id)))
@@ -241,6 +246,28 @@ export function initDatabase(): void {
   }
   if (!hasColumn('store_inventory', 'discount_value')) {
     db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;`);
+  }
+
+  // Safe incremental column upgrades on sales_orders & sales_order_items for Orderan Masuk / History Orderan
+  if (tableExists('sales_orders')) {
+    if (!hasColumn('sales_orders', 'note')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN note TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'status')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN status TEXT NOT NULL DEFAULT 'incoming';`);
+    }
+    if (!hasColumn('sales_orders', 'printed_at')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN printed_at TEXT;`);
+    }
+    if (!hasColumn('sales_orders', 'printer_name')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN printer_name TEXT NOT NULL DEFAULT '';`);
+    }
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_sales_orders_store_status ON sales_orders(store_id, status, created_at);`
+    );
+  }
+  if (tableExists('sales_order_items') && !hasColumn('sales_order_items', 'variant')) {
+    db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
   }
 
   purgeExpiredAds();
@@ -403,10 +430,14 @@ function createMultiStoreTables(): void {
       session_id TEXT NOT NULL DEFAULT '',
       customer_name TEXT NOT NULL DEFAULT '',
       whatsapp_number TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
       subtotal_amount INTEGER NOT NULL DEFAULT 0,
       priority_fee INTEGER NOT NULL DEFAULT 0,
       total_amount INTEGER NOT NULL DEFAULT 0,
       is_priority_order INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'incoming',
+      printed_at TEXT,
+      printer_name TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       UNIQUE(store_id, receipt_number),
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
@@ -419,6 +450,7 @@ function createMultiStoreTables(): void {
       product_id INTEGER NOT NULL DEFAULT 0,
       product_name TEXT NOT NULL DEFAULT '',
       brand TEXT NOT NULL DEFAULT '',
+      variant TEXT NOT NULL DEFAULT '',
       category_slug TEXT NOT NULL DEFAULT '',
       quantity INTEGER NOT NULL DEFAULT 1,
       unit_price INTEGER NOT NULL DEFAULT 0,
@@ -1026,7 +1058,8 @@ function mapStorePublic(row: any): StorePublicInfo {
     adMode: (row.ad_mode as AdOwnerType) || 'none',
     adPlan: (row.ad_plan as SubscriptionPlanId) || null,
     adEndAt: row.ad_end_at || null,
-    isAdPackageValid: isAdPackageValid(row),
+    isAdPackageValid: Boolean(row.is_trial) || isAdPackageValid(row),
+    isTrial: Boolean(row.is_trial),
   };
 }
 
@@ -1047,10 +1080,10 @@ function mapStoreAdmin(row: any): StoreAdminRecord {
 export function listPublicStores(): StorePublicInfo[] {
   const rows = db
     .prepare(
-      `SELECT id, user_id, owner_user_id, name, is_active, is_registered, subscription_plan, subscription_end_at,
+      `SELECT id, user_id, owner_user_id, name, is_active, is_registered, is_trial, subscription_plan, subscription_end_at,
               ad_mode, ad_plan, ad_end_at
        FROM stores
-       WHERE is_registered = 1
+       WHERE is_registered = 1 AND is_trial = 0
        ORDER BY id ASC`
     )
     .all();
@@ -1063,7 +1096,7 @@ export function listAllStoresForAdmin(): StoreAdminRecord[] {
       `SELECT s.*,
         (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
        FROM stores s
-       WHERE s.is_registered = 1
+       WHERE s.is_registered = 1 AND s.is_trial = 0
        ORDER BY s.id DESC`
     )
     .all();
@@ -1187,6 +1220,10 @@ function validateStoreUserIdsUnique(
     throw new Error('User ID 280308 khusus untuk Pengembang dan tidak dapat digunakan untuk toko.');
   }
 
+  if (cleanStaff === 'trial account' || cleanOwner === 'trial account') {
+    throw new Error('User ID "trial account" dicadangkan khusus untuk mode Trial Account.');
+  }
+
   if (cleanOwner && cleanStaff === cleanOwner) {
     throw new Error('User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.');
   }
@@ -1222,6 +1259,236 @@ function validateStoreUserIdsUnique(
       throw new Error('User ID Menu Owner sudah digunakan oleh akun lain.');
     }
   }
+}
+
+export function verifyTrialAccountLogin(
+  userId: string,
+  password: string
+): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  if (userId.trim().toLowerCase() !== 'trial account') {
+    return { ok: false, error: 'Bukan kredensial Trial Account.' };
+  }
+  if (password !== '1111') {
+    return { ok: false, error: 'Password Trial Account salah.' };
+  }
+
+  const dates = addMonthsSqlDatetime(12);
+  let row = db
+    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = 'trial account' AND is_trial = 1`)
+    .get() as any;
+
+  if (!row) {
+    const info = db
+      .prepare(
+        `INSERT INTO stores (
+          store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash,
+          is_active, is_registered, is_trial,
+          subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
+          ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at
+        ) VALUES (?, 'trial account', '', 'Toko Trial Smart Baby', ?, '', 1, 0, 1, '12_months', 0, ?, ?, 'store', '12_months', 0, ?, ?)`
+      )
+      .run(
+        `TRIAL-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+        hashPassword('1111'),
+        dates.start,
+        dates.end,
+        dates.start,
+        dates.end
+      );
+    const createdId = Number(info.lastInsertRowid);
+    row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(createdId);
+  } else {
+    db.prepare(
+      `UPDATE stores
+       SET is_active = 1,
+           subscription_plan = '12_months',
+           subscription_start_at = ?,
+           subscription_end_at = ?,
+           ad_mode = 'store',
+           ad_plan = '12_months',
+           ad_start_at = ?,
+           ad_end_at = ?,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(dates.start, dates.end, dates.start, dates.end, row.id);
+    row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(row.id);
+  }
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM products WHERE store_id = ?`)
+    .get(row.id) as { cnt: number };
+
+  if ((countRow?.cnt || 0) === 0) {
+    const trialSeeds: ProductUpsertInput[] = [
+      {
+        storeId: row.id,
+        categorySlug: 'susu-bayi',
+        name: 'Lactogrow 3 Madu',
+        brand: 'Nestle',
+        variant: 'Madu',
+        sizeVolume: '750g',
+        barcode: '8992696411234',
+        description: 'Susu pertumbuhan bernutrisi dengan Lactobacillus reuteri, DHA, kalsium, dan vitamin untuk mendukung tumbuh kembang optimal.',
+        composition: 'Padatan susu, minyak nabati, maltodekstrin, sukrosa, madu bubuk, minyak ikan (DHA), premiks vitamin & mineral, Lactobacillus reuteri.',
+        specifications: 'Kemasan kotak 750 gram, rasa madu lembut tanpa pemanis buatan.',
+        benefits: 'Membantu menjaga kesehatan saluran cerna dan mendukung kecerdasan serta kekuatan tulang anak.',
+        usageInstructions: 'Larutkan 7 sendok takar ke dalam 180 ml air matang hangat. Sajikan segera setelah dilarutkan.',
+        ageRecommendation: '1 – 3 Tahun',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'GOLD',
+        competitorPriceNote: 'Pilihan ekonomis populer di toko bayi',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 118000,
+        discountType: 'percent',
+        discountValue: 10,
+        storePrice: 106200,
+        stockQty: 18,
+      },
+      {
+        storeId: row.id,
+        categorySlug: 'susu-bayi',
+        name: 'S-26 Procal Gold Tahap 3',
+        brand: 'Wyeth',
+        variant: 'Vanila',
+        sizeVolume: '900g',
+        barcode: '8998888123456',
+        description: 'Formula susu pertumbuhan premium dengan Multiexcel α-Lipids System, AA, DHA, dan protein berkualitas untuk daya pikir si kecil.',
+        composition: 'Susu skim, laktosa, minyak nabati, oligofruktosa, konsentrat whey protein, DHA, AA, kolin, taurin, 12 vitamin & mineral.',
+        specifications: 'Kaleng 900 gram dengan sendok takar higienis di tutup.',
+        benefits: 'Mendukung perkembangan otak, penglihatan, serta daya tahan tubuh anak aktif.',
+        usageInstructions: 'Campurkan 5 sendok takar rata ke dalam 180 ml air hangat (±45°C).',
+        ageRecommendation: '1 – 3 Tahun',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'PREMIUM',
+        competitorPriceNote: 'Kelas premium dengan nutrisi lengkap',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 315000,
+        discountType: 'none',
+        discountValue: 0,
+        storePrice: 315000,
+        stockQty: 10,
+      },
+      {
+        storeId: row.id,
+        categorySlug: 'popok',
+        name: 'Pampers Baby Dry Pants L',
+        brand: 'Pampers',
+        variant: 'Celana Size L',
+        sizeVolume: 'Isi 30 pcs',
+        barcode: '4902430771122',
+        description: 'Popok celana ekstra kering hingga 12 jam dengan saluran udara breathable agar kulit bayi tetap nyaman sepanjang malam.',
+        composition: 'Non-woven lembut, pulp selulosa, gel penyerap super (SAP), film PE breathable, karet pinggang elastis.',
+        specifications: 'Ukuran L (9–14 kg), isi 30 popok celana dengan indikator pipis.',
+        benefits: 'Menjaga kulit bayi tetap kering, bebas ruam popok, dan bebas gerak.',
+        usageInstructions: 'Pakaikan seperti celana biasa dan ganti setiap 4–6 jam atau saat indikator warna berubah.',
+        ageRecommendation: '9 – 14 kg (Bayi 8–24 Bulan)',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'PLATINUM',
+        competitorPriceNote: 'Daya serap tinggi kelas menengah-atas',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 95000,
+        discountType: 'nominal',
+        discountValue: 10000,
+        storePrice: 85000,
+        stockQty: 24,
+      },
+      {
+        storeId: row.id,
+        categorySlug: 'skincare-bayi',
+        name: 'Cetaphil Baby Gentle Wash & Shampoo',
+        brand: 'Cetaphil',
+        variant: 'Calendula Organik',
+        sizeVolume: '230ml',
+        barcode: '3499320011223',
+        description: 'Sabun mandi sekaligus sampo lembut bebas sabun dan paraben dengan ekstrak calendula organik untuk kulit sensitif bayi.',
+        composition: 'Aqua, Cocamidopropyl Betaine, Glycerin, Panthenol, Calendula Officinalis Flower Extract, Tocopherol.',
+        specifications: 'Botol pump 230 ml, pH seimbang, hypoallergenic, tidak perih di mata.',
+        benefits: 'Membersihkan tanpa mengeringkan serta menenangkan kulit bayi yang sensitif.',
+        usageInstructions: 'Tuangkan ke telapak tangan atau waslap basah, usapkan lembut ke rambut & tubuh lalu bilas bersih.',
+        ageRecommendation: '0+ Bulan (Newborn)',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'PLATINUM',
+        competitorPriceNote: 'Teruji dermatologis untuk kulit sensitif',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 129000,
+        discountType: 'none',
+        discountValue: 0,
+        storePrice: 129000,
+        stockQty: 14,
+      },
+      {
+        storeId: row.id,
+        categorySlug: 'botol-susu',
+        name: 'Pigeon Wide Neck SofTouch PPSU',
+        brand: 'Pigeon',
+        variant: 'Wide Neck',
+        sizeVolume: '240ml',
+        barcode: '4902508003456',
+        description: 'Botol susu PPSU bebas BPA tahan panas hingga 180°C dengan dot peristaltic plus yang meniru hisapan alami bayi.',
+        composition: 'Botol Polyphenylsulfone (PPSU) food-grade bebas BPA, dot silikon lembut medis.',
+        specifications: 'Kapasitas 240 ml, dilengkapi katup anti-kolik (AVS) dan dot ukuran M.',
+        benefits: 'Mengurangi risiko kembung/kolik dan membantu bayi tidak bingung puting.',
+        usageInstructions: 'Sterilkan botol dan dot sebelum pemakaian pertama serta cuci bersih dengan sabun khusus botol setelah dipakai.',
+        ageRecommendation: '3+ Bulan',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'PREMIUM',
+        competitorPriceNote: 'Material PPSU awet tahan sterilisasi uap',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 155000,
+        discountType: 'none',
+        discountValue: 0,
+        storePrice: 155000,
+        stockQty: 12,
+      },
+      {
+        storeId: row.id,
+        categorySlug: 'perlengkapan-jalan-bayi',
+        name: 'Cocolatte Pockit Compact Stroller',
+        brand: 'Cocolatte',
+        variant: 'Cabin Size Abu-Abu',
+        sizeVolume: '1 Unit (4.8 kg)',
+        barcode: '8994455667788',
+        description: 'Kereta dorong bayi lipat super ringkas berukuran kabin pesawat dengan kanopi pelindung matahari dan sabuk pengaman 5 titik.',
+        composition: 'Rangka aluminium ringan, kain kanvas breathable, roda PU anti-selip.',
+        specifications: 'Berat 4.8 kg, beban maksimal 20 kg, lipat dua langkah ukuran cabin-friendly.',
+        benefits: 'Praktis dibawa bepergian atau naik pesawat dengan posisi duduk nyaman dan aman.',
+        usageInstructions: 'Buka kunci rangka hingga berbunyi klik sebelum mendudukkan bayi dan selalu pasang sabuk pengaman 5 titik.',
+        ageRecommendation: '6 Bulan – 3 Tahun (Maks 20 kg)',
+        verifiedSource: 'Data Demo Trial Smart Baby',
+        aiVerified: true,
+        aiPriceTier: 'PREMIUM',
+        competitorPriceNote: 'Ringan dan muat di bagasi kabin',
+        primaryPhotoUrl: '',
+        frontPackagingUrl: '',
+        backPackagingUrl: '',
+        originalPrice: 1650000,
+        discountType: 'percent',
+        discountValue: 10,
+        storePrice: 1485000,
+        stockQty: 5,
+      },
+    ];
+    for (const seed of trialSeeds) {
+      createProduct(seed);
+    }
+  }
+
+  return { ok: true, store: mapStorePublic(row) };
 }
 
 export function registerStoreWithPlan(input: {
@@ -1337,6 +1604,36 @@ export function updateStoreDetails(
     )
     .get(storeId);
   return mapStoreAdmin(row);
+}
+
+export function updateStoreStaffPassword(
+  storeId: number,
+  newPassword: string
+): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
+  if (!existing) {
+    return { ok: false, error: 'Toko tidak ditemukan.' };
+  }
+  if (existing.is_trial) {
+    return { ok: false, error: 'Password Trial Account tidak dapat diubah.' };
+  }
+  const cleanPass = String(newPassword || '').trim();
+  if (cleanPass.length < 4) {
+    return { ok: false, error: 'Password pegawai baru minimal 4 karakter.' };
+  }
+  if (cleanPass.length > 100) {
+    return { ok: false, error: 'Password pegawai maksimal 100 karakter.' };
+  }
+
+  const passwordHash = hashPassword(cleanPass);
+  db.prepare(
+    `UPDATE stores
+     SET staff_password_hash = ?, is_registered = 1, updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(passwordHash, storeId);
+
+  const updatedRow = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
+  return { ok: true, store: mapStorePublic(updatedRow) };
 }
 
 export function setStoreActiveStatus(storeId: number, isActive: boolean): StoreAdminRecord | null {
@@ -2456,17 +2753,19 @@ export function hasSessionRated(storeId: number, sessionId: string): boolean {
 }
 
 function getDateFilterSql(filter: ReportDateFilter, customDate: string): { clause: string; params: string[] } {
+  const localDateExpr = `CASE WHEN created_at LIKE '%Z' THEN date(created_at, 'localtime') ELSE date(created_at) END`;
+  const localMonthExpr = `CASE WHEN created_at LIKE '%Z' THEN strftime('%Y-%m', created_at, 'localtime') ELSE strftime('%Y-%m', created_at) END`;
   if (filter === 'today') {
-    return { clause: `date(created_at) = date('now', 'localtime')`, params: [] };
+    return { clause: `${localDateExpr} = date('now', 'localtime')`, params: [] };
   }
   if (filter === 'week') {
-    return { clause: `date(created_at) >= date('now', 'localtime', '-6 days')`, params: [] };
+    return { clause: `${localDateExpr} >= date('now', 'localtime', '-6 days')`, params: [] };
   }
   if (filter === 'month') {
-    return { clause: `strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now', 'localtime')`, params: [] };
+    return { clause: `${localMonthExpr} = strftime('%Y-%m', 'now', 'localtime')`, params: [] };
   }
   if (filter === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
-    return { clause: `date(created_at) = ?`, params: [customDate] };
+    return { clause: `${localDateExpr} = ?`, params: [customDate] };
   }
   return { clause: `1 = 1`, params: [] };
 }
@@ -2721,37 +3020,145 @@ function aggregateBrandSalesServer(orders: SalesOrderRecord[]): {
   };
 }
 
+interface RawSalesOrderRow {
+  id: number;
+  store_id: number;
+  receipt_number: string;
+  session_id: string;
+  customer_name: string;
+  whatsapp_number: string;
+  note: string;
+  subtotal_amount: number;
+  priority_fee: number;
+  total_amount: number;
+  is_priority_order: number;
+  status: string;
+  printed_at: string | null;
+  printer_name: string;
+  created_at: string;
+}
+
+function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
+  if (orderRows.length === 0) return [];
+
+  const itemStmt = db.prepare(
+    `SELECT product_id, product_name, brand, variant, category_slug, quantity, unit_price, line_total
+     FROM sales_order_items
+     WHERE order_id = ?
+     ORDER BY id ASC`
+  );
+
+  return orderRows.map((row) => {
+    const items = (
+      itemStmt.all(row.id) as Array<{
+        product_id: number;
+        product_name: string;
+        brand: string;
+        variant: string;
+        category_slug: string;
+        quantity: number;
+        unit_price: number;
+        line_total: number;
+      }>
+    ).map((it) => ({
+      productId: it.product_id,
+      productName: it.product_name,
+      brand: it.brand,
+      variant: it.variant || '',
+      categorySlug: it.category_slug,
+      quantity: it.quantity,
+      unitPrice: it.unit_price,
+      lineTotal: it.line_total,
+    }));
+
+    const isoCreated = row.created_at.includes('T')
+      ? row.created_at
+      : row.created_at.replace(' ', 'T');
+
+    return {
+      id: row.id,
+      storeId: row.store_id,
+      store_id: row.store_id,
+      receiptNumber: row.receipt_number,
+      sessionId: row.session_id,
+      customerName: row.customer_name,
+      whatsappNumber: row.whatsapp_number,
+      note: row.note || '',
+      subtotalAmount: row.subtotal_amount,
+      priorityFee: row.priority_fee,
+      totalAmount: row.total_amount,
+      isPriorityOrder: Boolean(row.is_priority_order),
+      status: row.status === 'printed' ? 'printed' : 'incoming',
+      printedAt: row.printed_at || null,
+      printerName: row.printer_name || '',
+      items,
+      createdAt: isoCreated,
+    };
+  });
+}
+
 export function recordStoreSale(input: {
   storeId: number;
   receiptNumber: string;
   sessionId?: string;
   customerName?: string;
   whatsappNumber?: string;
+  note?: string;
   subtotalAmount: number;
   priorityFee: number;
   totalAmount: number;
   isPriorityOrder: boolean;
+  status?: OrderStatus;
+  printedAt?: string | null;
+  printerName?: string;
+  createdAt?: string;
   items: SalesOrderItemRecord[];
-}): { saved: boolean; duplicate: boolean } {
+}): { saved: boolean; duplicate: boolean; order: SalesOrderRecord | null } {
   const receiptNumber = input.receiptNumber.trim();
   if (!receiptNumber || !Array.isArray(input.items) || input.items.length === 0) {
     throw new Error('Data transaksi dan item belanja wajib lengkap.');
   }
 
   const existing = db
-    .prepare(`SELECT id FROM sales_orders WHERE store_id = ? AND receipt_number = ?`)
-    .get(input.storeId, receiptNumber);
+    .prepare(
+      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+              printer_name, created_at
+       FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
+    )
+    .get(input.storeId, receiptNumber) as RawSalesOrderRow | undefined;
   if (existing) {
-    return { saved: true, duplicate: true };
+    return { saved: true, duplicate: true, order: hydrateSalesOrders([existing])[0] || null };
   }
 
+  const normalizedCreatedAt = (() => {
+    if (typeof input.createdAt === 'string' && input.createdAt.trim()) {
+      const parsed = Date.parse(input.createdAt);
+      if (!Number.isNaN(parsed)) {
+        return new Date(parsed).toISOString();
+      }
+    }
+    return new Date().toISOString();
+  })();
+
+  const status: OrderStatus = input.status === 'printed' ? 'printed' : 'incoming';
+  const printedAt =
+    status === 'printed'
+      ? typeof input.printedAt === 'string' && input.printedAt.trim()
+        ? new Date(input.printedAt).toISOString()
+        : new Date().toISOString()
+      : null;
+  const printerName = status === 'printed' ? String(input.printerName || '').trim().slice(0, 120) : '';
+
+  let createdOrderId = 0;
   const tx = db.transaction(() => {
     const info = db
       .prepare(
         `INSERT INTO sales_orders (
-           store_id, receipt_number, session_id, customer_name, whatsapp_number,
-           subtotal_amount, priority_fee, total_amount, is_priority_order
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+           subtotal_amount, priority_fee, total_amount, is_priority_order,
+           status, printed_at, printer_name, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.storeId,
@@ -2759,18 +3166,23 @@ export function recordStoreSale(input: {
         (input.sessionId || '').trim(),
         (input.customerName || '').trim(),
         (input.whatsappNumber || '').trim(),
+        (input.note || '').trim().slice(0, 300),
         Math.max(0, Math.round(Number(input.subtotalAmount) || 0)),
         Math.max(0, Math.round(Number(input.priorityFee) || 0)),
         Math.max(0, Math.round(Number(input.totalAmount) || 0)),
-        input.isPriorityOrder ? 1 : 0
+        input.isPriorityOrder ? 1 : 0,
+        status,
+        printedAt,
+        printerName,
+        normalizedCreatedAt
       );
 
-    const orderId = Number(info.lastInsertRowid);
+    createdOrderId = Number(info.lastInsertRowid);
     const insertItem = db.prepare(
       `INSERT INTO sales_order_items (
-         order_id, store_id, product_id, product_name, brand, category_slug,
-         quantity, unit_price, line_total
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         order_id, store_id, product_id, product_name, brand, variant, category_slug,
+         quantity, unit_price, line_total, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     let totalUnits = 0;
@@ -2780,15 +3192,17 @@ export function recordStoreSale(input: {
       const lineTotal = Math.max(0, Math.round(Number(item.lineTotal) || qty * unitPrice));
       totalUnits += qty;
       insertItem.run(
-        orderId,
+        createdOrderId,
         input.storeId,
         Number(item.productId) || 0,
         (item.productName || 'Produk').trim(),
         (item.brand || 'Tanpa Merek').trim() || 'Tanpa Merek',
+        String(item.variant || '').trim().slice(0, 120),
         String(item.categorySlug || '').trim(),
         qty,
         unitPrice,
-        lineTotal
+        lineTotal,
+        normalizedCreatedAt
       );
     }
 
@@ -2802,7 +3216,20 @@ export function recordStoreSale(input: {
   });
 
   tx();
-  return { saved: true, duplicate: false };
+  const inserted = db
+    .prepare(
+      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+              printer_name, created_at
+       FROM sales_orders WHERE id = ? AND store_id = ?`
+    )
+    .get(createdOrderId, input.storeId) as RawSalesOrderRow | undefined;
+
+  return {
+    saved: true,
+    duplicate: false,
+    order: inserted ? hydrateSalesOrders([inserted])[0] || null : null,
+  };
 }
 
 export function getStoreSalesOrdersForPeriod(
@@ -2813,75 +3240,140 @@ export function getStoreSalesOrdersForPeriod(
   const { clause, params } = getDateFilterSql(filter, customDate);
   const orderRows = db
     .prepare(
-      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number,
-              subtotal_amount, priority_fee, total_amount, is_priority_order, created_at
+      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+              printer_name, created_at
        FROM sales_orders
        WHERE store_id = ? AND ${clause}
        ORDER BY created_at DESC, id DESC`
     )
-    .all(storeId, ...params) as Array<{
-    id: number;
-    store_id: number;
-    receipt_number: string;
-    session_id: string;
-    customer_name: string;
-    whatsapp_number: string;
-    subtotal_amount: number;
-    priority_fee: number;
-    total_amount: number;
-    is_priority_order: number;
-    created_at: string;
-  }>;
+    .all(storeId, ...params) as RawSalesOrderRow[];
 
-  if (orderRows.length === 0) return [];
+  return hydrateSalesOrders(orderRows);
+}
 
-  const itemStmt = db.prepare(
-    `SELECT product_id, product_name, brand, category_slug, quantity, unit_price, line_total
-     FROM sales_order_items
-     WHERE order_id = ?
-     ORDER BY id ASC`
-  );
+export function listStoreOrdersByStatus(
+  storeId: number,
+  options: {
+    status?: OrderStatus | 'all';
+    period?: OrderHistoryPeriod | 'all';
+    startIso?: string;
+    endIso?: string;
+  } = {}
+): SalesOrderRecord[] {
+  const statusFilter = options.status;
+  const rows = (
+    statusFilter === 'incoming' || statusFilter === 'printed'
+      ? db
+          .prepare(
+            `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+                    subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+                    printer_name, created_at
+             FROM sales_orders
+             WHERE store_id = ? AND status = ?
+             ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
+          )
+          .all(storeId, statusFilter)
+      : db
+          .prepare(
+            `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+                    subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+                    printer_name, created_at
+             FROM sales_orders
+             WHERE store_id = ?
+             ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
+          )
+          .all(storeId)
+  ) as RawSalesOrderRow[];
 
-  return orderRows.map((row) => {
-    const items = (
-      itemStmt.all(row.id) as Array<{
-        product_id: number;
-        product_name: string;
-        brand: string;
-        category_slug: string;
-        quantity: number;
-        unit_price: number;
-        line_total: number;
-      }>
-    ).map((it) => ({
-      productId: it.product_id,
-      productName: it.product_name,
-      brand: it.brand,
-      categorySlug: it.category_slug,
-      quantity: it.quantity,
-      unitPrice: it.unit_price,
-      lineTotal: it.line_total,
-    }));
+  const hydrated = hydrateSalesOrders(rows);
+  const period = options.period;
+  if (!period || period === 'all') {
+    return hydrated;
+  }
 
-    const isoLike = row.created_at.includes('T')
-      ? row.created_at
-      : row.created_at.replace(' ', 'T');
+  let startMs: number;
+  let endMs: number;
+  const parsedStart = options.startIso ? Date.parse(options.startIso) : Number.NaN;
+  const parsedEnd = options.endIso ? Date.parse(options.endIso) : Number.NaN;
 
-    return {
-      id: row.id,
-      storeId: row.store_id,
-      receiptNumber: row.receipt_number,
-      sessionId: row.session_id,
-      customerName: row.customer_name,
-      whatsappNumber: row.whatsapp_number,
-      subtotalAmount: row.subtotal_amount,
-      priorityFee: row.priority_fee,
-      totalAmount: row.total_amount,
-      isPriorityOrder: Boolean(row.is_priority_order),
-      items,
-      createdAt: isoLike,
-    };
+  if (!Number.isNaN(parsedStart) && !Number.isNaN(parsedEnd)) {
+    startMs = parsedStart;
+    endMs = parsedEnd;
+  } else {
+    const now = new Date();
+    const endDate = new Date(now.getTime());
+    endDate.setHours(23, 59, 59, 999);
+    const startDate = new Date(now.getTime());
+    if (period === 'weekly') {
+      startDate.setDate(startDate.getDate() - 6);
+    } else if (period === 'monthly') {
+      startDate.setDate(1);
+    }
+    startDate.setHours(0, 0, 0, 0);
+    startMs = startDate.getTime();
+    endMs = endDate.getTime();
+  }
+
+  return hydrated.filter((order) => {
+    const refTimestamp = order.printedAt || order.createdAt;
+    const ms = Date.parse(refTimestamp);
+    if (Number.isNaN(ms)) return false;
+    return ms >= startMs && ms <= endMs;
   });
+}
+
+export function markStoreOrderPrinted(
+  storeId: number,
+  receiptNumber: string,
+  printerName: string,
+  printedAt?: string
+): SalesOrderRecord | null {
+  const cleanReceipt = receiptNumber.trim();
+  if (!cleanReceipt) return null;
+
+  const existing = db
+    .prepare(
+      `SELECT id, status, printed_at, printer_name
+       FROM sales_orders
+       WHERE store_id = ? AND receipt_number = ?`
+    )
+    .get(storeId, cleanReceipt) as
+    | { id: number; status: string; printed_at: string | null; printer_name: string }
+    | undefined;
+
+  if (!existing) return null;
+
+  const cleanPrinter = (printerName || '').trim().slice(0, 120) || 'Struk Digital / Browser Print';
+  const resolvedPrintedAt = (() => {
+    if (existing.status === 'printed' && existing.printed_at) {
+      return existing.printed_at;
+    }
+    if (printedAt && !Number.isNaN(Date.parse(printedAt))) {
+      return new Date(printedAt).toISOString();
+    }
+    return new Date().toISOString();
+  })();
+
+  db.prepare(
+    `UPDATE sales_orders
+     SET status = 'printed',
+         printed_at = ?,
+         printer_name = ?
+     WHERE id = ? AND store_id = ?`
+  ).run(resolvedPrintedAt, cleanPrinter, existing.id, storeId);
+
+  const updated = db
+    .prepare(
+      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+              printer_name, created_at
+       FROM sales_orders
+       WHERE id = ? AND store_id = ?`
+    )
+    .get(existing.id, storeId) as RawSalesOrderRow | undefined;
+
+  return updated ? hydrateSalesOrders([updated])[0] || null : null;
 }
 
 // --- DEVELOPER LAST ACTIVITY STATE & DEVICE SYNC HELPERS ---
@@ -2970,7 +3462,7 @@ export function exportDeveloperStoreBackupRows(): DeveloperStoreBackupRow[] {
               subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
               ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
        FROM stores
-       WHERE is_registered = 1
+       WHERE is_registered = 1 AND is_trial = 0
        ORDER BY id ASC`
     )
     .all() as DeveloperStoreBackupRow[];

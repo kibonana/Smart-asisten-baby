@@ -1,5 +1,5 @@
 import { formatRupiah } from '../constants/categories';
-import type { CartItem } from '../types';
+import type { CartItem, SalesOrderItemRecord, SalesOrderRecord } from '../types';
 
 interface BluetoothRemoteGATTCharacteristicLike {
   properties: {
@@ -18,6 +18,7 @@ interface BluetoothRemoteGATTServiceLike {
 interface BluetoothRemoteGATTServerLike {
   connected: boolean;
   connect: () => Promise<BluetoothRemoteGATTServerLike>;
+  disconnect?: () => void;
   getPrimaryServices: () => Promise<BluetoothRemoteGATTServiceLike[]>;
 }
 
@@ -36,22 +37,47 @@ interface NavigatorBluetoothLike {
   }) => Promise<BluetoothDeviceLike>;
 }
 
+export interface PrintableReceiptItem {
+  productName: string;
+  brand: string;
+  variant?: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
 export interface ReceiptPrintPayload {
   receiptNumber: string;
   storeName: string;
   customerName?: string;
   whatsappNumber?: string;
+  note?: string;
   createdAt: Date;
-  items: CartItem[];
+  items: Array<CartItem | SalesOrderItemRecord>;
   subtotalAmount?: number;
   priorityFee?: number;
   totalAmount: number;
 }
 
+export interface BluetoothPrinterStatus {
+  supported: boolean;
+  connected: boolean;
+  deviceName: string;
+}
+
+export interface BluetoothConnectionResult {
+  ok: boolean;
+  status: BluetoothPrinterStatus;
+  mode: 'connected' | 'unsupported' | 'cancelled' | 'error';
+  message: string;
+}
+
 export interface BluetoothPrintResult {
+  ok: boolean;
   mode: 'bluetooth' | 'unsupported' | 'cancelled' | 'error';
   deviceName?: string;
   message: string;
+  receiptLines: string[];
 }
 
 // Common BLE GATT Service UUIDs used by 58mm/80mm Bluetooth thermal POS printers
@@ -68,6 +94,66 @@ const THERMAL_PRINTER_SERVICES = [
 
 let cachedPrinterDevice: BluetoothDeviceLike | null = null;
 let cachedWriteChar: BluetoothRemoteGATTCharacteristicLike | null = null;
+const printerListeners = new Set<(status: BluetoothPrinterStatus) => void>();
+
+function getNavigatorBluetooth(): NavigatorBluetoothLike | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as Navigator & { bluetooth?: NavigatorBluetoothLike };
+  if (!nav.bluetooth || typeof nav.bluetooth.requestDevice !== 'function') return null;
+  return nav.bluetooth;
+}
+
+export function isWebBluetoothSupported(): boolean {
+  return Boolean(getNavigatorBluetooth());
+}
+
+export function getCachedPrinterStatus(): BluetoothPrinterStatus {
+  const supported = isWebBluetoothSupported();
+  const connected = Boolean(cachedPrinterDevice && (cachedPrinterDevice.gatt?.connected || cachedWriteChar));
+  return {
+    supported,
+    connected,
+    deviceName: connected ? cachedPrinterDevice?.name || 'Printer Bluetooth Thermal' : '',
+  };
+}
+
+function notifyPrinterListeners(): void {
+  const snapshot = getCachedPrinterStatus();
+  for (const cb of printerListeners) {
+    try {
+      cb(snapshot);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribePrinterStatus(cb: (status: BluetoothPrinterStatus) => void): () => void {
+  printerListeners.add(cb);
+  cb(getCachedPrinterStatus());
+  return () => {
+    printerListeners.delete(cb);
+  };
+}
+
+export function format24HourTime(value: Date | string | number): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '--:--';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function format24HourDateTime(value: Date | string | number): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  const datePart = d.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  return `${datePart}, ${format24HourTime(d)}`;
+}
 
 function toAsciiThermal(text: string): string {
   return text
@@ -92,6 +178,98 @@ function encodeLines(lines: string[]): Uint8Array {
   return encoder.encode(lines.join('\n') + '\n');
 }
 
+function normalizeItems(items: Array<CartItem | SalesOrderItemRecord>): PrintableReceiptItem[] {
+  return items.map((raw) => {
+    if ('product' in raw) {
+      return {
+        productName: raw.product.name,
+        brand: raw.product.brand,
+        variant: raw.product.variant,
+        quantity: raw.quantity,
+        unitPrice: raw.product.storePrice,
+        lineTotal: raw.product.storePrice * raw.quantity,
+      };
+    }
+    return {
+      productName: raw.productName,
+      brand: raw.brand,
+      variant: raw.variant,
+      quantity: raw.quantity,
+      unitPrice: raw.unitPrice,
+      lineTotal: raw.lineTotal,
+    };
+  });
+}
+
+export function salesOrderToReceiptPayload(
+  order: SalesOrderRecord,
+  storeName: string
+): ReceiptPrintPayload {
+  return {
+    receiptNumber: order.receiptNumber,
+    storeName,
+    customerName: order.customerName,
+    whatsappNumber: order.whatsappNumber,
+    note: order.note,
+    createdAt: new Date(order.createdAt),
+    items: order.items,
+    subtotalAmount: order.subtotalAmount,
+    priorityFee: order.priorityFee,
+    totalAmount: order.totalAmount,
+  };
+}
+
+export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
+  const normalizedItems = normalizeItems(payload.items);
+  const formattedDateTime = format24HourDateTime(payload.createdAt);
+
+  const lines: string[] = [
+    toAsciiThermal(payload.storeName).toUpperCase(),
+    'Smart Baby Assistant',
+    `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
+    `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
+  ];
+
+  if (payload.customerName) {
+    lines.push(`Konsumen : ${toAsciiThermal(payload.customerName)}`);
+  }
+  if (payload.whatsappNumber) {
+    lines.push(`WhatsApp : ${toAsciiThermal(payload.whatsappNumber)}`);
+  }
+  if (payload.note) {
+    lines.push(`Catatan  : ${toAsciiThermal(payload.note)}`);
+  }
+  lines.push('--------------------------------');
+
+  for (const item of normalizedItems) {
+    const itemName = toAsciiThermal(
+      `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`
+    );
+    const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
+    const qtyPrice = `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
+    const subtotal = formatRupiah(item.lineTotal);
+    lines.push(line1);
+    lines.push(padTwoColumns(qtyPrice, subtotal, 32));
+  }
+
+  lines.push('--------------------------------');
+  if ((payload.priorityFee || 0) > 0) {
+    const subtotalAmount =
+      typeof payload.subtotalAmount === 'number'
+        ? payload.subtotalAmount
+        : Math.max(0, payload.totalAmount - (payload.priorityFee || 0));
+    lines.push(padTwoColumns('Subtotal Produk', formatRupiah(subtotalAmount), 32));
+    lines.push(padTwoColumns('Orderan Prioritas', formatRupiah(payload.priorityFee || 0), 32));
+    lines.push('--------------------------------');
+  }
+
+  lines.push(padTwoColumns('TOTAL BELANJA', formatRupiah(payload.totalAmount), 32));
+  lines.push('--------------------------------');
+  lines.push('Terima kasih telah berbelanja!');
+
+  return lines;
+}
+
 export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   const chunks: number[] = [];
   const pushBytes = (...bytes: number[]) => chunks.push(...bytes);
@@ -102,13 +280,8 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
     }
   };
 
-  const formattedDate = payload.createdAt.toLocaleString('id-ID', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const normalizedItems = normalizeItems(payload.items);
+  const formattedDateTime = format24HourDateTime(payload.createdAt);
 
   // ESC @ (Reset printer)
   pushBytes(0x1b, 0x40);
@@ -120,26 +293,27 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   pushBytes(0x1b, 0x45, 0x00);
   pushText([
     'Smart Baby Assistant',
-    `No. Struk: ${toAsciiThermal(payload.receiptNumber)}`,
-    `Tanggal  : ${toAsciiThermal(formattedDate)}`,
+    `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
+    `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
     ...(payload.customerName
-      ? [`Pemesan  : ${toAsciiThermal(payload.customerName)}`]
+      ? [`Konsumen : ${toAsciiThermal(payload.customerName)}`]
       : []),
     ...(payload.whatsappNumber
       ? [`WhatsApp : ${toAsciiThermal(payload.whatsappNumber)}`]
       : []),
+    ...(payload.note ? [`Catatan  : ${toAsciiThermal(payload.note)}`] : []),
     '--------------------------------',
   ]);
 
   // Left align items
   pushBytes(0x1b, 0x61, 0x00);
-  for (const item of payload.items) {
+  for (const item of normalizedItems) {
     const itemName = toAsciiThermal(
-      `${item.product.brand} ${item.product.name}${item.product.variant ? ` (${item.product.variant})` : ''}`
+      `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`
     );
     const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
-    const qtyPrice = `${item.quantity} x ${formatRupiah(item.product.storePrice)}`;
-    const subtotal = formatRupiah(item.product.storePrice * item.quantity);
+    const qtyPrice = `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
+    const subtotal = formatRupiah(item.lineTotal);
     pushText([line1, padTwoColumns(qtyPrice, subtotal, 32)]);
   }
 
@@ -160,14 +334,10 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   pushBytes(0x1b, 0x45, 0x00);
   pushText(['--------------------------------']);
 
-  // Center handoff note
+  // Center footer note
   pushBytes(0x1b, 0x61, 0x01);
   pushText([
-    'Silahkan serahkan struk belanja',
-    'ke pegawai toko terdekat.',
-    'Nanti barang akan di info pegawai',
-    'toko setelah selesai di siapkan.',
-    '',
+    'Pesanan diproses oleh kasir toko.',
     'Terima kasih telah berbelanja!',
   ]);
 
@@ -229,16 +399,109 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   }
 }
 
+function attachDisconnectListener(device: BluetoothDeviceLike): void {
+  device.addEventListener?.('gattserverdisconnected', () => {
+    if (cachedPrinterDevice?.id === device.id) {
+      cachedWriteChar = null;
+      cachedPrinterDevice = null;
+      notifyPrinterListeners();
+    }
+  });
+}
+
+export async function connectBluetoothPrinter(): Promise<BluetoothConnectionResult> {
+  const bluetooth = getNavigatorBluetooth();
+  if (!bluetooth) {
+    const status = getCachedPrinterStatus();
+    return {
+      ok: false,
+      status,
+      mode: 'unsupported',
+      message:
+        'Browser/perangkat ini belum mendukung Web Bluetooth API. Gunakan mode Cetak Browser / Simulasi Struk saat mencetak order.',
+    };
+  }
+
+  try {
+    const selectedDevice = await bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: THERMAL_PRINTER_SERVICES,
+    });
+
+    attachDisconnectListener(selectedDevice);
+
+    const char = await withTimeout(findWritableCharacteristic(selectedDevice), 6500);
+    if (!char) {
+      return {
+        ok: false,
+        status: getCachedPrinterStatus(),
+        mode: 'error',
+        message: `Perangkat "${selectedDevice.name || 'Bluetooth'}" terdeteksi, tetapi layanan cetak thermal ESC/POS tidak ditemukan.`,
+      };
+    }
+
+    cachedPrinterDevice = selectedDevice;
+    cachedWriteChar = char;
+    notifyPrinterListeners();
+
+    const status = getCachedPrinterStatus();
+    return {
+      ok: true,
+      status,
+      mode: 'connected',
+      message: `Printer "${status.deviceName}" berhasil terhubung.`,
+    };
+  } catch (err: any) {
+    const errName = String(err?.name || '');
+    const errMsg = String(err?.message || '');
+    if (
+      errName === 'NotFoundError' ||
+      errName === 'AbortError' ||
+      errMsg.toLowerCase().includes('cancel')
+    ) {
+      return {
+        ok: false,
+        status: getCachedPrinterStatus(),
+        mode: 'cancelled',
+        message: 'Pemilihan perangkat printer Bluetooth dibatalkan.',
+      };
+    }
+    return {
+      ok: false,
+      status: getCachedPrinterStatus(),
+      mode: 'error',
+      message: errMsg || 'Gagal menyambungkan ke printer Bluetooth.',
+    };
+  }
+}
+
+export function disconnectBluetoothPrinter(): BluetoothPrinterStatus {
+  try {
+    if (cachedPrinterDevice?.gatt?.connected) {
+      cachedPrinterDevice.gatt.disconnect?.();
+    }
+  } catch {
+    // ignore disconnect errors
+  }
+  cachedPrinterDevice = null;
+  cachedWriteChar = null;
+  notifyPrinterListeners();
+  return getCachedPrinterStatus();
+}
+
 export async function connectAndPrintBluetoothReceipt(
   payload: ReceiptPrintPayload
 ): Promise<BluetoothPrintResult> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { bluetooth?: NavigatorBluetoothLike }) : null;
-  const bluetooth = nav?.bluetooth;
+  const receiptLines = buildReceiptTextLines(payload);
+  const bluetooth = getNavigatorBluetooth();
 
-  if (!bluetooth || typeof bluetooth.requestDevice !== 'function') {
+  if (!bluetooth) {
     return {
+      ok: false,
       mode: 'unsupported',
-      message: 'Web Bluetooth tidak tersedia di browser ini. Struk disiapkan dalam mode digital.',
+      message:
+        'Web Bluetooth tidak didukung di browser/perangkat ini. Gunakan Cetak Browser / Simulasi Struk.',
+      receiptLines,
     };
   }
 
@@ -253,16 +516,20 @@ export async function connectAndPrintBluetoothReceipt(
           : await withTimeout(findWritableCharacteristic(cachedPrinterDevice), 3000);
       if (char) {
         cachedWriteChar = char;
+        notifyPrinterListeners();
         await writeBytesToCharacteristic(char, escPosBytes);
         return {
+          ok: true,
           mode: 'bluetooth',
           deviceName: cachedPrinterDevice.name || 'Printer Bluetooth',
-          message: `Struk berhasil dicetak otomatis ke ${cachedPrinterDevice.name || 'Printer Bluetooth'}.`,
+          message: `Struk berhasil dicetak ke ${cachedPrinterDevice.name || 'Printer Bluetooth'}.`,
+          receiptLines,
         };
       }
     } catch {
       cachedPrinterDevice = null;
       cachedWriteChar = null;
+      notifyPrinterListeners();
     }
   }
 
@@ -275,13 +542,17 @@ export async function connectAndPrintBluetoothReceipt(
         try {
           const char = await withTimeout(findWritableCharacteristic(dev), 2500);
           if (char) {
+            attachDisconnectListener(dev);
             cachedPrinterDevice = dev;
             cachedWriteChar = char;
+            notifyPrinterListeners();
             await writeBytesToCharacteristic(char, escPosBytes);
             return {
+              ok: true,
               mode: 'bluetooth',
               deviceName: dev.name || 'Printer Bluetooth',
-              message: `Tersambung otomatis ke ${dev.name || 'Printer Bluetooth'} dan struk sedang dicetak.`,
+              message: `Tersambung otomatis ke ${dev.name || 'Printer Bluetooth'} dan struk dicetak.`,
+              receiptLines,
             };
           }
         } catch {
@@ -300,42 +571,52 @@ export async function connectAndPrintBluetoothReceipt(
       optionalServices: THERMAL_PRINTER_SERVICES,
     });
 
-    selectedDevice.addEventListener?.('gattserverdisconnected', () => {
-      if (cachedPrinterDevice?.id === selectedDevice.id) {
-        cachedWriteChar = null;
-      }
-    });
+    attachDisconnectListener(selectedDevice);
 
     const char = await withTimeout(findWritableCharacteristic(selectedDevice), 6000);
     if (!char) {
       return {
+        ok: false,
         mode: 'error',
         deviceName: selectedDevice.name || 'Perangkat Bluetooth',
         message: 'Perangkat tersambung tetapi layanan printer thermal ESC/POS tidak ditemukan.',
+        receiptLines,
       };
     }
 
     cachedPrinterDevice = selectedDevice;
     cachedWriteChar = char;
+    notifyPrinterListeners();
     await writeBytesToCharacteristic(char, escPosBytes);
 
     return {
+      ok: true,
       mode: 'bluetooth',
       deviceName: selectedDevice.name || 'Printer Bluetooth',
       message: `Tersambung dengan ${selectedDevice.name || 'Printer Bluetooth'} dan struk berhasil dicetak.`,
+      receiptLines,
     };
   } catch (err: any) {
     const errName = String(err?.name || '');
     const errMsg = String(err?.message || '');
-    if (errName === 'NotFoundError' || errName === 'AbortError' || errMsg.toLowerCase().includes('cancel')) {
+    if (
+      errName === 'NotFoundError' ||
+      errName === 'AbortError' ||
+      errMsg.toLowerCase().includes('cancel')
+    ) {
       return {
+        ok: false,
         mode: 'cancelled',
-        message: 'Pemilihan printer Bluetooth dibatalkan. Silakan pilih printer yang menyala atau lanjutkan dengan struk digital.',
+        message:
+          'Pemilihan printer Bluetooth dibatalkan. Anda dapat menyambungkan printer atau memakai Cetak Browser / Simulasi Struk.',
+        receiptLines,
       };
     }
     return {
+      ok: false,
       mode: 'error',
       message: errMsg || 'Tidak dapat menyambungkan printer Bluetooth saat ini.',
+      receiptLines,
     };
   }
 }

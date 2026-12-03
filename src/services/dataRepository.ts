@@ -1,0 +1,1335 @@
+import { CATEGORIES, CATEGORY_MAP } from '../constants/categories';
+import {
+  bindDeviceToStore,
+  clearDeviceCustomBackground,
+  clearTrialDeviceSession,
+  computeClientDiscountedPricing,
+  deleteDeviceProduct,
+  exportStoreBackupJson,
+  getAllDeviceProducts,
+  getDeviceCustomBackground,
+  getDeviceMeta,
+  getDeviceProductsByCategory,
+  getDeviceSaleOrdersByStore,
+  getDeviceStorageSummary,
+  hasDeviceSessionRated,
+  importStoreBackupJson,
+  logDeviceActivity,
+  logDeviceSearch,
+  markDeviceOrderPrinted,
+  refreshBoundStoreInfo,
+  replaceDeviceProductRecord,
+  saveDeviceCustomBackground,
+  saveDeviceRating,
+  saveDeviceSaleOrder,
+  saveOfflineOwnerVerifier,
+  saveOfflineStoreVerifier,
+  searchDeviceProducts,
+  syncServerProductsToDevice,
+  updateDeviceProductInventory,
+  upsertDeviceProduct,
+  upsertDeviceSaleOrder,
+  verifyOfflineOwnerLogin,
+  verifyOfflineStoreLogin,
+  type UpsertDeviceProductInput,
+} from '../storage/deviceStoreDb';
+import type {
+  AIProductSummary,
+  CategorySlug,
+  DiscountType,
+  OrderHistoryPeriod,
+  ProductRecord,
+  ProductReviewRecord,
+  SalesOrderRecord,
+  StoreCategoryRecord,
+  StorePublicInfo,
+} from '../types';
+
+const REPO_PREFIX = 'sba_repo_v1';
+const MAX_AI_RELEVANT_PRODUCTS = 8;
+const HARD_AI_PRODUCT_LIMIT = 10;
+const MAX_AI_TEXT_LENGTH = 220;
+
+function assertValidStoreId(storeId: number): number {
+  const numeric = Number(storeId);
+  if (!Number.isInteger(numeric) || numeric <= 0) {
+    throw new Error('store_id tidak valid atau toko aktif belum dipilih.');
+  }
+  return numeric;
+}
+
+function getProductsStorageKey(storeId: number): string {
+  return `${REPO_PREFIX}:store:${storeId}:products`;
+}
+
+function getCategoriesStorageKey(storeId: number): string {
+  return `${REPO_PREFIX}:store:${storeId}:categories`;
+}
+
+function getReviewsStorageKey(storeId: number): string {
+  return `${REPO_PREFIX}:store:${storeId}:reviews`;
+}
+
+function getOrdersStorageKey(storeId: number): string {
+  return `${REPO_PREFIX}:store:${storeId}:orders`;
+}
+
+function getActiveStoreStorageKey(): string {
+  return `${REPO_PREFIX}:active_store`;
+}
+
+function safeReadLocalStorageJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined' || !window.localStorage) return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function stripOversizedInlineImages(products: ProductRecord[]): ProductRecord[] {
+  const shrink = (url: string): string => {
+    if (!url) return '';
+    if (url.startsWith('data:image/') && url.length > 16000) {
+      return '';
+    }
+    return url;
+  };
+  return products.map((p) => ({
+    ...p,
+    primaryPhotoUrl: shrink(p.primaryPhotoUrl),
+    frontPackagingUrl: shrink(p.frontPackagingUrl),
+    backPackagingUrl: shrink(p.backPackagingUrl),
+  }));
+}
+
+function safeWriteLocalStorageJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Graceful quota handling for large product photo snapshots
+    if (Array.isArray(value) && key.endsWith(':products')) {
+      try {
+        window.localStorage.setItem(
+          key,
+          JSON.stringify(stripOversizedInlineImages(value as ProductRecord[]))
+        );
+      } catch {
+        // IndexedDB remains authoritative when localStorage quota is full
+      }
+    }
+  }
+}
+
+function compactText(text: string | undefined | null, maxLen = MAX_AI_TEXT_LENGTH): string {
+  const clean = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+export function normalizeStoreEntity(store: StorePublicInfo): StorePublicInfo {
+  const storeId = assertValidStoreId(store.store_id ?? store.id);
+  const normalized: StorePublicInfo = {
+    ...store,
+    id: storeId,
+    store_id: storeId,
+  };
+  safeWriteLocalStorageJson(getActiveStoreStorageKey(), normalized);
+  return normalized;
+}
+
+export function normalizeProductEntity(
+  product: ProductRecord,
+  expectedStoreId?: number
+): ProductRecord {
+  const resolvedStoreId = assertValidStoreId(expectedStoreId ?? product.store_id ?? product.storeId);
+  return {
+    ...product,
+    storeId: resolvedStoreId,
+    store_id: resolvedStoreId,
+    stockQty: Math.max(0, Math.round(Number(product.stockQty) || 0)),
+    storePrice: Math.max(0, Math.round(Number(product.storePrice) || 0)),
+    isActive: product.isActive !== false,
+  };
+}
+
+function assignLocalCategoryTiers(list: ProductRecord[]): ProductRecord[] {
+  if (list.length === 0) return [];
+  const sorted = [...list].sort((a, b) => a.storePrice - b.storePrice || a.id - b.id);
+  const min = sorted[0].storePrice;
+  const max = sorted[sorted.length - 1].storePrice;
+  const span = max - min;
+
+  return sorted.map((item, idx) => {
+    let tier = item.aiPriceTier ?? item.priceTier;
+    if (!tier) {
+      if (span <= 0) {
+        tier = 'PLATINUM';
+      } else {
+        const ratio = idx / Math.max(1, sorted.length - 1);
+        if (ratio <= 0.34) tier = 'GOLD';
+        else if (ratio <= 0.67) tier = 'PLATINUM';
+        else tier = 'PREMIUM';
+      }
+    }
+    return { ...item, priceTier: tier };
+  });
+}
+
+export interface ConsumerCategoryCatalogPayload {
+  store_id: number;
+  categories: StoreCategoryRecord[];
+  photosMap: Map<CategorySlug, string[]>;
+  countMap: Map<CategorySlug, number>;
+  availableCountMap: Map<CategorySlug, number>;
+  products: ProductRecord[];
+}
+
+export interface BrandCategoryGroup {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface AIRelevantSelectionOptions {
+  categorySlug?: CategorySlug;
+  preferredProductIds?: number[];
+  keywords?: string[];
+  maxItems?: number;
+}
+
+/**
+ * Abstract Repository Adapter contract.
+ * Currently implemented with LocalStorage + IndexedDB (hybrid offline-first);
+ * swap this adapter with a Supabase or Firebase adapter in the future without touching UI components.
+ */
+export interface DataRepositoryAdapter {
+  readonly adapterName: string;
+  getActiveStoreSnapshot(): StorePublicInfo | null;
+  bindActiveStore(
+    store: StorePublicInfo,
+    options?: { seedFromServerIfEmpty?: boolean }
+  ): Promise<StorePublicInfo>;
+  refreshActiveStore(store: StorePublicInfo): Promise<StorePublicInfo>;
+  listProducts(
+    storeId: number,
+    options?: { includeInactive?: boolean; preferServer?: boolean }
+  ): Promise<ProductRecord[]>;
+  listProductsByCategory(
+    storeId: number,
+    categorySlug: CategorySlug,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ): Promise<ProductRecord[]>;
+  searchProducts(
+    storeId: number,
+    query: string,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ): Promise<ProductRecord[]>;
+  upsertProduct(storeId: number, input: UpsertDeviceProductInput): Promise<ProductRecord>;
+  replaceProductRecord(
+    storeId: number,
+    localId: number,
+    replacement: ProductRecord
+  ): Promise<ProductRecord>;
+  updateInventory(
+    storeId: number,
+    productId: number,
+    storePrice: number,
+    stockQty: number,
+    discountInput?: {
+      originalPrice?: number;
+      discountType?: DiscountType;
+      discountValue?: number;
+    }
+  ): Promise<ProductRecord | null>;
+  deleteProduct(storeId: number, productId: number): Promise<boolean>;
+  syncProductsSnapshot(storeId: number, products: ProductRecord[]): Promise<void>;
+  listCategoriesForConsumer(
+    storeId: number,
+    options?: { preferServer?: boolean }
+  ): Promise<ConsumerCategoryCatalogPayload>;
+  listCategoriesForStaff(
+    storeId: number,
+    productsOverride?: ProductRecord[]
+  ): Promise<StoreCategoryRecord[]>;
+  listProductReviews(storeId: number, productId: number): Promise<ProductReviewRecord[]>;
+  getProductReviewSummary(
+    storeId: number,
+    productId: number
+  ): Promise<{ store_id: number; product_id: number; averageRating: number; totalReviews: number }>;
+  submitProductReview(input: {
+    store_id: number;
+    product_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3 | 4 | 5;
+    customer_name?: string;
+    comment?: string;
+  }): Promise<ProductReviewRecord>;
+  submitAppSatisfactionRating(input: {
+    store_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3;
+  }): Promise<{ duplicate: boolean }>;
+  hasSessionRatedApp(storeId: number, sessionId: string): Promise<boolean>;
+  selectRelevantInStockProductsForAI(
+    storeId: number,
+    options?: AIRelevantSelectionOptions
+  ): Promise<AIProductSummary[]>;
+  prepareComparisonProductsForAI(
+    storeId: number,
+    selectedProducts: ProductRecord[]
+  ): AIProductSummary[];
+}
+
+function buildStoreCategories(
+  storeId: number,
+  products: ProductRecord[],
+  onlyAvailableStock: boolean
+): {
+  categories: StoreCategoryRecord[];
+  photosMap: Map<CategorySlug, string[]>;
+  countMap: Map<CategorySlug, number>;
+  availableCountMap: Map<CategorySlug, number>;
+} {
+  const photosMap = new Map<CategorySlug, string[]>();
+  const countMap = new Map<CategorySlug, number>();
+  const availableCountMap = new Map<CategorySlug, number>();
+
+  for (const cat of CATEGORIES) {
+    photosMap.set(cat.slug, []);
+    countMap.set(cat.slug, 0);
+    availableCountMap.set(cat.slug, 0);
+  }
+
+  for (const raw of products) {
+    const p = normalizeProductEntity(raw, storeId);
+    if (p.store_id !== storeId || p.isActive === false) continue;
+    const slug = p.categorySlug;
+    countMap.set(slug, (countMap.get(slug) || 0) + 1);
+    if (p.stockQty > 0) {
+      availableCountMap.set(slug, (availableCountMap.get(slug) || 0) + 1);
+    }
+    const list = photosMap.get(slug);
+    if (!list) continue;
+    for (const candidate of [p.primaryPhotoUrl, p.frontPackagingUrl, p.backPackagingUrl]) {
+      const clean = (candidate || '').trim();
+      if (clean && !list.includes(clean)) {
+        list.push(clean);
+      }
+    }
+  }
+
+  const allCategories: StoreCategoryRecord[] = CATEGORIES.map((cat) => ({
+    ...cat,
+    store_id: storeId,
+    productCount: countMap.get(cat.slug) || 0,
+    availableCount: availableCountMap.get(cat.slug) || 0,
+  }));
+
+  safeWriteLocalStorageJson(getCategoriesStorageKey(storeId), allCategories);
+
+  const categories = onlyAvailableStock
+    ? allCategories.filter((c) => c.availableCount > 0)
+    : allCategories;
+
+  return {
+    categories,
+    photosMap,
+    countMap,
+    availableCountMap,
+  };
+}
+
+class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
+  readonly adapterName = 'localStorage+indexedDb';
+
+  getActiveStoreSnapshot(): StorePublicInfo | null {
+    const stored = safeReadLocalStorageJson<StorePublicInfo | null>(
+      getActiveStoreStorageKey(),
+      null
+    );
+    if (!stored || !stored.id) return null;
+    return {
+      ...stored,
+      store_id: stored.store_id ?? stored.id,
+    };
+  }
+
+  async bindActiveStore(
+    store: StorePublicInfo,
+    options?: { seedFromServerIfEmpty?: boolean }
+  ): Promise<StorePublicInfo> {
+    const normalizedInput = normalizeStoreEntity(store);
+    const bound = await bindDeviceToStore(normalizedInput, options);
+    const normalizedBound = normalizeStoreEntity(bound);
+    const currentProducts = await getAllDeviceProducts(normalizedBound.id, true);
+    const normalizedProducts = currentProducts.map((p) =>
+      normalizeProductEntity(p, normalizedBound.id)
+    );
+    safeWriteLocalStorageJson(getProductsStorageKey(normalizedBound.id), normalizedProducts);
+    buildStoreCategories(normalizedBound.id, normalizedProducts, false);
+    return normalizedBound;
+  }
+
+  async refreshActiveStore(store: StorePublicInfo): Promise<StorePublicInfo> {
+    const normalized = normalizeStoreEntity(store);
+    await refreshBoundStoreInfo(normalized);
+    return normalized;
+  }
+
+  async listProducts(
+    storeId: number,
+    options?: { includeInactive?: boolean; preferServer?: boolean }
+  ): Promise<ProductRecord[]> {
+    const sid = assertValidStoreId(storeId);
+    const includeInactive = options?.includeInactive ?? false;
+
+    const preferServer = options?.preferServer ?? true;
+    if (
+      preferServer &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const res = await fetch(`/api/products?storeId=${sid}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.products)) {
+            const normalizedRemote = (data.products as ProductRecord[]).map((p) =>
+              normalizeProductEntity(p, sid)
+            );
+            if (normalizedRemote.length > 0) {
+              await syncServerProductsToDevice(sid, normalizedRemote).catch(() => {});
+              safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedRemote);
+              return includeInactive
+                ? normalizedRemote
+                : normalizedRemote.filter((p) => p.isActive !== false);
+            }
+          }
+        }
+      } catch {
+        // Fallback to local device storage when offline
+      }
+    }
+
+    const idbProducts = await getAllDeviceProducts(sid, includeInactive);
+    if (idbProducts.length > 0) {
+      const normalized = idbProducts.map((p) => normalizeProductEntity(p, sid));
+      if (includeInactive) {
+        safeWriteLocalStorageJson(getProductsStorageKey(sid), normalized);
+      } else {
+        const existingAll = await getAllDeviceProducts(sid, true);
+        safeWriteLocalStorageJson(
+          getProductsStorageKey(sid),
+          existingAll.map((p) => normalizeProductEntity(p, sid))
+        );
+      }
+      return normalized;
+    }
+
+    // Fallback to localStorage snapshot if IndexedDB is temporarily empty
+    const lsProducts = safeReadLocalStorageJson<ProductRecord[]>(getProductsStorageKey(sid), [])
+      .filter((p) => (p.store_id ?? p.storeId) === sid)
+      .map((p) => normalizeProductEntity(p, sid));
+    return includeInactive ? lsProducts : lsProducts.filter((p) => p.isActive !== false);
+  }
+
+  async listProductsByCategory(
+    storeId: number,
+    categorySlug: CategorySlug,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ): Promise<ProductRecord[]> {
+    const sid = assertValidStoreId(storeId);
+
+    const preferServer = options?.preferServer ?? true;
+    if (
+      preferServer &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const params = new URLSearchParams({
+          storeId: String(sid),
+          category: categorySlug,
+        });
+        if (options?.sessionId) params.set('sessionId', options.sessionId);
+        const res = await fetch(`/api/products?${params.toString()}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.products)) {
+            return (data.products as ProductRecord[]).map((p) =>
+              normalizeProductEntity(p, sid)
+            );
+          }
+        }
+      } catch {
+        // Fall through to local repository
+      }
+    }
+
+    const list = await getDeviceProductsByCategory(sid, categorySlug);
+    if (list.length > 0) {
+      if (options?.sessionId) {
+        await logDeviceActivity(sid, options.sessionId, 'browse_category', null, {
+          category: categorySlug,
+        });
+      }
+      return list.map((p) => normalizeProductEntity(p, sid));
+    }
+
+    // localStorage backup fallback
+    const lsProducts = safeReadLocalStorageJson<ProductRecord[]>(getProductsStorageKey(sid), [])
+      .filter(
+        (p) =>
+          (p.store_id ?? p.storeId) === sid &&
+          p.isActive !== false &&
+          p.categorySlug === categorySlug
+      )
+      .map((p) => normalizeProductEntity(p, sid));
+    return assignLocalCategoryTiers(lsProducts);
+  }
+
+  async searchProducts(
+    storeId: number,
+    query: string,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ): Promise<ProductRecord[]> {
+    const sid = assertValidStoreId(storeId);
+    const cleanQ = query.trim();
+    if (!cleanQ) return [];
+
+    const preferServer = options?.preferServer ?? true;
+    if (
+      preferServer &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const params = new URLSearchParams({
+          storeId: String(sid),
+          q: cleanQ,
+        });
+        if (options?.sessionId) params.set('sessionId', options.sessionId);
+        const res = await fetch(`/api/products?${params.toString()}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.products)) {
+            return (data.products as ProductRecord[]).map((p) =>
+              normalizeProductEntity(p, sid)
+            );
+          }
+        }
+      } catch {
+        // Fall through to local search
+      }
+    }
+
+    const results = await searchDeviceProducts(sid, cleanQ);
+    const finalResults =
+      results.length > 0
+        ? results.map((p) => normalizeProductEntity(p, sid))
+        : assignLocalCategoryTiers(
+            safeReadLocalStorageJson<ProductRecord[]>(getProductsStorageKey(sid), [])
+              .filter((p) => {
+                if ((p.store_id ?? p.storeId) !== sid || p.isActive === false) return false;
+                const q = cleanQ.toLowerCase();
+                return (
+                  p.name.toLowerCase().includes(q) ||
+                  p.brand.toLowerCase().includes(q) ||
+                  p.variant.toLowerCase().includes(q) ||
+                  p.description.toLowerCase().includes(q) ||
+                  p.benefits.toLowerCase().includes(q) ||
+                  p.barcode.toLowerCase().includes(q)
+                );
+              })
+              .map((p) => normalizeProductEntity(p, sid))
+          );
+
+    if (options?.sessionId) {
+      await logDeviceSearch(sid, options.sessionId, cleanQ, '', finalResults.length);
+      await logDeviceActivity(sid, options.sessionId, 'search_product', null, {
+        query: cleanQ,
+        count: finalResults.length,
+      });
+    }
+
+    return finalResults;
+  }
+
+  async upsertProduct(storeId: number, input: UpsertDeviceProductInput): Promise<ProductRecord> {
+    const sid = assertValidStoreId(storeId);
+    const saved = await upsertDeviceProduct({ ...input, storeId: sid });
+    const normalized = normalizeProductEntity(saved, sid);
+    const allProducts = await getAllDeviceProducts(sid, true);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, false);
+    return normalized;
+  }
+
+  async replaceProductRecord(
+    storeId: number,
+    localId: number,
+    replacement: ProductRecord
+  ): Promise<ProductRecord> {
+    const sid = assertValidStoreId(storeId);
+    const normalizedReplacement = normalizeProductEntity(replacement, sid);
+    await replaceDeviceProductRecord(localId, normalizedReplacement);
+    const allProducts = await getAllDeviceProducts(sid, true);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, false);
+    return normalizedReplacement;
+  }
+
+  async updateInventory(
+    storeId: number,
+    productId: number,
+    storePrice: number,
+    stockQty: number,
+    discountInput?: {
+      originalPrice?: number;
+      discountType?: DiscountType;
+      discountValue?: number;
+    }
+  ): Promise<ProductRecord | null> {
+    const sid = assertValidStoreId(storeId);
+    const updated = await updateDeviceProductInventory(
+      sid,
+      productId,
+      storePrice,
+      stockQty,
+      discountInput
+    );
+    if (!updated) return null;
+    const allProducts = await getAllDeviceProducts(sid, true);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, false);
+    return normalizeProductEntity(updated, sid);
+  }
+
+  async deleteProduct(storeId: number, productId: number): Promise<boolean> {
+    const sid = assertValidStoreId(storeId);
+    const ok = await deleteDeviceProduct(sid, productId);
+    if (!ok) return false;
+    const allProducts = await getAllDeviceProducts(sid, true);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, false);
+    return true;
+  }
+
+  async syncProductsSnapshot(storeId: number, products: ProductRecord[]): Promise<void> {
+    const sid = assertValidStoreId(storeId);
+    const normalized = products.map((p) => normalizeProductEntity(p, sid));
+    await syncServerProductsToDevice(sid, normalized);
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalized);
+    buildStoreCategories(sid, normalized, false);
+  }
+
+  async listCategoriesForConsumer(
+    storeId: number,
+    options?: { preferServer?: boolean }
+  ): Promise<ConsumerCategoryCatalogPayload> {
+    const sid = assertValidStoreId(storeId);
+    const products = await this.listProducts(sid, {
+      includeInactive: false,
+      preferServer: options?.preferServer,
+    });
+    const built = buildStoreCategories(sid, products, true);
+    return {
+      store_id: sid,
+      ...built,
+      products,
+    };
+  }
+
+  async listCategoriesForStaff(
+    storeId: number,
+    productsOverride?: ProductRecord[]
+  ): Promise<StoreCategoryRecord[]> {
+    const sid = assertValidStoreId(storeId);
+    const products = productsOverride
+      ? productsOverride.map((p) => normalizeProductEntity(p, sid))
+      : await this.listProducts(sid, { includeInactive: true });
+    return buildStoreCategories(sid, products, false).categories;
+  }
+
+  private readAllReviewsForStore(storeId: number): ProductReviewRecord[] {
+    const sid = assertValidStoreId(storeId);
+    const raw = safeReadLocalStorageJson<ProductReviewRecord[]>(getReviewsStorageKey(sid), []);
+    return raw
+      .filter((r) => Number(r?.store_id) === sid)
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  }
+
+  async listProductReviews(storeId: number, productId: number): Promise<ProductReviewRecord[]> {
+    const sid = assertValidStoreId(storeId);
+    const pid = Number(productId);
+    if (!Number.isInteger(pid) || pid <= 0) return [];
+    return this.readAllReviewsForStore(sid).filter((r) => r.product_id === pid);
+  }
+
+  async getProductReviewSummary(
+    storeId: number,
+    productId: number
+  ): Promise<{ store_id: number; product_id: number; averageRating: number; totalReviews: number }> {
+    const sid = assertValidStoreId(storeId);
+    const pid = Number(productId);
+    const reviews = await this.listProductReviews(sid, pid);
+    const totalReviews = reviews.length;
+    const sum = reviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0);
+    return {
+      store_id: sid,
+      product_id: pid,
+      averageRating: totalReviews > 0 ? Math.round((sum / totalReviews) * 10) / 10 : 0,
+      totalReviews,
+    };
+  }
+
+  async submitProductReview(input: {
+    store_id: number;
+    product_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3 | 4 | 5;
+    customer_name?: string;
+    comment?: string;
+  }): Promise<ProductReviewRecord> {
+    const sid = assertValidStoreId(input.store_id);
+    const pid = Number(input.product_id);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('product_id wajib valid untuk ulasan produk.');
+    }
+    const cleanRating = Math.min(5, Math.max(1, Math.round(Number(input.rating) || 5))) as
+      | 1
+      | 2
+      | 3
+      | 4
+      | 5;
+    const record: ProductReviewRecord = {
+      id: `rev-${sid}-${pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      store_id: sid,
+      product_id: pid,
+      session_id: String(input.session_id || '').trim() || 'anon',
+      rating: cleanRating,
+      customer_name: String(input.customer_name || 'Ayah/Bunda').trim().slice(0, 60) || 'Ayah/Bunda',
+      comment: String(input.comment || '').trim().slice(0, 400),
+      created_at: new Date().toISOString(),
+    };
+
+    const existing = this.readAllReviewsForStore(sid);
+    const next = [record, ...existing].slice(0, 500);
+    safeWriteLocalStorageJson(getReviewsStorageKey(sid), next);
+    return record;
+  }
+
+  async submitAppSatisfactionRating(input: {
+    store_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3;
+  }): Promise<{ duplicate: boolean }> {
+    const sid = assertValidStoreId(input.store_id);
+    const result = await saveDeviceRating(sid, input.session_id, input.rating);
+    if (!result.duplicate) {
+      const record: ProductReviewRecord = {
+        id: `app-rev-${sid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        store_id: sid,
+        product_id: null,
+        session_id: input.session_id,
+        rating: input.rating,
+        customer_name: 'Konsumen Toko',
+        comment: 'Penilaian layanan aplikasi toko',
+        created_at: new Date().toISOString(),
+      };
+      const existing = this.readAllReviewsForStore(sid);
+      safeWriteLocalStorageJson(getReviewsStorageKey(sid), [record, ...existing].slice(0, 500));
+
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+          await fetch('/api/ratings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              storeId: sid,
+              sessionId: input.session_id,
+              rating: input.rating,
+            }),
+          });
+        } catch {
+          // Offline safe: rating already stored locally
+        }
+      }
+    }
+    return result;
+  }
+
+  async hasSessionRatedApp(storeId: number, sessionId: string): Promise<boolean> {
+    const sid = assertValidStoreId(storeId);
+    return hasDeviceSessionRated(sid, sessionId);
+  }
+
+  async selectRelevantInStockProductsForAI(
+    storeId: number,
+    options?: AIRelevantSelectionOptions
+  ): Promise<AIProductSummary[]> {
+    const sid = assertValidStoreId(storeId);
+    const maxItems = Math.min(
+      HARD_AI_PRODUCT_LIMIT,
+      Math.max(1, options?.maxItems ?? MAX_AI_RELEVANT_PRODUCTS)
+    );
+    const allActive = await this.listProducts(sid, { includeInactive: false });
+    const inStock = allActive.filter(
+      (p) => (p.store_id ?? p.storeId) === sid && p.isActive !== false && p.stockQty > 0
+    );
+
+    const preferredSet = new Set(options?.preferredProductIds || []);
+    const keywords = (options?.keywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+
+    const scored = inStock.map((p) => {
+      let score = 0;
+      if (preferredSet.has(p.id)) score += 1000;
+      if (options?.categorySlug && p.categorySlug === options.categorySlug) score += 200;
+      if (keywords.length > 0) {
+        const hay = `${p.name} ${p.brand} ${p.description} ${p.benefits} ${p.composition}`.toLowerCase();
+        for (const kw of keywords) {
+          if (hay.includes(kw)) score += 25;
+        }
+      }
+      score += Math.min(20, p.stockQty);
+      return { p, score };
+    });
+
+    scored.sort((a, b) => b.score - a.score || a.p.storePrice - b.p.storePrice);
+
+    return scored.slice(0, maxItems).map(({ p }) => toCompactAIProductSummary(sid, p));
+  }
+
+  prepareComparisonProductsForAI(
+    storeId: number,
+    selectedProducts: ProductRecord[]
+  ): AIProductSummary[] {
+    const sid = assertValidStoreId(storeId);
+    return selectedProducts
+      .map((p) => normalizeProductEntity(p, p.store_id ?? p.storeId))
+      .filter((p) => p.store_id === sid && p.isActive !== false && p.stockQty > 0)
+      .slice(0, HARD_AI_PRODUCT_LIMIT)
+      .map((p) => toCompactAIProductSummary(sid, p));
+  }
+}
+
+export function toCompactAIProductSummary(
+  storeId: number,
+  p: ProductRecord
+): AIProductSummary {
+  const sid = assertValidStoreId(storeId);
+  return {
+    id: p.id,
+    store_id: sid,
+    categorySlug: p.categorySlug,
+    name: compactText(p.name, 100),
+    brand: compactText(p.brand, 60),
+    variant: compactText(p.variant, 60),
+    sizeVolume: compactText(p.sizeVolume, 40),
+    storePrice: Math.max(0, Number(p.storePrice) || 0),
+    stockQty: Math.max(0, Math.round(Number(p.stockQty) || 0)),
+    priceTier: p.priceTier,
+    aiPriceTier: p.aiPriceTier,
+    ageRecommendation: compactText(p.ageRecommendation, 80),
+    description: compactText(p.description, MAX_AI_TEXT_LENGTH),
+    composition: compactText(p.composition, MAX_AI_TEXT_LENGTH),
+    specifications: compactText(p.specifications, MAX_AI_TEXT_LENGTH),
+    benefits: compactText(p.benefits, MAX_AI_TEXT_LENGTH),
+    usageInstructions: compactText(p.usageInstructions, MAX_AI_TEXT_LENGTH),
+    verifiedSource: compactText(p.verifiedSource, 80),
+    aiVerified: Boolean(p.aiVerified),
+    competitorPriceNote: compactText(p.competitorPriceNote, 140),
+  };
+}
+
+export function extractBrandsFromProducts(products: ProductRecord[]): BrandCategoryGroup[] {
+  const map = new Map<string, BrandCategoryGroup>();
+  for (const p of products) {
+    const cleanBrand = (p.brand || '').trim() || 'Lainnya';
+    const key = cleanBrand.toLowerCase();
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, { key, label: cleanBrand, count: 1 });
+    } else {
+      existing.count += 1;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'id'));
+}
+
+export function getCategoryLabel(slug: CategorySlug): string {
+  return CATEGORY_MAP[slug]?.name || slug;
+}
+
+let activeAdapter: DataRepositoryAdapter = new LocalHybridRepositoryAdapter();
+
+export function setDataRepositoryAdapter(adapter: DataRepositoryAdapter): void {
+  activeAdapter = adapter;
+}
+
+export function getDataRepositoryAdapter(): DataRepositoryAdapter {
+  return activeAdapter;
+}
+
+export const dataRepository = {
+  getAdapterName: () => activeAdapter.adapterName,
+  getActiveStoreSnapshot: () => activeAdapter.getActiveStoreSnapshot(),
+  bindActiveStore: (store: StorePublicInfo, options?: { seedFromServerIfEmpty?: boolean }) =>
+    activeAdapter.bindActiveStore(store, options),
+  refreshActiveStore: (store: StorePublicInfo) => activeAdapter.refreshActiveStore(store),
+
+  // Product Repository
+  listProducts: (
+    storeId: number,
+    options?: { includeInactive?: boolean; preferServer?: boolean }
+  ) => activeAdapter.listProducts(storeId, options),
+  listProductsByCategory: (
+    storeId: number,
+    categorySlug: CategorySlug,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ) => activeAdapter.listProductsByCategory(storeId, categorySlug, options),
+  searchProducts: (
+    storeId: number,
+    query: string,
+    options?: { preferServer?: boolean; sessionId?: string }
+  ) => activeAdapter.searchProducts(storeId, query, options),
+  upsertProduct: (storeId: number, input: UpsertDeviceProductInput) =>
+    activeAdapter.upsertProduct(storeId, input),
+  replaceProductRecord: (storeId: number, localId: number, replacement: ProductRecord) =>
+    activeAdapter.replaceProductRecord(storeId, localId, replacement),
+  updateInventory: (
+    storeId: number,
+    productId: number,
+    storePrice: number,
+    stockQty: number,
+    discountInput?: {
+      originalPrice?: number;
+      discountType?: DiscountType;
+      discountValue?: number;
+    }
+  ) => activeAdapter.updateInventory(storeId, productId, storePrice, stockQty, discountInput),
+  deleteProduct: (storeId: number, productId: number) =>
+    activeAdapter.deleteProduct(storeId, productId),
+  syncProductsSnapshot: (storeId: number, products: ProductRecord[]) =>
+    activeAdapter.syncProductsSnapshot(storeId, products),
+
+  // Category Repository
+  listCategoriesForConsumer: (storeId: number, options?: { preferServer?: boolean }) =>
+    activeAdapter.listCategoriesForConsumer(storeId, options),
+  listCategoriesForStaff: (storeId: number, productsOverride?: ProductRecord[]) =>
+    activeAdapter.listCategoriesForStaff(storeId, productsOverride),
+
+  // Review / Rating Repository (bound to store_id + product_id)
+  listProductReviews: (storeId: number, productId: number) =>
+    activeAdapter.listProductReviews(storeId, productId),
+  getProductReviewSummary: (storeId: number, productId: number) =>
+    activeAdapter.getProductReviewSummary(storeId, productId),
+  submitProductReview: (input: {
+    store_id: number;
+    product_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3 | 4 | 5;
+    customer_name?: string;
+    comment?: string;
+  }) => activeAdapter.submitProductReview(input),
+  submitAppSatisfactionRating: (input: {
+    store_id: number;
+    session_id: string;
+    rating: 1 | 2 | 3;
+  }) => activeAdapter.submitAppSatisfactionRating(input),
+  hasSessionRatedApp: (storeId: number, sessionId: string) =>
+    activeAdapter.hasSessionRatedApp(storeId, sessionId),
+
+  // AI Cost Optimization Helpers
+  selectRelevantInStockProductsForAI: (storeId: number, options?: AIRelevantSelectionOptions) =>
+    activeAdapter.selectRelevantInStockProductsForAI(storeId, options),
+  prepareComparisonProductsForAI: (storeId: number, selectedProducts: ProductRecord[]) =>
+    activeAdapter.prepareComparisonProductsForAI(storeId, selectedProducts),
+
+  // Sales, Order Lifecycle, Activity, Media & Backup helpers scoped to store_id
+  saveSaleOrder: (order: Omit<SalesOrderRecord, 'id'>) => {
+    const sid = assertValidStoreId(order.storeId);
+    return saveDeviceSaleOrder({ ...order, storeId: sid, store_id: sid });
+  },
+  submitConsumerOrder: async (
+    orderInput: Omit<SalesOrderRecord, 'id' | 'status' | 'printedAt' | 'printerName'>
+  ): Promise<{ order: SalesOrderRecord; syncedToServer: boolean }> => {
+    const sid = assertValidStoreId(orderInput.store_id ?? orderInput.storeId);
+    const createdAt = orderInput.createdAt || new Date().toISOString();
+    const orderRecord: SalesOrderRecord = {
+      ...orderInput,
+      storeId: sid,
+      store_id: sid,
+      status: 'incoming',
+      printedAt: null,
+      printerName: '',
+      createdAt,
+    };
+
+    const localRes = await saveDeviceSaleOrder(orderRecord);
+    const savedLocal = localRes.order || orderRecord;
+
+    const existingLs = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const deduped = [
+      savedLocal,
+      ...existingLs.filter((o) => o.receiptNumber !== savedLocal.receiptNumber),
+    ].slice(0, 500);
+    safeWriteLocalStorageJson(getOrdersStorageKey(sid), deduped);
+
+    let syncedToServer = false;
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      try {
+        const res = await fetch('/api/orders/record', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(savedLocal),
+        });
+        syncedToServer = res.ok;
+      } catch {
+        // Offline safe: local storage keeps the incoming order queued for staff
+      }
+    }
+
+    return { order: savedLocal, syncedToServer };
+  },
+  listIncomingOrders: async (
+    storeId: number,
+    options?: { staffToken?: string; preferServer?: boolean }
+  ): Promise<SalesOrderRecord[]> => {
+    const sid = assertValidStoreId(storeId);
+    const mergedMap = new Map<string, SalesOrderRecord>();
+
+    const mergeOrder = (raw: SalesOrderRecord) => {
+      const orderSid = Number(raw.store_id ?? raw.storeId);
+      if (orderSid !== sid || !raw.receiptNumber) return;
+      const existing = mergedMap.get(raw.receiptNumber);
+      const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      mergedMap.set(raw.receiptNumber, {
+        ...existing,
+        ...raw,
+        storeId: sid,
+        store_id: sid,
+        status: isPrinted ? 'printed' : 'incoming',
+        printedAt: existing?.printedAt || raw.printedAt || null,
+        printerName: existing?.printerName || raw.printerName || '',
+      });
+    };
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []);
+    for (const o of lsOrders) mergeOrder(o);
+
+    const idbOrders = await getDeviceSaleOrdersByStore(sid);
+    for (const o of idbOrders) mergeOrder(o);
+
+    const token = options?.staffToken;
+    const canFetchServer =
+      Boolean(token && token !== 'offline-staff' && token !== 'offline-owner') &&
+      (options?.preferServer ?? true) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (canFetchServer) {
+      try {
+        const res = await fetch('/api/staff/orders?status=all', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { orders?: SalesOrderRecord[] };
+          for (const remote of data.orders || []) {
+            mergeOrder(remote);
+            await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+          }
+        }
+      } catch {
+        // Keep local orders intact when offline
+      }
+    }
+
+    const allOrders = Array.from(mergedMap.values());
+    safeWriteLocalStorageJson(getOrdersStorageKey(sid), allOrders.slice(0, 500));
+
+    return allOrders
+      .filter((o) => o.status !== 'printed')
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  },
+  markOrderAsPrinted: async (
+    storeId: number,
+    receiptNumber: string,
+    options: { printerName: string; staffToken?: string; orderFallback?: SalesOrderRecord }
+  ): Promise<SalesOrderRecord | null> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanReceipt = receiptNumber.trim();
+    if (!cleanReceipt) return null;
+
+    const printedAt = new Date().toISOString();
+    const cleanPrinter =
+      (options.printerName || '').trim() || 'Struk Digital / Browser Print';
+
+    let updated = await markDeviceOrderPrinted(sid, cleanReceipt, cleanPrinter, printedAt);
+    if (!updated && options.orderFallback) {
+      updated = await upsertDeviceSaleOrder({
+        ...options.orderFallback,
+        storeId: sid,
+        store_id: sid,
+        status: 'printed',
+        printedAt,
+        printerName: cleanPrinter,
+      });
+    }
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const baseRecord =
+      updated ||
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      options.orderFallback ||
+      null;
+
+    if (baseRecord) {
+      const printedRecord: SalesOrderRecord = {
+        ...baseRecord,
+        storeId: sid,
+        store_id: sid,
+        status: 'printed',
+        printedAt: baseRecord.printedAt || printedAt,
+        printerName: baseRecord.printerName || cleanPrinter,
+      };
+      const nextLs = [
+        printedRecord,
+        ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt),
+      ].slice(0, 500);
+      safeWriteLocalStorageJson(getOrdersStorageKey(sid), nextLs);
+      updated = printedRecord;
+    }
+
+    const token = options.staffToken;
+    if (
+      token &&
+      token !== 'offline-staff' &&
+      token !== 'offline-owner' &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const res = await fetch(
+          `/api/staff/orders/${encodeURIComponent(cleanReceipt)}/print`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              printerName: cleanPrinter,
+              printedAt: updated?.printedAt || printedAt,
+              orderSnapshot: updated || options.orderFallback,
+            }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { order?: SalesOrderRecord };
+          if (data?.order) {
+            const remoteSynced = await upsertDeviceSaleOrder({
+              ...data.order,
+              storeId: sid,
+              store_id: sid,
+            });
+            const refreshedLs = safeReadLocalStorageJson<SalesOrderRecord[]>(
+              getOrdersStorageKey(sid),
+              []
+            ).filter((o) => Number(o.store_id ?? o.storeId) === sid);
+            safeWriteLocalStorageJson(
+              getOrdersStorageKey(sid),
+              [remoteSynced, ...refreshedLs.filter((o) => o.receiptNumber !== cleanReceipt)].slice(
+                0,
+                500
+              )
+            );
+            return remoteSynced;
+          }
+        }
+      } catch {
+        // Offline safe: printed state already persisted locally
+      }
+    }
+
+    return updated;
+  },
+  listOrderHistory: async (
+    storeId: number,
+    options: { period: OrderHistoryPeriod; staffToken?: string; preferServer?: boolean }
+  ): Promise<{ orders: SalesOrderRecord[]; summary: { count: number; totalRevenue: number } }> => {
+    const sid = assertValidStoreId(storeId);
+    const mergedMap = new Map<string, SalesOrderRecord>();
+
+    const mergeOrder = (raw: SalesOrderRecord) => {
+      const orderSid = Number(raw.store_id ?? raw.storeId);
+      if (orderSid !== sid || !raw.receiptNumber) return;
+      const existing = mergedMap.get(raw.receiptNumber);
+      const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      mergedMap.set(raw.receiptNumber, {
+        ...existing,
+        ...raw,
+        storeId: sid,
+        store_id: sid,
+        status: isPrinted ? 'printed' : 'incoming',
+        printedAt: existing?.printedAt || raw.printedAt || null,
+        printerName: existing?.printerName || raw.printerName || '',
+      });
+    };
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []);
+    for (const o of lsOrders) mergeOrder(o);
+
+    const idbOrders = await getDeviceSaleOrdersByStore(sid);
+    for (const o of idbOrders) mergeOrder(o);
+
+    const now = new Date();
+    const endDate = new Date(now.getTime());
+    endDate.setHours(23, 59, 59, 999);
+    const startDate = new Date(now.getTime());
+    if (options.period === 'weekly') {
+      startDate.setDate(startDate.getDate() - 6);
+    } else if (options.period === 'monthly') {
+      startDate.setDate(1);
+    }
+    startDate.setHours(0, 0, 0, 0);
+    const startMs = startDate.getTime();
+    const endMs = endDate.getTime();
+
+    const token = options.staffToken;
+    const canFetchServer =
+      Boolean(token && token !== 'offline-staff' && token !== 'offline-owner') &&
+      (options.preferServer ?? true) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (canFetchServer) {
+      try {
+        const qs = new URLSearchParams({
+          status: 'printed',
+          period: options.period,
+          startIso: startDate.toISOString(),
+          endIso: endDate.toISOString(),
+        });
+        const res = await fetch(`/api/staff/orders?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { orders?: SalesOrderRecord[] };
+          for (const remote of data.orders || []) {
+            mergeOrder(remote);
+            await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+          }
+        }
+      } catch {
+        // Offline safe
+      }
+    }
+
+    const filtered = Array.from(mergedMap.values())
+      .filter((o) => {
+        if (o.status !== 'printed') return false;
+        const refMs = Date.parse(o.printedAt || o.createdAt);
+        if (Number.isNaN(refMs)) return false;
+        return refMs >= startMs && refMs <= endMs;
+      })
+      .sort((a, b) =>
+        String(b.printedAt || b.createdAt).localeCompare(String(a.printedAt || a.createdAt))
+      );
+
+    const totalRevenue = filtered.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+    return {
+      orders: filtered,
+      summary: {
+        count: filtered.length,
+        totalRevenue,
+      },
+    };
+  },
+  logActivity: (
+    storeId: number,
+    sessionId: string,
+    eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai',
+    productId: number | null,
+    metadata: Record<string, unknown> = {}
+  ) => logDeviceActivity(assertValidStoreId(storeId), sessionId, eventType, productId, metadata),
+  getStorageSummary: (storeId: number) => getDeviceStorageSummary(assertValidStoreId(storeId)),
+  exportStoreBackup: (store: StorePublicInfo) => exportStoreBackupJson(normalizeStoreEntity(store)),
+  importStoreBackup: async (store: StorePublicInfo, jsonText: string) => {
+    const normalized = normalizeStoreEntity(store);
+    const result = await importStoreBackupJson(normalized, jsonText);
+    const all = await getAllDeviceProducts(normalized.id, true);
+    safeWriteLocalStorageJson(
+      getProductsStorageKey(normalized.id),
+      all.map((p) => normalizeProductEntity(p, normalized.id))
+    );
+    return result;
+  },
+  getCustomBackground: (storeId: number) => getDeviceCustomBackground(assertValidStoreId(storeId)),
+  saveCustomBackground: (storeId: number, dataUrl: string) =>
+    saveDeviceCustomBackground(assertValidStoreId(storeId), dataUrl),
+  clearCustomBackground: (storeId: number) => clearDeviceCustomBackground(assertValidStoreId(storeId)),
+  clearTrialSession: async (trialStoreId?: number) => {
+    await clearTrialDeviceSession(trialStoreId);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        if (typeof trialStoreId === 'number' && trialStoreId > 0) {
+          window.localStorage.removeItem(getProductsStorageKey(trialStoreId));
+          window.localStorage.removeItem(getCategoriesStorageKey(trialStoreId));
+          window.localStorage.removeItem(getReviewsStorageKey(trialStoreId));
+          window.localStorage.removeItem(getOrdersStorageKey(trialStoreId));
+        }
+        const active = safeReadLocalStorageJson<StorePublicInfo | null>(
+          getActiveStoreStorageKey(),
+          null
+        );
+        if (active && (active.isTrial || (trialStoreId && active.id === trialStoreId))) {
+          window.localStorage.removeItem(getActiveStoreStorageKey());
+        }
+      } catch {
+        // ignore storage cleanup errors
+      }
+    }
+  },
+  saveOfflineStoreVerifier,
+  saveOfflineOwnerVerifier,
+  verifyOfflineStoreLogin,
+  verifyOfflineOwnerLogin,
+  getDeviceMeta,
+  computeDiscountedPricing: computeClientDiscountedPricing,
+  updateStaffPassword: async (
+    ownerToken: string,
+    newPassword: string
+  ): Promise<{ store: StorePublicInfo; message: string }> => {
+    if (!ownerToken || ownerToken === 'offline-owner' || ownerToken === 'offline-staff') {
+      throw new Error('Ubah password pegawai toko membutuhkan koneksi server Owner.');
+    }
+    const res = await fetch('/api/owner/staff-password', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({ newPassword }),
+    });
+    const data = (await res.json()) as { store?: StorePublicInfo; message?: string; error?: string };
+    if (!res.ok || !data.store) {
+      throw new Error(data.error || 'Gagal memperbarui password login pegawai toko.');
+    }
+    const normalized = normalizeStoreEntity(data.store);
+    await refreshBoundStoreInfo(normalized);
+    return {
+      store: normalized,
+      message: data.message || 'Password login pegawai toko berhasil diperbarui.',
+    };
+  },
+};

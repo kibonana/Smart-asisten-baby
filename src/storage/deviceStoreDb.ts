@@ -248,6 +248,39 @@ export async function clearStoreDataOnDevice(): Promise<void> {
 }
 
 /**
+ * Cleans up Trial Account session data from IndexedDB so no lingering trial session remains after logout/expiry.
+ */
+export async function clearTrialDeviceSession(trialStoreId?: number): Promise<void> {
+  const meta = await getDeviceMeta().catch(() => null);
+  const matchesTrial =
+    Boolean(meta?.storeInfo?.isTrial) ||
+    (typeof trialStoreId === 'number' && meta?.boundStoreId === trialStoreId);
+
+  if (matchesTrial || typeof trialStoreId === 'number') {
+    await clearStoreDataOnDevice().catch(() => {});
+  }
+
+  if (meta && matchesTrial) {
+    const nextBgs = { ...(meta.customBackgrounds || {}) };
+    if (typeof trialStoreId === 'number') {
+      delete nextBgs[trialStoreId];
+    }
+    if (meta.boundStoreId !== null) {
+      delete nextBgs[meta.boundStoreId];
+    }
+    await saveDeviceMeta({
+      key: 'device_binding',
+      boundStoreId: null,
+      storeInfo: null,
+      seededStoreIds: [],
+      customBackgrounds: nextBgs,
+      cachedDevAds: meta.cachedDevAds,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+  }
+}
+
+/**
  * Binds this device exclusively to `store`.
  * If the device was previously bound to another store ID, all previous store data is wiped cleanly
  * so Toko A's device only holds Toko A's data and Toko B's device only holds Toko B's data.
@@ -1049,12 +1082,19 @@ export async function getHomeAdsForDevice(
 ): Promise<HomeAdsPayload> {
   revokeDeviceMediaUrls();
 
-  if (options?.preferServer && store?.id) {
+  const shouldCheckServerFirst =
+    Boolean(store?.id) &&
+    options?.preferServer !== false &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+  if (shouldCheckServerFirst && store?.id) {
     try {
       const res = await fetch(`/api/ads/home?storeId=${store.id}`);
       if (res.ok) {
         const payload = (await res.json()) as HomeAdsPayload;
-        return payload;
+        if (payload.hasAds || store.adMode !== 'store') {
+          return payload;
+        }
       }
     } catch {
       // Fallback to local device storage if offline
@@ -1278,26 +1318,135 @@ function getDateRange(filter: ReportDateFilter, customDate: string): { startIso:
   return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
+function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
+  const status = order.status === 'printed' ? 'printed' : 'incoming';
+  return {
+    ...order,
+    store_id: order.storeId,
+    receiptNumber: order.receiptNumber.trim(),
+    note: (order.note || '').trim(),
+    status,
+    printedAt: status === 'printed' ? order.printedAt || new Date().toISOString() : null,
+    printerName: status === 'printed' ? (order.printerName || '').trim() : '',
+    createdAt: order.createdAt || new Date().toISOString(),
+  };
+}
+
 export async function saveDeviceSaleOrder(
   order: Omit<SalesOrderRecord, 'id'>
-): Promise<{ duplicate: boolean }> {
+): Promise<{ duplicate: boolean; order: SalesOrderRecord | null }> {
   const receiptNumber = order.receiptNumber.trim();
-  if (!receiptNumber || !order.items.length) return { duplicate: false };
+  if (!receiptNumber || !order.items.length) return { duplicate: false, order: null };
 
   const db = await openDeviceDb();
   const txRead = db.transaction(STORE_SALES, 'readonly');
   const idx = txRead.objectStore(STORE_SALES).index('byStoreReceipt');
-  const existing = await reqToPromise(idx.get([order.storeId, receiptNumber]));
-  if (existing) return { duplicate: true };
+  const existing = (await reqToPromise(idx.get([order.storeId, receiptNumber]))) as
+    | SalesOrderRecord
+    | undefined;
+  if (existing) {
+    return { duplicate: true, order: normalizeDeviceSaleOrder(existing) };
+  }
+
+  const record = normalizeDeviceSaleOrder(order);
+  const tx = db.transaction(STORE_SALES, 'readwrite');
+  const insertedKey = await reqToPromise(tx.objectStore(STORE_SALES).add(record));
+  await txDone(tx);
+  return {
+    duplicate: false,
+    order: { ...record, id: typeof insertedKey === 'number' ? insertedKey : record.id },
+  };
+}
+
+export async function getDeviceSaleOrdersByStore(storeId: number): Promise<SalesOrderRecord[]> {
+  const db = await openDeviceDb();
+  const tx = db.transaction(STORE_SALES, 'readonly');
+  const all = (await reqToPromise(tx.objectStore(STORE_SALES).getAll())) as SalesOrderRecord[];
+  return all
+    .filter((o) => Number(o.storeId) === storeId)
+    .map((o) => normalizeDeviceSaleOrder(o))
+    .sort((a, b) =>
+      String(b.printedAt || b.createdAt).localeCompare(String(a.printedAt || a.createdAt))
+    );
+}
+
+export async function upsertDeviceSaleOrder(order: SalesOrderRecord): Promise<SalesOrderRecord> {
+  const receiptNumber = order.receiptNumber.trim();
+  const normalized = normalizeDeviceSaleOrder(order);
+  if (!receiptNumber) return normalized;
+
+  const db = await openDeviceDb();
+  const txRead = db.transaction(STORE_SALES, 'readonly');
+  const idx = txRead.objectStore(STORE_SALES).index('byStoreReceipt');
+  const existing = (await reqToPromise(idx.get([order.storeId, receiptNumber]))) as
+    | SalesOrderRecord
+    | undefined;
 
   const tx = db.transaction(STORE_SALES, 'readwrite');
-  tx.objectStore(STORE_SALES).add({
-    ...order,
-    receiptNumber,
-    createdAt: order.createdAt || new Date().toISOString(),
-  } satisfies SalesOrderRecord);
+  const store = tx.objectStore(STORE_SALES);
+  if (existing && typeof existing.id === 'number') {
+    const merged: SalesOrderRecord = {
+      ...normalized,
+      id: existing.id,
+      // Never revert a printed order back to incoming during sync merge
+      status:
+        existing.status === 'printed' || normalized.status === 'printed' ? 'printed' : 'incoming',
+      printedAt: existing.printedAt || normalized.printedAt || null,
+      printerName: existing.printerName || normalized.printerName || '',
+    };
+    store.put(merged);
+    await txDone(tx);
+    return merged;
+  }
+
+  const insertedKey = await reqToPromise(store.add(normalized));
   await txDone(tx);
-  return { duplicate: false };
+  return {
+    ...normalized,
+    id: typeof insertedKey === 'number' ? insertedKey : normalized.id,
+  };
+}
+
+export async function markDeviceOrderPrinted(
+  storeId: number,
+  receiptNumber: string,
+  printerName: string,
+  printedAt?: string
+): Promise<SalesOrderRecord | null> {
+  const cleanReceipt = receiptNumber.trim();
+  if (!cleanReceipt) return null;
+
+  const db = await openDeviceDb();
+  const txRead = db.transaction(STORE_SALES, 'readonly');
+  const idx = txRead.objectStore(STORE_SALES).index('byStoreReceipt');
+  const existing = (await reqToPromise(idx.get([storeId, cleanReceipt]))) as
+    | SalesOrderRecord
+    | undefined;
+
+  if (!existing || typeof existing.id !== 'number') {
+    return null;
+  }
+
+  const cleanPrinter = printerName.trim() || 'Struk Digital / Browser Print';
+  const resolvedPrintedAt =
+    existing.status === 'printed' && existing.printedAt
+      ? existing.printedAt
+      : printedAt && !Number.isNaN(Date.parse(printedAt))
+        ? new Date(printedAt).toISOString()
+        : new Date().toISOString();
+
+  const updated: SalesOrderRecord = {
+    ...normalizeDeviceSaleOrder(existing),
+    id: existing.id,
+    status: 'printed',
+    printedAt: resolvedPrintedAt,
+    printerName: cleanPrinter,
+  };
+
+  const tx = db.transaction(STORE_SALES, 'readwrite');
+  tx.objectStore(STORE_SALES).put(updated);
+  await txDone(tx);
+  return updated;
 }
 
 function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {

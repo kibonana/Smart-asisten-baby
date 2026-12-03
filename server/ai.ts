@@ -860,24 +860,36 @@ export async function compareProductsWithAI(
   customNeed: string
 ): Promise<AIComparisonResult> {
   const cfg = getCloudflareConfig();
+  const compactAiText = (val: string | undefined | null, maxLen = 220): string => {
+    const clean = String(val || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return 'Informasi belum tersedia';
+    return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+  };
 
-  const verifiedFacts = products.map((p) => ({
+  const scopedInStockProducts = products
+    .filter((p) => p.isActive !== false && (Number(p.stockQty) || 0) > 0)
+    .slice(0, 10);
+
+  const verifiedFacts = scopedInStockProducts.map((p) => ({
     productId: p.id,
+    store_id: p.store_id ?? p.storeId,
     categorySlug: p.categorySlug,
-    name: p.name,
-    brand: p.brand,
-    variant: p.variant,
-    sizeVolume: p.sizeVolume,
+    name: compactAiText(p.name, 100),
+    brand: compactAiText(p.brand, 60),
+    variant: compactAiText(p.variant, 60),
+    sizeVolume: compactAiText(p.sizeVolume, 40),
     storePrice: p.storePrice,
     priceTier: p.aiPriceTier ?? p.priceTier ?? 'N/A',
     stockQty: p.stockQty,
-    description: p.description || 'Informasi belum tersedia',
-    composition: p.composition || 'Informasi belum tersedia',
-    specifications: p.specifications || 'Informasi belum tersedia',
-    benefits: p.benefits || 'Informasi belum tersedia',
-    usageInstructions: p.usageInstructions || 'Informasi belum tersedia',
-    ageRecommendation: p.ageRecommendation || 'Informasi belum tersedia',
-    verifiedSource: p.verifiedSource || 'Data toko',
+    description: compactAiText(p.description),
+    composition: compactAiText(p.composition),
+    specifications: compactAiText(p.specifications),
+    benefits: compactAiText(p.benefits),
+    usageInstructions: compactAiText(p.usageInstructions),
+    ageRecommendation: compactAiText(p.ageRecommendation, 80),
+    verifiedSource: compactAiText(p.verifiedSource || 'Data toko', 80),
   }));
 
   // Deterministic cache key for identical product combinations + priorities + need + model

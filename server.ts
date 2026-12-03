@@ -37,9 +37,11 @@ import {
   listAdVideos,
   listAllStoresForAdmin,
   listPublicStores,
+  listStoreOrdersByStatus,
   logActivity,
   logComparisonHistory,
   logSearchHistory,
+  markStoreOrderPrinted,
   normalizeAdPackageMonths,
   purgeExpiredAds,
   recordStoreSale,
@@ -58,16 +60,20 @@ import {
   updateProduct,
   updateProductInventory,
   updateStoreDetails,
+  updateStoreStaffPassword,
   upsertAdBanner,
   upsertAdVideo,
   verifyDeveloperPassword,
   verifyStoreOwnerLogin,
   verifyStoreStaffLogin,
+  verifyTrialAccountLogin,
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
 import type {
   CategorySlug,
   DiscountType,
+  OrderHistoryPeriod,
+  OrderStatus,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
@@ -117,6 +123,42 @@ interface StaffRequest extends Request {
   staffStoreId?: number;
 }
 
+interface OwnerRequest extends Request {
+  ownerStoreId?: number;
+}
+
+type StoreSyncTopic = 'orders' | 'products' | 'ads' | 'background' | 'ratings' | 'store';
+
+const storeEventClients = new Map<number, Set<Response>>();
+
+function broadcastStoreEvent(
+  storeId: number,
+  topic: StoreSyncTopic,
+  detail?: Record<string, unknown>
+): void {
+  const clients = storeEventClients.get(storeId);
+  if (!clients || clients.size === 0) return;
+  const payload = JSON.stringify({
+    storeId,
+    topic,
+    at: Date.now(),
+    ...(detail || {}),
+  });
+  for (const clientRes of clients) {
+    try {
+      clientRes.write(`event: store-sync\ndata: ${payload}\n\n`);
+    } catch {
+      clients.delete(clientRes);
+    }
+  }
+}
+
+function broadcastAllStoresEvent(topic: StoreSyncTopic): void {
+  for (const storeId of storeEventClients.keys()) {
+    broadcastStoreEvent(storeId, topic);
+  }
+}
+
 function sanitizePhotoUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -142,9 +184,12 @@ function timingSafeComparePlain(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function signToken(payloadObj: Record<string, unknown>): string {
+function signToken(
+  payloadObj: Record<string, unknown>,
+  ttlMs = 12 * 60 * 60 * 1000
+): string {
   const payload = Buffer.from(
-    JSON.stringify({ ...payloadObj, exp: Date.now() + 12 * 60 * 60 * 1000 })
+    JSON.stringify({ ...payloadObj, exp: Date.now() + ttlMs })
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
@@ -203,6 +248,34 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
   next();
 }
 
+function requireOwnerAuth(req: OwnerRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Akses Menu Owner diperlukan.' });
+    return;
+  }
+  const data = verifyToken(header.slice(7).trim());
+  if (!data || data.isTrial || data.role !== 'owner' || !Number.isInteger(data.storeId)) {
+    res.status(403).json({
+      error: data?.isTrial
+        ? 'Fitur ubah password pegawai terkunci pada mode Trial Account.'
+        : 'Hanya akun Menu Owner toko yang diizinkan mengubah password login pegawai.',
+    });
+    return;
+  }
+  const store = getStoreById(Number(data.storeId));
+  if (!store || !store.isSubscriptionValid || store.isTrial) {
+    res.status(403).json({
+      error: store?.isTrial
+        ? 'Password Trial Account tidak dapat diubah.'
+        : store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+    });
+    return;
+  }
+  req.ownerStoreId = store.id;
+  next();
+}
+
 function requireDevAuth(req: Request, res: Response, next: NextFunction): void {
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) {
@@ -210,8 +283,12 @@ function requireDevAuth(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   const data = verifyToken(header.slice(7).trim());
-  if (!data || data.role !== 'developer') {
-    res.status(401).json({ error: 'Sesi Pengembang telah berakhir. Silakan masuk kembali.' });
+  if (!data || data.isTrial || data.role !== 'developer') {
+    res.status(403).json({
+      error: data?.isTrial
+        ? 'Fitur Pengembang diblokir pada mode Trial Account.'
+        : 'Sesi Pengembang telah berakhir. Silakan masuk kembali.',
+    });
     return;
   }
   next();
@@ -286,6 +363,45 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat background toko.' });
     }
+  });
+
+  app.get('/api/stores/:id/events', (req, res) => {
+    const storeId = validateStoreForConsumer(req.params.id, res);
+    if (!storeId) return;
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let clients = storeEventClients.get(storeId);
+    if (!clients) {
+      clients = new Set<Response>();
+      storeEventClients.set(storeId, clients);
+    }
+    clients.add(res);
+
+    res.write(
+      `event: connected\ndata: ${JSON.stringify({ storeId, at: Date.now() })}\n\n`
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        clients?.delete(res);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      clients?.delete(res);
+      if (clients && clients.size === 0) {
+        storeEventClients.delete(storeId);
+      }
+    });
   });
 
   app.get('/api/ads/home', (req, res) => {
@@ -468,53 +584,83 @@ async function startServer() {
       const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
       const rawProducts = Array.isArray(req.body?.products) ? req.body.products : null;
 
+      const compactStr = (val: unknown, maxLen = 220): string => {
+        const clean = String(val || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!clean) return '';
+        return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+      };
+
       let products: ProductRecord[] = [];
       let productIds: number[] = [];
 
-      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 3) {
-        products = rawProducts.map((p: any, idx: number) => ({
-          id: Number(p?.id) || idx + 1,
-          storeId,
-          categorySlug: (String(p?.categorySlug || 'susu-bayi') as CategorySlug),
-          name: String(p?.name || 'Produk'),
-          brand: String(p?.brand || '-'),
-          variant: String(p?.variant || ''),
-          sizeVolume: String(p?.sizeVolume || ''),
-          barcode: String(p?.barcode || ''),
-          isActive: true,
-          createdAt: '',
-          updatedAt: '',
-          description: String(p?.description || ''),
-          composition: String(p?.composition || ''),
-          specifications: String(p?.specifications || ''),
-          benefits: String(p?.benefits || ''),
-          usageInstructions: String(p?.usageInstructions || ''),
-          ageRecommendation: String(p?.ageRecommendation || ''),
-          verifiedSource: String(p?.verifiedSource || ''),
-          aiVerified: Boolean(p?.aiVerified),
-          aiPriceTier: (p?.aiPriceTier || p?.priceTier || null) as PriceTier | null,
-          competitorPriceNote: String(p?.competitorPriceNote || ''),
-          primaryPhotoUrl: '',
-          frontPackagingUrl: '',
-          backPackagingUrl: '',
-          storePrice: Math.max(0, Number(p?.storePrice) || 0),
-          stockQty: Math.max(0, Number(p?.stockQty) || 0),
-          priceTier: (p?.priceTier || p?.aiPriceTier || undefined) as PriceTier | undefined,
-        }));
+      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 10) {
+        products = rawProducts
+          .filter((p: any) => {
+            const itemStoreId = p?.store_id ?? p?.storeId;
+            if (itemStoreId !== undefined && itemStoreId !== null && Number(itemStoreId) !== storeId) {
+              return false;
+            }
+            if (p?.isActive === false) return false;
+            return Math.max(0, Number(p?.stockQty) || 0) > 0;
+          })
+          .slice(0, 10)
+          .map((p: any, idx: number) => ({
+            id: Number(p?.id) || idx + 1,
+            storeId,
+            store_id: storeId,
+            categorySlug: String(p?.categorySlug || 'susu-bayi') as CategorySlug,
+            name: compactStr(p?.name || 'Produk', 100),
+            brand: compactStr(p?.brand || '-', 60),
+            variant: compactStr(p?.variant || '', 60),
+            sizeVolume: compactStr(p?.sizeVolume || '', 40),
+            barcode: compactStr(p?.barcode || '', 40),
+            isActive: true,
+            createdAt: '',
+            updatedAt: '',
+            description: compactStr(p?.description || ''),
+            composition: compactStr(p?.composition || ''),
+            specifications: compactStr(p?.specifications || ''),
+            benefits: compactStr(p?.benefits || ''),
+            usageInstructions: compactStr(p?.usageInstructions || ''),
+            ageRecommendation: compactStr(p?.ageRecommendation || '', 80),
+            verifiedSource: compactStr(p?.verifiedSource || '', 80),
+            aiVerified: Boolean(p?.aiVerified),
+            aiPriceTier: (p?.aiPriceTier || p?.priceTier || null) as PriceTier | null,
+            competitorPriceNote: compactStr(p?.competitorPriceNote || '', 140),
+            primaryPhotoUrl: '',
+            frontPackagingUrl: '',
+            backPackagingUrl: '',
+            storePrice: Math.max(0, Number(p?.storePrice) || 0),
+            stockQty: Math.max(0, Number(p?.stockQty) || 0),
+            priceTier: (p?.priceTier || p?.aiPriceTier || undefined) as PriceTier | undefined,
+          }));
+        if (products.length < 2) {
+          res.status(400).json({
+            error:
+              'Pilih minimal 2 produk aktif dengan stok tersedia di toko ini untuk dibandingkan.',
+          });
+          return;
+        }
         productIds = products.map((p) => p.id);
       } else {
         const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
         productIds = Array.from(
           new Set(rawIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0))
-        ) as number[];
+        ).slice(0, 10) as number[];
 
-        if (productIds.length < 2 || productIds.length > 3) {
-          res.status(400).json({ error: 'Pilih minimal 2 dan maksimal 3 produk untuk dibandingkan.' });
+        if (productIds.length < 2 || productIds.length > 10) {
+          res.status(400).json({ error: 'Pilih minimal 2 dan maksimal 10 produk untuk dibandingkan.' });
           return;
         }
-        products = getProductsByIds(storeId, productIds);
+        products = getProductsByIds(storeId, productIds)
+          .filter((p) => p.storeId === storeId && p.isActive !== false && p.stockQty > 0)
+          .slice(0, 10);
         if (products.length < 2) {
-          res.status(404).json({ error: 'Produk yang dipilih tidak ditemukan pada toko ini.' });
+          res.status(400).json({
+            error: 'Produk yang dipilih tidak ditemukan atau stok habis pada toko ini.',
+          });
           return;
         }
       }
@@ -576,6 +722,7 @@ async function startServer() {
         });
         return;
       }
+      broadcastStoreEvent(storeId, 'ratings');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menyimpan penilaian.' });
@@ -603,6 +750,7 @@ async function startServer() {
           productId: Math.max(0, Math.round(Number(it?.productId) || 0)),
           productName: String(it?.productName || 'Produk').trim().slice(0, 160),
           brand: String(it?.brand || 'Tanpa Merek').trim().slice(0, 100) || 'Tanpa Merek',
+          variant: String(it?.variant || '').trim().slice(0, 120),
           categorySlug: String(it?.categorySlug || '').trim().slice(0, 60),
           quantity: qty,
           unitPrice,
@@ -618,7 +766,20 @@ async function startServer() {
         )
       );
       const priorityFee = Math.max(0, Math.round(Number(req.body?.priorityFee) || 0));
+      const isPriorityReq = Boolean(req.body?.isPriorityOrder) || priorityFee > 0;
+      const activeStore = getStoreById(storeId);
+      if (activeStore?.isTrial && isPriorityReq) {
+        res.status(403).json({
+          error: 'Fitur Orderan Prioritas terkunci pada mode Trial Account.',
+        });
+        return;
+      }
+
       const totalAmount = Math.max(0, Math.round(Number(req.body?.totalAmount) || subtotalAmount + priorityFee));
+      const createdAt =
+        typeof req.body?.createdAt === 'string' && !Number.isNaN(Date.parse(req.body.createdAt))
+          ? new Date(req.body.createdAt).toISOString()
+          : new Date().toISOString();
 
       const result = recordStoreSale({
         storeId,
@@ -626,16 +787,23 @@ async function startServer() {
         sessionId: typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '',
         customerName: typeof req.body?.customerName === 'string' ? req.body.customerName.trim().slice(0, 100) : '',
         whatsappNumber: typeof req.body?.whatsappNumber === 'string' ? req.body.whatsappNumber.trim().slice(0, 40) : '',
+        note: typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : '',
         subtotalAmount,
         priorityFee,
         totalAmount,
-        isPriorityOrder: Boolean(req.body?.isPriorityOrder),
+        isPriorityOrder: isPriorityReq,
+        status: 'incoming',
+        createdAt,
         items,
       });
 
-      res.json({ ok: true, duplicate: result.duplicate });
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        isPriorityOrder: isPriorityReq,
+      });
+      res.json({ ok: true, duplicate: result.duplicate, order: result.order });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal mencatat transaksi penjualan.' });
+      res.status(500).json({ error: err?.message || 'Gagal mencatat pesanan.' });
     }
   });
 
@@ -647,6 +815,33 @@ async function startServer() {
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       if (!userId || !password) {
         res.status(400).json({ error: 'User ID dan password wajib diisi.' });
+        return;
+      }
+
+      if (userId.toLowerCase() === 'trial account') {
+        const trialResult = verifyTrialAccountLogin(userId, password);
+        if (!trialResult.ok || !trialResult.store) {
+          res.status(401).json({
+            error: trialResult.error || 'Password Trial Account salah.',
+            code: 'AUTH_FAILED',
+          });
+          return;
+        }
+        const token = signToken(
+          {
+            role: 'staff',
+            storeId: trialResult.store.id,
+            userId: 'trial account',
+            isTrial: true,
+          },
+          15 * 60 * 1000
+        );
+        res.json({
+          role: 'trial',
+          token,
+          store: trialResult.store,
+          expiresInSeconds: 15 * 60,
+        });
         return;
       }
 
@@ -756,6 +951,27 @@ async function startServer() {
     }
   });
 
+  app.put('/api/owner/staff-password', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const storeId = req.ownerStoreId!;
+      const newPassword =
+        typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const result = updateStoreStaffPassword(storeId, newPassword);
+      if (!result.ok || !result.store) {
+        res.status(400).json({ error: result.error || 'Gagal memperbarui password pegawai toko.' });
+        return;
+      }
+      broadcastStoreEvent(storeId, 'store');
+      res.json({
+        ok: true,
+        store: result.store,
+        message: 'Password login Pegawai Toko berhasil diperbarui dan langsung berlaku.',
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui password pegawai toko.' });
+    }
+  });
+
   app.post('/api/staff/login', (req, res) => {
     try {
       const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
@@ -810,6 +1026,7 @@ async function startServer() {
         return;
       }
       setStoreCustomBackground(req.staffStoreId!, cleanUrl);
+      broadcastStoreEvent(req.staffStoreId!, 'background');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menyimpan background toko.' });
@@ -819,6 +1036,7 @@ async function startServer() {
   app.delete('/api/staff/background', requireStaffAuth, (req: StaffRequest, res) => {
     try {
       setStoreCustomBackground(req.staffStoreId!, '');
+      broadcastStoreEvent(req.staffStoreId!, 'background');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mereset background toko.' });
@@ -897,6 +1115,7 @@ async function startServer() {
         stockQty,
       });
 
+      broadcastStoreEvent(storeId, 'products');
       res.status(201).json({ product: created });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menyimpan produk baru.' });
@@ -971,6 +1190,7 @@ async function startServer() {
         res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
         return;
       }
+      broadcastStoreEvent(storeId, 'products');
       res.json({ product: updated });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memperbarui produk.' });
@@ -1005,6 +1225,7 @@ async function startServer() {
         res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
         return;
       }
+      broadcastStoreEvent(storeId, 'products');
       res.json({ product: updated });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memperbarui harga dan stok.' });
@@ -1024,6 +1245,7 @@ async function startServer() {
         res.status(404).json({ error: 'Produk tidak ditemukan di toko Anda.' });
         return;
       }
+      broadcastStoreEvent(storeId, 'products');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus produk.' });
@@ -1237,6 +1459,9 @@ async function startServer() {
           return;
         }
         handleVideoUpload('store', store.id, req, res);
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          broadcastStoreEvent(store.id, 'ads');
+        }
       } catch (err: any) {
         res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan toko.' });
       }
@@ -1326,6 +1551,9 @@ async function startServer() {
           return;
         }
         handleBannerUpload('store', store.id, req, res);
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          broadcastStoreEvent(store.id, 'ads');
+        }
       } catch (err: any) {
         res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan toko.' });
       }
@@ -1345,6 +1573,7 @@ async function startServer() {
         return;
       }
       deleteAdBannerSlot('store', store.id, slot);
+      broadcastStoreEvent(store.id, 'ads');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan.' });
@@ -1364,6 +1593,7 @@ async function startServer() {
         return;
       }
       deleteAdVideoSlot('store', store.id, slot);
+      broadcastStoreEvent(store.id, 'ads');
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan.' });
@@ -1397,6 +1627,106 @@ async function startServer() {
       res.json({ orders });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat laporan penjualan brand.' });
+    }
+  });
+
+  app.get('/api/staff/orders', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const rawStatus = String(req.query.status || 'all').trim().toLowerCase();
+      const status: OrderStatus | 'all' =
+        rawStatus === 'incoming' || rawStatus === 'printed' ? rawStatus : 'all';
+
+      const rawPeriod = String(req.query.period || 'all').trim().toLowerCase();
+      const period: OrderHistoryPeriod | 'all' =
+        rawPeriod === 'daily' || rawPeriod === 'weekly' || rawPeriod === 'monthly'
+          ? (rawPeriod as OrderHistoryPeriod)
+          : 'all';
+
+      const startIso = typeof req.query.startIso === 'string' ? req.query.startIso.trim() : undefined;
+      const endIso = typeof req.query.endIso === 'string' ? req.query.endIso.trim() : undefined;
+
+      const orders = listStoreOrdersByStatus(storeId, { status, period, startIso, endIso });
+      const totalRevenue = orders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+      res.json({
+        orders,
+        summary: {
+          count: orders.length,
+          totalRevenue,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar orderan toko.' });
+    }
+  });
+
+  app.post('/api/staff/orders/:receiptNumber/print', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+
+      const printerName =
+        typeof req.body?.printerName === 'string'
+          ? req.body.printerName.trim().slice(0, 120)
+          : 'Struk Digital / Browser Print';
+      const printedAt =
+        typeof req.body?.printedAt === 'string' && !Number.isNaN(Date.parse(req.body.printedAt))
+          ? new Date(req.body.printedAt).toISOString()
+          : new Date().toISOString();
+
+      let updated = markStoreOrderPrinted(storeId, receiptNumber, printerName, printedAt);
+
+      // Sync fallback if order originated offline and was passed in snapshot
+      if (!updated && req.body?.orderSnapshot && typeof req.body.orderSnapshot === 'object') {
+        const snap = req.body.orderSnapshot;
+        const snapItems = Array.isArray(snap.items) ? snap.items : [];
+        if (snapItems.length > 0) {
+          const inserted = recordStoreSale({
+            storeId,
+            receiptNumber,
+            sessionId: typeof snap.sessionId === 'string' ? snap.sessionId.trim() : '',
+            customerName: typeof snap.customerName === 'string' ? snap.customerName.trim().slice(0, 100) : '',
+            whatsappNumber: typeof snap.whatsappNumber === 'string' ? snap.whatsappNumber.trim().slice(0, 40) : '',
+            note: typeof snap.note === 'string' ? snap.note.trim().slice(0, 300) : '',
+            subtotalAmount: Math.max(0, Math.round(Number(snap.subtotalAmount) || 0)),
+            priorityFee: Math.max(0, Math.round(Number(snap.priorityFee) || 0)),
+            totalAmount: Math.max(0, Math.round(Number(snap.totalAmount) || 0)),
+            isPriorityOrder: Boolean(snap.isPriorityOrder),
+            status: 'printed',
+            printedAt,
+            printerName,
+            createdAt:
+              typeof snap.createdAt === 'string' && !Number.isNaN(Date.parse(snap.createdAt))
+                ? snap.createdAt
+                : new Date().toISOString(),
+            items: snapItems.slice(0, 100).map((it: any) => ({
+              productId: Math.max(0, Math.round(Number(it?.productId) || 0)),
+              productName: String(it?.productName || 'Produk').trim().slice(0, 160),
+              brand: String(it?.brand || 'Tanpa Merek').trim().slice(0, 100) || 'Tanpa Merek',
+              variant: String(it?.variant || '').trim().slice(0, 120),
+              categorySlug: String(it?.categorySlug || '').trim().slice(0, 60),
+              quantity: Math.max(1, Math.min(999, Math.round(Number(it?.quantity) || 1))),
+              unitPrice: Math.max(0, Math.round(Number(it?.unitPrice) || 0)),
+              lineTotal: Math.max(0, Math.round(Number(it?.lineTotal) || 0)),
+            })),
+          });
+          updated = inserted.order;
+        }
+      }
+
+      if (!updated) {
+        res.status(404).json({ error: 'Order tidak ditemukan pada toko ini.' });
+        return;
+      }
+
+      broadcastStoreEvent(storeId, 'orders', { receiptNumber, status: 'printed' });
+      res.json({ ok: true, order: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui status cetak order.' });
     }
   });
 
@@ -1583,6 +1913,7 @@ async function startServer() {
         lastTab: 'pelanggan',
         lastActivityText: `Memperbarui data toko "${updated.name}" (${updated.userId})`,
       });
+      broadcastStoreEvent(storeId, 'store');
       res.json({ store: updated, state });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal memperbarui data toko.' });
@@ -1750,6 +2081,7 @@ async function startServer() {
           lastTab: 'iklan',
           lastActivityText: `Mengunggah video Iklan Pengembang baris #${Number(req.params.slot)}`,
         });
+        broadcastAllStoresEvent('ads');
       }
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan pengembang.' });
@@ -1768,6 +2100,7 @@ async function startServer() {
         lastTab: 'iklan',
         lastActivityText: `Menghapus video Iklan Pengembang baris #${slot}`,
       });
+      broadcastAllStoresEvent('ads');
       res.json({ ok: true, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan pengembang.' });
@@ -1791,6 +2124,7 @@ async function startServer() {
           lastTab: 'iklan',
           lastActivityText: `Mengunggah banner Iklan Pengembang baris #${Number(req.params.slot)}`,
         });
+        broadcastAllStoresEvent('ads');
       }
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan pengembang.' });
@@ -1809,6 +2143,7 @@ async function startServer() {
         lastTab: 'iklan',
         lastActivityText: `Menghapus banner Iklan Pengembang baris #${slot}`,
       });
+      broadcastAllStoresEvent('ads');
       res.json({ ok: true, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan pengembang.' });

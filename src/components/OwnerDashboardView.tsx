@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
 import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
+import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import type { DashboardReport, ReportDateFilter } from '../types';
 
 interface OwnerDashboardViewProps {
@@ -43,6 +44,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [brandQuery, setBrandQuery] = useState('');
   const [expandedBrandKey, setExpandedBrandKey] = useState<string | null>(null);
+  const [syncNonce, setSyncNonce] = useState(0);
+
+  useEffect(() => {
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
+      if (!detail || detail.storeId !== storeId) return;
+      if (detail.topic === 'orders' || detail.topic === 'ratings' || detail.topic === 'products') {
+        setSyncNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+    return () => window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+  }, [storeId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,9 +64,71 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setLoading(true);
       setErrorMsg('');
       try {
-        const nextReport = await getDeviceDashboardReport(storeId, filter, customDate, staffToken);
+        const canFetchServer =
+          Boolean(staffToken && staffToken !== 'offline-staff' && staffToken !== 'offline-owner') &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+        const [deviceReport, serverReport] = await Promise.all([
+          getDeviceDashboardReport(storeId, filter, customDate, staffToken),
+          canFetchServer
+            ? fetch(
+                `/api/dashboard/report?filter=${encodeURIComponent(filter)}&date=${encodeURIComponent(customDate || '')}`,
+                { headers: { Authorization: `Bearer ${staffToken}` } }
+              )
+                .then(async (res) => (res.ok ? ((await res.json()) as { report?: DashboardReport }).report || null : null))
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        let mergedReport: DashboardReport = deviceReport;
+        if (serverReport) {
+          const useServerBrandSales =
+            serverReport.brandSalesSummary.totalTransactions > deviceReport.brandSalesSummary.totalTransactions;
+          const useServerSatisfaction =
+            serverReport.satisfaction.totalRatings >= deviceReport.satisfaction.totalRatings;
+
+          mergedReport = {
+            ...deviceReport,
+            consumerActivity: {
+              totalAppSessions: Math.max(
+                deviceReport.consumerActivity.totalAppSessions,
+                serverReport.consumerActivity.totalAppSessions
+              ),
+              totalSearches: Math.max(
+                deviceReport.consumerActivity.totalSearches,
+                serverReport.consumerActivity.totalSearches
+              ),
+              totalProductViews: Math.max(
+                deviceReport.consumerActivity.totalProductViews,
+                serverReport.consumerActivity.totalProductViews
+              ),
+              totalComparisons: Math.max(
+                deviceReport.consumerActivity.totalComparisons,
+                serverReport.consumerActivity.totalComparisons
+              ),
+              mostComparedProducts:
+                serverReport.consumerActivity.mostComparedProducts.length >=
+                deviceReport.consumerActivity.mostComparedProducts.length
+                  ? serverReport.consumerActivity.mostComparedProducts
+                  : deviceReport.consumerActivity.mostComparedProducts,
+              zeroResultSearches:
+                serverReport.consumerActivity.zeroResultSearches.length >=
+                deviceReport.consumerActivity.zeroResultSearches.length
+                  ? serverReport.consumerActivity.zeroResultSearches
+                  : deviceReport.consumerActivity.zeroResultSearches,
+            },
+            satisfaction: useServerSatisfaction ? serverReport.satisfaction : deviceReport.satisfaction,
+            brandSalesSummary: useServerBrandSales
+              ? serverReport.brandSalesSummary
+              : deviceReport.brandSalesSummary,
+            brandSalesReport: useServerBrandSales
+              ? serverReport.brandSalesReport
+              : deviceReport.brandSalesReport,
+          };
+        }
+
         if (!cancelled) {
-          setReport(nextReport);
+          setReport(mergedReport);
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -68,7 +144,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [storeId, filter, customDate, staffToken]);
+  }, [storeId, filter, customDate, staffToken, syncNonce]);
 
   const filteredBrandRows = useMemo(() => {
     const rows = report?.brandSalesReport || [];

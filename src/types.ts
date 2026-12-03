@@ -25,6 +25,7 @@ export interface SubscriptionPlanOption {
 
 export interface StorePublicInfo {
   id: number;
+  store_id?: number;
   userId: string;
   ownerUserId?: string;
   name: string;
@@ -38,6 +39,7 @@ export interface StorePublicInfo {
   adPlan: SubscriptionPlanId | null;
   adEndAt: string | null;
   isAdPackageValid: boolean;
+  isTrial?: boolean;
 }
 
 export interface StoreAdminRecord extends StorePublicInfo {
@@ -98,9 +100,16 @@ export interface CategoryInfo {
   imageUrl?: string;
 }
 
+export interface StoreCategoryRecord extends CategoryInfo {
+  store_id: number;
+  productCount: number;
+  availableCount: number;
+}
+
 export interface ProductRecord {
   id: number;
   storeId: number;
+  store_id?: number;
   categorySlug: CategorySlug;
   name: string;
   brand: string;
@@ -135,6 +144,40 @@ export interface ProductRecord {
   priceTier?: PriceTier;
 }
 
+export interface ProductReviewRecord {
+  id: string;
+  store_id: number;
+  product_id: number | null;
+  session_id: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  customer_name?: string;
+  comment?: string;
+  created_at: string;
+}
+
+export interface AIProductSummary {
+  id: number;
+  store_id: number;
+  categorySlug: CategorySlug;
+  name: string;
+  brand: string;
+  variant: string;
+  sizeVolume: string;
+  storePrice: number;
+  stockQty: number;
+  priceTier?: PriceTier;
+  aiPriceTier?: PriceTier | null;
+  ageRecommendation: string;
+  description: string;
+  composition: string;
+  specifications: string;
+  benefits: string;
+  usageInstructions: string;
+  verifiedSource: string;
+  aiVerified: boolean;
+  competitorPriceNote: string;
+}
+
 export interface CartItem {
   product: ProductRecord;
   quantity: number;
@@ -143,6 +186,7 @@ export interface CartItem {
 export interface CustomerOrderInfo {
   customerName: string;
   whatsappNumber: string;
+  note?: string;
 }
 
 export interface ProductComparisonItemAnalysis {
@@ -192,6 +236,10 @@ export interface AIStaffLookupResult {
 
 export type ReportDateFilter = 'today' | 'week' | 'month' | 'custom';
 
+export type OrderStatus = 'incoming' | 'printed';
+
+export type OrderHistoryPeriod = 'daily' | 'weekly' | 'monthly';
+
 export interface DashboardReport {
   filter: ReportDateFilter;
   customDate: string;
@@ -240,6 +288,7 @@ export interface SalesOrderItemRecord {
   productId: number;
   productName: string;
   brand: string;
+  variant?: string;
   categorySlug: CategorySlug | string;
   quantity: number;
   unitPrice: number;
@@ -249,14 +298,19 @@ export interface SalesOrderItemRecord {
 export interface SalesOrderRecord {
   id?: number;
   storeId: number;
+  store_id?: number;
   receiptNumber: string;
   sessionId: string;
   customerName: string;
   whatsappNumber: string;
+  note?: string;
   subtotalAmount: number;
   priorityFee: number;
   totalAmount: number;
   isPriorityOrder: boolean;
+  status?: OrderStatus;
+  printedAt?: string | null;
+  printerName?: string;
   items: SalesOrderItemRecord[];
   createdAt: string;
 }

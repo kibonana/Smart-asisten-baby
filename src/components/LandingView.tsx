@@ -12,7 +12,6 @@ import {
 import { HERO_IMAGE_URL } from '../constants/categories';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
-import { HomeAdVideoBar } from './HomeAdVideoBar';
 import {
   CompareScaleBadgeIcon,
   MagicWandStarIcon,
@@ -24,6 +23,7 @@ import {
   StoryBookHeartIcon,
   WavingHandHeartIcon,
 } from './MockupIcons';
+import { TrialInfoBadge } from './TrialInfoBadge';
 
 export type BerandaFeatureIntent = 'compare' | 'recommend' | 'info';
 
@@ -31,6 +31,7 @@ interface LandingViewProps {
   selectedStore: StorePublicInfo | null;
   homeAds: HomeAdsPayload;
   isBarcodeConsumerMode?: boolean;
+  isTrialMode?: boolean;
   onSelectConsumer: (intent?: BerandaFeatureIntent) => void;
   onSelectStaff: () => void;
 }
@@ -39,13 +40,19 @@ export const LandingView: React.FC<LandingViewProps> = ({
   selectedStore,
   homeAds,
   isBarcodeConsumerMode = false,
+  isTrialMode = false,
   onSelectConsumer,
   onSelectStaff,
 }) => {
+  const isPriorityLockedByTrial = Boolean(isTrialMode || selectedStore?.isTrial);
   const isBarcodeUnlocked = Boolean(
-    selectedStore && selectedStore.isRegistered && selectedStore.isSubscriptionValid
+    !isPriorityLockedByTrial &&
+      selectedStore &&
+      selectedStore.isRegistered &&
+      selectedStore.isSubscriptionValid
   );
   const [blockedWarning, setBlockedWarning] = useState('');
+  const [priorityLockedNotice, setPriorityLockedNotice] = useState('');
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
@@ -173,20 +180,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
     onSelectStaff();
   };
 
-  const hasTopVideos = homeAds.topVideos.length > 0;
-  const hasBottomVideos = homeAds.bottomVideos.length > 0;
   const hasBottomBanners = homeAds.banners.length > 0;
-  const replaceHeroBabyImage = homeAds.hasAds;
+  const replaceHeroBabyImage = false;
 
   return (
     <main className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-8 lg:py-10 space-y-6 lg:space-y-8 overflow-x-clip">
-      {/* TOP VIDEO ADS SLOT (Baris 1-5, 16:9, Auto Sound) */}
-      {hasTopVideos && (
-        <section aria-label="Video Iklan Bagian Atas">
-          <HomeAdVideoBar videos={homeAds.topVideos} ariaLabel="Video Iklan Beranda Atas" />
-        </section>
-      )}
-
       {/* MAIN PASTEL NURSERY HERO SECTION (Responsive across HP, Tablet, Desktop & TV) */}
       <section
         className={`grid grid-cols-1 gap-6 lg:gap-8 items-stretch ${
@@ -261,55 +259,76 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 {/* 3 MAIN INTERACTIVE PASTEL FEATURE BUTTONS */}
                 <div className="space-y-3 sm:space-y-3.5 mb-5 sm:mb-6">
                   {/* 1. Bandingkan Produk (Soft Pastel Sky Blue) */}
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('compare')}
-                    className="group w-full min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-2.5 rounded-full bg-gradient-to-r from-[#EBF5FF] via-[#E1F0FF] to-[#EEF7FF] hover:from-[#E0EFFF] hover:to-[#E5F2FF] active:scale-[0.99] border-2 border-[#BFE0FA] shadow-[0_6px_16px_rgba(120,175,235,0.22),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      <CompareScaleBadgeIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
-                        Bandingkan Produk
-                      </span>
-                    </div>
-                    <PandaCharacterBadge className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:rotate-6 transition-transform" />
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => handleConsumerClick('compare')}
+                      className="group w-full min-h-[60px] sm:min-h-[66px] pl-4 sm:pl-5 pr-10 sm:pr-11 py-2.5 rounded-full bg-gradient-to-r from-[#EBF5FF] via-[#E1F0FF] to-[#EEF7FF] hover:from-[#E0EFFF] hover:to-[#E5F2FF] active:scale-[0.99] border-2 border-[#BFE0FA] shadow-[0_6px_16px_rgba(120,175,235,0.22),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                        <CompareScaleBadgeIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
+                        <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
+                          Bandingkan Produk
+                        </span>
+                      </div>
+                      <PandaCharacterBadge className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:rotate-6 transition-transform" />
+                    </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="compare"
+                      positionClass="top-1.5 right-2.5"
+                    />
+                  </div>
 
                   {/* 2. Dapatkan Rekomendasi (Soft Pastel Butter Yellow) */}
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('recommend')}
-                    className="group w-full min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-2.5 rounded-full bg-gradient-to-r from-[#FFFCEB] via-[#FFF6CE] to-[#FFF9DE] hover:from-[#FFF7D6] hover:to-[#FFF2BE] active:scale-[0.99] border-2 border-[#F5DC93] shadow-[0_6px_16px_rgba(235,195,95,0.22),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      <MagicWandStarIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
-                        Dapatkan Rekomendasi
-                      </span>
-                    </div>
-                    <StarCharacterBadge
-                      variant="yellow"
-                      className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:rotate-6 transition-transform"
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => handleConsumerClick('recommend')}
+                      className="group w-full min-h-[60px] sm:min-h-[66px] pl-4 sm:pl-5 pr-10 sm:pr-11 py-2.5 rounded-full bg-gradient-to-r from-[#FFFCEB] via-[#FFF6CE] to-[#FFF9DE] hover:from-[#FFF7D6] hover:to-[#FFF2BE] active:scale-[0.99] border-2 border-[#F5DC93] shadow-[0_6px_16px_rgba(235,195,95,0.22),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                        <MagicWandStarIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
+                        <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
+                          Dapatkan Rekomendasi
+                        </span>
+                      </div>
+                      <StarCharacterBadge
+                        variant="yellow"
+                        className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:rotate-6 transition-transform"
+                      />
+                    </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="recommend"
+                      positionClass="top-1.5 right-2.5"
                     />
-                  </button>
+                  </div>
 
                   {/* 3. Lihat Informasi Lengkap (Soft Pastel Blush Pink) */}
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('info')}
-                    className="group w-full min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-2.5 rounded-full bg-gradient-to-r from-[#FFF1F6] via-[#FFE5EE] to-[#FFF0F5] hover:from-[#FFE4EE] hover:to-[#FFD9E7] active:scale-[0.99] border-2 border-[#F7C5D6] shadow-[0_6px_16px_rgba(235,145,175,0.20),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      <StoryBookHeartIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
-                        Lihat Informasi Lengkap
-                      </span>
-                    </div>
-                    <StarCharacterBadge
-                      variant="lavender"
-                      className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:-rotate-6 transition-transform"
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => handleConsumerClick('info')}
+                      className="group w-full min-h-[60px] sm:min-h-[66px] pl-4 sm:pl-5 pr-10 sm:pr-11 py-2.5 rounded-full bg-gradient-to-r from-[#FFF1F6] via-[#FFE5EE] to-[#FFF0F5] hover:from-[#FFE4EE] hover:to-[#FFD9E7] active:scale-[0.99] border-2 border-[#F7C5D6] shadow-[0_6px_16px_rgba(235,145,175,0.20),inset_0_2px_0_rgba(255,255,255,0.9)] flex items-center justify-between gap-3 text-left transition-all duration-150 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                        <StoryBookHeartIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
+                        <span className="font-display text-[15px] sm:text-lg font-extrabold text-[#1D2D44] leading-snug">
+                          Lihat Informasi Lengkap
+                        </span>
+                      </div>
+                      <StarCharacterBadge
+                        variant="lavender"
+                        className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 group-hover:-rotate-6 transition-transform"
+                      />
+                    </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="info"
+                      positionClass="top-1.5 right-2.5"
                     />
-                  </button>
+                  </div>
                 </div>
               </div>
 
@@ -326,126 +345,173 @@ export const LandingView: React.FC<LandingViewProps> = ({
               {/* MAIN MENU CHOICES (Warm Peach Consumer Card + Pastel Staff Card) */}
               <div className="space-y-3">
                 <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3.5`}>
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick()}
-                    className={`group relative flex items-center justify-between gap-3 text-left px-4 py-4 sm:px-5 sm:py-5 rounded-[24px] border-2 transition-all duration-150 min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#F5B082]/50 ${
-                      selectedStore?.isSubscriptionValid
-                        ? 'bg-gradient-to-r from-[#FFD6B6] via-[#FFCBA5] to-[#FFDCC2] hover:brightness-[0.98] active:scale-[0.99] text-[#2A221D] border-[#F8B687] shadow-[0_8px_20px_rgba(244,165,115,0.24),inset_0_2px_0_rgba(255,255,255,0.65)]'
-                        : 'bg-slate-200 border-slate-300 text-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <span
-                        className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
-                          selectedStore?.isSubscriptionValid ? 'bg-white/95' : 'bg-white/70'
-                        }`}
-                      >
-                        <PastelBagHeartIcon className="w-7 h-7" />
-                      </span>
-                      <div className="min-w-0">
-                        <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
-                          {isBarcodeConsumerMode ? 'Mulai Belanja Sekarang' : 'Mulai Belanja · Konsumen'}
-                        </span>
-                        <span
-                          className={`block text-xs sm:text-sm mt-0.5 leading-snug ${
-                            selectedStore?.isSubscriptionValid ? 'text-[#5A4235]' : 'text-slate-600'
-                          }`}
-                        >
-                          {selectedStore?.name
-                            ? `Buka katalog ${selectedStore.name} & AI`
-                            : 'Tanpa login. Buka katalog & AI'}
-                        </span>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-5 h-5 shrink-0 opacity-85 group-hover:translate-x-1 transition-transform" />
-                  </button>
-
-                  {!isBarcodeConsumerMode && (
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={handleStaffClick}
-                      className={`group relative flex items-center justify-between gap-3 text-left px-4 py-4 sm:px-5 sm:py-5 rounded-[24px] border-2 transition-all duration-150 min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#1D63DC]/30 ${
+                      onClick={() => handleConsumerClick()}
+                      className={`group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-[24px] border-2 transition-all duration-150 min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#F5B082]/50 ${
                         selectedStore?.isSubscriptionValid
-                          ? 'bg-gradient-to-r from-[#F4F8FF] to-[#EBF3FF] hover:from-[#EAF2FF] hover:to-[#DFECFF] active:scale-[0.99] text-[#173252] border-[#C5DDF7] shadow-[0_6px_16px_rgba(120,165,220,0.16),inset_0_2px_0_rgba(255,255,255,0.9)]'
-                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                          ? 'bg-gradient-to-r from-[#FFD6B6] via-[#FFCBA5] to-[#FFDCC2] hover:brightness-[0.98] active:scale-[0.99] text-[#2A221D] border-[#F8B687] shadow-[0_8px_20px_rgba(244,165,115,0.24),inset_0_2px_0_rgba(255,255,255,0.65)]'
+                          : 'bg-slate-200 border-slate-300 text-slate-600'
                       }`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <span className="w-12 h-12 rounded-2xl bg-[#1A3B66] text-white flex items-center justify-center shrink-0 shadow-xs">
-                          <Lock className="w-5 h-5" />
+                        <span
+                          className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                            selectedStore?.isSubscriptionValid ? 'bg-white/95' : 'bg-white/70'
+                          }`}
+                        >
+                          <PastelBagHeartIcon className="w-7 h-7" />
                         </span>
                         <div className="min-w-0">
                           <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
-                            Pegawai Toko
+                            {isBarcodeConsumerMode ? 'Mulai Belanja Sekarang' : 'Mulai Belanja · Konsumen'}
                           </span>
-                          <span className="block text-xs sm:text-sm text-[#425A75] mt-0.5 leading-snug">
-                            Kelola produk, stok &amp; iklan
+                          <span
+                            className={`block text-xs sm:text-sm mt-0.5 leading-snug ${
+                              selectedStore?.isSubscriptionValid ? 'text-[#5A4235]' : 'text-slate-600'
+                            }`}
+                          >
+                            {selectedStore?.name
+                              ? `Buka katalog ${selectedStore.name} & AI`
+                              : 'Tanpa login. Buka katalog & AI'}
                           </span>
                         </div>
                       </div>
-                      <ArrowRight className="w-5 h-5 text-[#425A75] shrink-0 group-hover:translate-x-1 transition-transform" />
+                      <ArrowRight className="w-5 h-5 shrink-0 opacity-85 group-hover:translate-x-1 transition-transform" />
                     </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="consumer_shop"
+                      positionClass="top-2 right-2"
+                    />
+                  </div>
+
+                  {!isBarcodeConsumerMode && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={handleStaffClick}
+                        className={`group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-[24px] border-2 transition-all duration-150 min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#1D63DC]/30 ${
+                          selectedStore?.isSubscriptionValid
+                            ? 'bg-gradient-to-r from-[#F4F8FF] to-[#EBF3FF] hover:from-[#EAF2FF] hover:to-[#DFECFF] active:scale-[0.99] text-[#173252] border-[#C5DDF7] shadow-[0_6px_16px_rgba(120,165,220,0.16),inset_0_2px_0_rgba(255,255,255,0.9)]'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <span className="w-12 h-12 rounded-2xl bg-[#1A3B66] text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <Lock className="w-5 h-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
+                              Pegawai Toko
+                            </span>
+                            <span className="block text-xs sm:text-sm text-[#425A75] mt-0.5 leading-snug">
+                              Kelola produk, stok &amp; iklan
+                            </span>
+                          </div>
+                        </div>
+                        <ArrowRight className="w-5 h-5 text-[#425A75] shrink-0 group-hover:translate-x-1 transition-transform" />
+                      </button>
+                      <TrialInfoBadge
+                        enabled={isPriorityLockedByTrial}
+                        featureKey="staff_portal"
+                        positionClass="top-2 right-2"
+                      />
+                    </div>
                   )}
                 </div>
 
                 {/* ORDERAN PRIORITAS MENU ENTRY ON BERANDA */}
                 {!isBarcodeConsumerMode && (
-                  <button
-                    type="button"
-                    disabled={!isBarcodeUnlocked}
-                    onClick={() => {
-                      if (!isBarcodeUnlocked) return;
-                      setBarcodeModalOpen(true);
-                    }}
-                    className={`group w-full flex items-center justify-between gap-3.5 px-4 py-3.5 sm:px-5 rounded-[22px] border-2 transition-all ${
-                      isBarcodeUnlocked
-                        ? 'bg-white/95 hover:bg-[#F3F9FF] border-[#CBE4FA] text-[#173252] cursor-pointer shadow-[0_4px_12px_rgba(125,175,225,0.14)]'
-                        : 'bg-slate-100/90 border-slate-200 text-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 text-left min-w-0">
-                      <span
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        disabled={!isBarcodeUnlocked && !isPriorityLockedByTrial}
+                        aria-disabled={!isBarcodeUnlocked}
+                        onClick={() => {
+                          if (isPriorityLockedByTrial) {
+                            setPriorityLockedNotice(
+                              'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
+                            );
+                            return;
+                          }
+                          if (!isBarcodeUnlocked) return;
+                          setPriorityLockedNotice('');
+                          setBarcodeModalOpen(true);
+                        }}
+                        className={`group w-full flex items-center justify-between gap-3.5 pl-4 pr-10 py-3.5 sm:pl-5 sm:pr-11 rounded-[22px] border-2 transition-all ${
                           isBarcodeUnlocked
-                            ? 'bg-[#E3F1FF] text-[#1D63DC]'
-                            : 'bg-slate-200 text-slate-400'
+                            ? 'bg-white/95 hover:bg-[#F3F9FF] border-[#CBE4FA] text-[#173252] cursor-pointer shadow-[0_4px_12px_rgba(125,175,225,0.14)]'
+                            : 'bg-slate-100/90 border-slate-200 text-slate-400 cursor-not-allowed'
                         }`}
                       >
-                        <QrCode className="w-5 h-5" />
-                      </span>
-                      <div className="min-w-0">
-                        <span
-                          className={`block font-display text-sm sm:text-base font-extrabold ${
-                            isBarcodeUnlocked ? 'text-[#173252]' : 'text-slate-500'
-                          }`}
-                        >
-                          Orderan Prioritas {!isBarcodeUnlocked && '(Terkunci)'}
-                        </span>
-                        <span
-                          className={`block text-xs truncate ${
-                            isBarcodeUnlocked ? 'text-[#4B617A]' : 'text-slate-500'
-                          }`}
-                        >
-                          {isBarcodeUnlocked
-                            ? 'Barcode permanen toko untuk Orderan Prioritas (+Rp 10.000)'
-                            : 'Lakukan register toko ke Pengembang untuk membuka Orderan Prioritas'}
-                        </span>
-                      </div>
+                        <div className="flex items-center gap-3 text-left min-w-0">
+                          <span
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              isBarcodeUnlocked
+                                ? 'bg-[#E3F1FF] text-[#1D63DC]'
+                                : 'bg-slate-200 text-slate-400'
+                            }`}
+                          >
+                            {isPriorityLockedByTrial ? (
+                              <Lock className="w-5 h-5" />
+                            ) : (
+                              <QrCode className="w-5 h-5" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <span
+                              className={`block font-display text-sm sm:text-base font-extrabold ${
+                                isBarcodeUnlocked ? 'text-[#173252]' : 'text-slate-500'
+                              }`}
+                            >
+                              Orderan Prioritas {!isBarcodeUnlocked && '(Terkunci)'}
+                            </span>
+                            <span
+                              className={`block text-xs truncate ${
+                                isBarcodeUnlocked ? 'text-[#4B617A]' : 'text-slate-500'
+                              }`}
+                            >
+                              {isPriorityLockedByTrial
+                                ? 'Terkunci pada mode Trial Account'
+                                : isBarcodeUnlocked
+                                  ? 'Barcode permanen toko untuk Orderan Prioritas (+Rp 10.000)'
+                                  : 'Lakukan register toko ke Pengembang untuk membuka Orderan Prioritas'}
+                            </span>
+                          </div>
+                        </div>
+                        {isBarcodeUnlocked ? (
+                          <ArrowRight className="w-5 h-5 text-[#4B617A] group-hover:text-[#1D63DC] group-hover:translate-x-0.5 transition-all shrink-0" />
+                        ) : (
+                          <Lock className="w-5 h-5 text-slate-400 shrink-0" />
+                        )}
+                      </button>
+                      <TrialInfoBadge
+                        enabled={isPriorityLockedByTrial}
+                        featureKey="priority_order"
+                        positionClass="top-2 right-2"
+                      />
                     </div>
-                    {isBarcodeUnlocked ? (
-                      <ArrowRight className="w-5 h-5 text-[#4B617A] group-hover:text-[#1D63DC] group-hover:translate-x-0.5 transition-all shrink-0" />
-                    ) : (
-                      <Lock className="w-5 h-5 text-slate-400 shrink-0" />
+
+                    {priorityLockedNotice && (
+                      <div
+                        role="status"
+                        className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold flex items-center gap-2"
+                      >
+                        <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+                        <span>{priorityLockedNotice}</span>
+                      </div>
                     )}
-                  </button>
+                  </div>
                 )}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Right Hero Image: Shown ONLY when neither ad videos nor ad banners are present */}
+        {/* Right Hero Image */}
         {!replaceHeroBabyImage && (
           <div className="lg:col-span-5 flex">
             <div className="relative w-full rounded-[34px] bg-white/92 p-2.5 sm:p-3.5 shadow-[0_14px_40px_rgba(120,170,220,0.18)] border border-white flex">
@@ -469,13 +535,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </div>
         )}
       </section>
-
-      {/* BOTTOM VIDEO ADS SLOT (Baris 6-10, 16:9, Auto Sound) */}
-      {hasBottomVideos && (
-        <section aria-label="Video Iklan Bagian Bawah">
-          <HomeAdVideoBar videos={homeAds.bottomVideos} ariaLabel="Video Iklan Beranda Bawah" />
-        </section>
-      )}
 
       {/* VERY BOTTOM BANNER IMAGE ADS (Baris 1-10 Banner Gambar) */}
       {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} />}

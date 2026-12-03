@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
 import { ArrowLeft, CheckCircle2, RotateCcw, Star } from 'lucide-react';
-import { saveDeviceRating } from '../storage/deviceStoreDb';
+import { dataRepository } from '../services/dataRepository';
+import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface RatingViewProps {
   storeId: number;
   storeName: string;
   sessionId: string;
   alreadyRated: boolean;
+  isTrialMode?: boolean;
+  isPostOrderFlow?: boolean;
   onRatedSuccess: () => void;
+  onPostOrderComplete?: () => void;
   onBackToCatalog: () => void;
   onResetKioskSession: () => void;
 }
@@ -43,7 +47,10 @@ export const RatingView: React.FC<RatingViewProps> = ({
   storeName,
   sessionId,
   alreadyRated,
+  isTrialMode = false,
+  isPostOrderFlow = false,
   onRatedSuccess,
+  onPostOrderComplete,
   onBackToCatalog,
   onResetKioskSession,
 }) => {
@@ -57,8 +64,15 @@ export const RatingView: React.FC<RatingViewProps> = ({
     setSelectedValue(rating);
     setErrorMsg('');
     try {
-      await saveDeviceRating(storeId, sessionId, rating);
+      await dataRepository.submitAppSatisfactionRating({
+        store_id: storeId,
+        session_id: sessionId,
+        rating,
+      });
       onRatedSuccess();
+      if (isPostOrderFlow && onPostOrderComplete) {
+        onPostOrderComplete();
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Terjadi kesalahan saat menyimpan penilaian di perangkat.');
     } finally {
@@ -68,18 +82,21 @@ export const RatingView: React.FC<RatingViewProps> = ({
 
   return (
     <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-      <div className="mb-6">
-        <button
-          type="button"
-          onClick={onBackToCatalog}
-          className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[48px] rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium text-sm transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Kembali ke Katalog
-        </button>
-      </div>
+      {!isPostOrderFlow && (
+        <div className="mb-6">
+          <button
+            type="button"
+            onClick={onBackToCatalog}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[48px] rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium text-sm transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Kembali ke Katalog
+          </button>
+        </div>
+      )}
 
-      <section className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-10 shadow-sm text-center">
+      <section className="relative bg-white rounded-3xl border border-slate-200 p-6 sm:p-10 shadow-sm text-center">
+        <TrialInfoBadge enabled={isTrialMode} featureKey="rating_card" positionClass="top-3 right-3" />
         {alreadyRated ? (
           <div className="py-6 max-w-lg mx-auto">
             <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto mb-5">
