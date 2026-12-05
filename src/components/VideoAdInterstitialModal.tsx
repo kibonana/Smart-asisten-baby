@@ -22,6 +22,9 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   const [secondsLeft, setSecondsLeft] = useState<number>(skipDelaySeconds);
   const [muted, setMuted] = useState(false);
   const [needsSoundTap, setNeedsSoundTap] = useState(false);
+  const [videoOrientation, setVideoOrientation] = useState<'portrait' | 'landscape' | 'square'>(
+    'portrait',
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -29,6 +32,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     setSecondsLeft(skipDelaySeconds);
     setMuted(false);
     setNeedsSoundTap(false);
+    setVideoOrientation('portrait');
   }, [open, skipDelaySeconds]);
 
   useEffect(() => {
@@ -47,6 +51,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
 
   useEffect(() => {
     if (!open || !activeVideo) return;
+    setVideoOrientation('portrait');
     const videoEl = videoRef.current;
     if (!videoEl) return;
 
@@ -91,15 +96,24 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     }
   };
 
+  const stageSizeClass =
+    videoOrientation === 'landscape'
+      ? 'w-full max-w-[96vw] sm:max-w-[min(94vw,1180px)] 2xl:max-w-[1480px] aspect-video max-h-[88dvh] rounded-2xl sm:rounded-[30px]'
+      : videoOrientation === 'square'
+        ? 'w-full max-w-[94vw] sm:max-w-[min(90vw,78dvh)] aspect-square max-h-[88dvh] rounded-2xl sm:rounded-[30px]'
+        : 'w-full h-[100dvh] sm:h-[90dvh] sm:w-auto sm:max-w-[min(92vw,calc(90dvh*9/16))] 2xl:max-w-[min(90vw,640px)] sm:aspect-[9/16] sm:rounded-[30px]';
+
   return (
     <div
-      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 2xl:p-8"
       role="dialog"
       aria-modal="true"
       aria-label="Tayangan Iklan Video"
     >
-      {/* Portrait-optimized 9:16 (1080x1920) stage that cleanly frames 16:9 and 1:1 videos without distortion */}
-      <div className="relative w-full h-[100dvh] sm:h-[92vh] sm:max-w-[520px] sm:aspect-[9/16] bg-black sm:rounded-[30px] sm:border sm:border-white/15 overflow-hidden flex items-center justify-center shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
+      {/* Adaptive stage frames portrait (9:16), square (1:1), and widescreen (16:9) video ads proportionally on every viewport */}
+      <div
+        className={`relative bg-black sm:border sm:border-white/15 overflow-hidden flex items-center justify-center shadow-[0_24px_70px_rgba(0,0,0,0.65)] ${stageSizeClass}`}
+      >
         <video
           ref={videoRef}
           key={`${activeVideo.id}-${currentIndex}`}
@@ -108,6 +122,18 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
           playsInline
           muted={muted}
           loop={videos.length === 1}
+          onLoadedMetadata={(e) => {
+            const vid = e.currentTarget;
+            if (!vid.videoWidth || !vid.videoHeight) return;
+            const ratio = vid.videoWidth / vid.videoHeight;
+            if (ratio > 1.18) {
+              setVideoOrientation('landscape');
+            } else if (ratio < 0.85) {
+              setVideoOrientation('portrait');
+            } else {
+              setVideoOrientation('square');
+            }
+          }}
           onEnded={() => {
             if (videos.length > 1) {
               setCurrentIndex((prev) => (prev + 1) % videos.length);
@@ -117,25 +143,25 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
         />
 
         {/* Top overlay controls */}
-        <div className="absolute inset-x-0 top-0 p-3.5 sm:p-4 bg-gradient-to-b from-black/80 via-black/45 to-transparent flex items-start justify-between gap-2">
-          <div className="min-w-0 space-y-1">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] font-bold text-white border border-white/15">
+        <div className="absolute inset-x-0 top-0 p-2.5 sm:p-4 2xl:p-5 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 max-w-full sm:max-w-[55%] space-y-1">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] 2xl:text-xs font-bold text-white border border-white/15 max-w-full">
               <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
               <span className="truncate">
                 {activeVideo.brandName ? `Iklan · ${activeVideo.brandName}` : 'Iklan Sponsor'}
               </span>
             </span>
-            <p className="text-[11px] text-white/80 font-medium pl-0.5 truncate">
+            <p className="text-[11px] 2xl:text-xs text-white/80 font-medium pl-0.5 truncate">
               {contextLabel}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
             <button
               type="button"
               onClick={toggleSound}
               aria-label={muted ? 'Aktifkan suara iklan' : 'Bisukan suara iklan'}
-              className="min-h-[38px] px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/75 text-white border border-white/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+              className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/75 text-white border border-white/20 text-xs 2xl:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
             >
               {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               <span className="hidden sm:inline">
@@ -147,7 +173,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
               <button
                 type="button"
                 onClick={onComplete}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-b from-[#FFE684] to-[#FFD24C] hover:from-[#FFDE6A] hover:to-[#F7C436] text-[#1A2A44] font-display font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_18px_rgba(255,210,76,0.45)] transition-transform active:scale-95 whitespace-nowrap"
+                className="min-h-[38px] sm:min-h-[42px] px-3.5 sm:px-4 py-1.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.04] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm 2xl:text-base inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_18px_rgba(253,230,138,0.45)] btn-pastel-spring whitespace-nowrap"
               >
                 <span>Skip Iklan</span>
                 <FastForward className="w-3.5 h-3.5 shrink-0" />
@@ -155,22 +181,22 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
             ) : (
               <div
                 aria-live="polite"
-                className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-slate-900/80 border border-white/20 text-white/95 font-display font-bold text-xs inline-flex items-center gap-1.5 tabular-nums backdrop-blur-md whitespace-nowrap"
+                className="min-h-[38px] sm:min-h-[42px] px-3 sm:px-3.5 py-1.5 rounded-full bg-slate-900/80 border border-white/20 text-white/95 font-display font-bold text-xs 2xl:text-sm inline-flex items-center gap-1.5 tabular-nums backdrop-blur-md whitespace-nowrap"
               >
-                <span>Skip dalam {secondsLeft} detik</span>
+                <span>Skip {secondsLeft} dtk</span>
               </div>
             )}
           </div>
         </div>
 
         {/* Bottom indicator */}
-        <div className="absolute inset-x-0 bottom-0 px-4 py-3.5 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex items-center justify-between gap-2 text-[11px] text-white/80">
-          <span>
+        <div className="absolute inset-x-0 bottom-0 px-3 sm:px-4 py-2.5 sm:py-3.5 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex items-center justify-between gap-2 text-[11px] 2xl:text-xs text-white/85">
+          <span className="truncate">
             {videos.length > 1
               ? `Video ${(currentIndex % videos.length) + 1} dari ${videos.length}`
               : 'Tayangan Iklan Toko'}
           </span>
-          <span className="font-mono text-[10px] text-white/65">
+          <span className="font-mono text-[10px] 2xl:text-xs text-white/70 whitespace-nowrap">
             {canSkip ? 'Klik "Skip Iklan" untuk lanjut' : `Mohon tunggu ${secondsLeft} dtk`}
           </span>
         </div>

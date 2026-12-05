@@ -1148,8 +1148,11 @@ export function verifyStoreStaffLogin(
 
   if (
     typeof row.staff_password_hash !== 'string' ||
-    !verifyPasswordHash(password, row.staff_password_hash)
+    !row.staff_password_hash.includes(':')
   ) {
+    return { ok: false, notFound: true, error: 'Password toko belum diinisialisasi di server.' };
+  }
+  if (!verifyPasswordHash(password, row.staff_password_hash)) {
     return { ok: false, error: 'Password toko salah.' };
   }
 
@@ -1199,9 +1202,11 @@ export function verifyStoreOwnerLogin(
 
   if (
     typeof row.owner_password_hash !== 'string' ||
-    !row.owner_password_hash.includes(':') ||
-    !verifyPasswordHash(password, row.owner_password_hash)
+    !row.owner_password_hash.includes(':')
   ) {
+    return { ok: false, notFound: true, error: 'Password Owner belum diinisialisasi di server.' };
+  }
+  if (!verifyPasswordHash(password, row.owner_password_hash)) {
     return { ok: false, error: 'Password Owner salah.' };
   }
 
@@ -1498,6 +1503,10 @@ export function registerStoreWithPlan(input: {
   ownerUserId?: string;
   ownerPassword?: string;
   planId: SubscriptionPlanId;
+  subscriptionPriceOverride?: number;
+  adMode?: 'none' | 'store' | 'developer';
+  adPlan?: SubscriptionPlanId | null;
+  adPriceOverride?: number;
 }): StoreAdminRecord {
   const cleanName = input.name.trim();
   const cleanUserId = input.userId.trim();
@@ -1516,13 +1525,39 @@ export function registerStoreWithPlan(input: {
     cleanOwnerUserId && input.ownerPassword?.trim()
       ? hashPassword(input.ownerPassword.trim())
       : '';
+  const finalSubPrice =
+    typeof input.subscriptionPriceOverride === 'number' &&
+    Number.isFinite(input.subscriptionPriceOverride) &&
+    input.subscriptionPriceOverride >= 0
+      ? Math.round(input.subscriptionPriceOverride)
+      : plan.price;
+
+  const resolvedAdMode: 'none' | 'store' | 'developer' =
+    input.adMode === 'store' || input.adMode === 'developer' ? input.adMode : 'none';
+  const resolvedAdPlan =
+    resolvedAdMode === 'store' && input.adPlan && AD_PLAN_CATALOG[input.adPlan]
+      ? input.adPlan
+      : null;
+  const adDates = resolvedAdPlan
+    ? addMonthsSqlDatetime(AD_PLAN_CATALOG[resolvedAdPlan].months)
+    : null;
+  const finalAdPrice =
+    resolvedAdPlan &&
+    typeof input.adPriceOverride === 'number' &&
+    Number.isFinite(input.adPriceOverride) &&
+    input.adPriceOverride >= 0
+      ? Math.round(input.adPriceOverride)
+      : resolvedAdPlan
+        ? AD_PLAN_CATALOG[resolvedAdPlan].price
+        : 0;
 
   const info = db
     .prepare(
       `INSERT INTO stores (
         store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash, is_active, is_registered,
-        subscription_plan, subscription_price, subscription_start_at, subscription_end_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
+        subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
+        ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       storeCode,
@@ -1532,9 +1567,14 @@ export function registerStoreWithPlan(input: {
       passwordHash,
       ownerPasswordHash,
       input.planId,
-      plan.price,
+      finalSubPrice,
       dates.start,
-      dates.end
+      dates.end,
+      resolvedAdMode,
+      resolvedAdPlan,
+      finalAdPrice,
+      adDates ? adDates.start : null,
+      adDates ? adDates.end : null
     );
 
   const createdId = Number(info.lastInsertRowid);
@@ -3598,8 +3638,9 @@ export function restoreSingleStoreBackupIfAbsent(
  */
 export function reprovisionStoreFromDeviceIfAbsent(
   storeInfo: StorePublicInfo,
-  plainPassword: string
-): { ok: boolean; store?: StorePublicInfo; error?: string } {
+  plainPassword: string,
+  roleHint: 'staff' | 'owner' = 'staff'
+): { ok: boolean; role?: 'staff' | 'owner'; store?: StorePublicInfo; error?: string } {
   if (
     !storeInfo ||
     typeof storeInfo.userId !== 'string' ||
@@ -3613,12 +3654,28 @@ export function reprovisionStoreFromDeviceIfAbsent(
     return { ok: false, error: 'Data toko perangkat tidak valid untuk pemulihan otomatis.' };
   }
 
+  const passwordHash = hashPassword(plainPassword);
   const normalizedUser = storeInfo.userId.trim().toLowerCase();
   const existing = db
     .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
     .get(normalizedUser) as any;
   if (existing) {
-    return verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+    if (roleHint === 'owner' && storeInfo.ownerUserId) {
+      if (!existing.owner_password_hash || !String(existing.owner_password_hash).includes(':')) {
+        db.prepare(
+          `UPDATE stores SET owner_user_id = ?, owner_password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+        ).run(storeInfo.ownerUserId.trim(), passwordHash, existing.id);
+      }
+      const own = verifyStoreOwnerLogin(storeInfo.ownerUserId, plainPassword);
+      return { ...own, role: own.ok ? 'owner' : undefined };
+    }
+    if (!existing.staff_password_hash || !String(existing.staff_password_hash).includes(':')) {
+      db.prepare(
+        `UPDATE stores SET staff_password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(passwordHash, existing.id);
+    }
+    const staff = verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+    return { ...staff, role: staff.ok ? 'staff' : undefined };
   }
 
   const planId: SubscriptionPlanId =
@@ -3634,28 +3691,69 @@ export function reprovisionStoreFromDeviceIfAbsent(
     return { ok: false, error: 'Masa paket berlangganan toko telah habis.' };
   }
 
-  const passwordHash = hashPassword(plainPassword);
-  db.prepare(
-    `INSERT INTO stores (
-      store_code, user_id, name, staff_password_hash, is_active, is_registered,
-      subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
-      ad_mode, ad_plan, ad_end_at
-    ) VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    `S-${crypto.randomUUID().slice(0, 8)}`,
-    storeInfo.userId.trim(),
-    storeInfo.name.trim(),
-    passwordHash,
-    planId,
-    plan.price,
-    fallbackDates.start,
-    new Date(endTs).toISOString(),
-    storeInfo.adMode || 'none',
-    storeInfo.adPlan || null,
-    storeInfo.adEndAt || null
-  );
+  const requestedId = Number(storeInfo.store_id ?? storeInfo.id);
+  const canUseExplicitId =
+    Number.isInteger(requestedId) &&
+    requestedId > 0 &&
+    !db.prepare(`SELECT id FROM stores WHERE id = ?`).get(requestedId);
 
-  return verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+  const staffHash = roleHint === 'staff' ? passwordHash : '';
+  const ownerHash = roleHint === 'owner' ? passwordHash : '';
+  const ownerUserId = (storeInfo.ownerUserId || '').trim();
+
+  if (canUseExplicitId) {
+    db.prepare(
+      `INSERT INTO stores (
+        id, store_code, user_id, name, staff_password_hash, owner_user_id, owner_password_hash,
+        is_active, is_registered, subscription_plan, subscription_price, subscription_start_at,
+        subscription_end_at, ad_mode, ad_plan, ad_end_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      requestedId,
+      `S-${crypto.randomUUID().slice(0, 8)}`,
+      storeInfo.userId.trim(),
+      storeInfo.name.trim(),
+      staffHash,
+      ownerUserId,
+      ownerHash,
+      planId,
+      plan.price,
+      fallbackDates.start,
+      new Date(endTs).toISOString(),
+      storeInfo.adMode || 'none',
+      storeInfo.adPlan || null,
+      storeInfo.adEndAt || null
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO stores (
+        store_code, user_id, name, staff_password_hash, owner_user_id, owner_password_hash,
+        is_active, is_registered, subscription_plan, subscription_price, subscription_start_at,
+        subscription_end_at, ad_mode, ad_plan, ad_end_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `S-${crypto.randomUUID().slice(0, 8)}`,
+      storeInfo.userId.trim(),
+      storeInfo.name.trim(),
+      staffHash,
+      ownerUserId,
+      ownerHash,
+      planId,
+      plan.price,
+      fallbackDates.start,
+      new Date(endTs).toISOString(),
+      storeInfo.adMode || 'none',
+      storeInfo.adPlan || null,
+      storeInfo.adEndAt || null
+    );
+  }
+
+  if (roleHint === 'owner' && ownerUserId) {
+    const own = verifyStoreOwnerLogin(ownerUserId, plainPassword);
+    return { ...own, role: own.ok ? 'owner' : undefined };
+  }
+  const staff = verifyStoreStaffLogin(storeInfo.userId, plainPassword);
+  return { ...staff, role: staff.ok ? 'staff' : undefined };
 }
 
 export function getOrCreateSessionSecret(): string {

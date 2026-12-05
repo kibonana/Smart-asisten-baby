@@ -81,13 +81,13 @@ export const RatingView: React.FC<RatingViewProps> = ({
   };
 
   return (
-    <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 py-6 sm:py-12 2xl:py-16">
       {!isPostOrderFlow && (
-        <div className="mb-6">
+        <div className="mb-5 sm:mb-6 animate-pastel-enter">
           <button
             type="button"
             onClick={onBackToCatalog}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[48px] rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium text-sm transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[46px] sm:min-h-[48px] rounded-full bg-white border border-sky-200 text-[#0369A1] hover:bg-sky-50 font-bold text-sm transition-all cursor-pointer shadow-[0_8px_20px_rgba(148,163,184,0.16)] btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4" />
             Kembali ke Katalog
@@ -95,17 +95,17 @@ export const RatingView: React.FC<RatingViewProps> = ({
         </div>
       )}
 
-      <section className="relative bg-white rounded-3xl border border-slate-200 p-6 sm:p-10 shadow-sm text-center">
+      <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-10 2xl:p-12 shadow-[0_18px_48px_rgba(148,163,184,0.18)] text-center animate-pastel-enter stagger-1">
         <TrialInfoBadge enabled={isTrialMode} featureKey="rating_card" positionClass="top-3 right-3" />
         {alreadyRated ? (
           <div className="py-6 max-w-lg mx-auto">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto mb-5">
-              <CheckCircle2 className="w-9 h-9 text-emerald-600" />
+            <div className="w-16 h-16 rounded-full bg-[#D1FAE5] border border-[#6EE7B7] flex items-center justify-center mx-auto mb-5">
+              <CheckCircle2 className="w-9 h-9 text-emerald-700" />
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mb-3">
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#1E293B] mb-3">
               Terima kasih atas penilaian Anda
             </h1>
-            <p className="text-slate-600 text-base leading-relaxed mb-8">
+            <p className="text-[#475569] text-base leading-relaxed mb-8">
               Masukan Anda sudah tersimpan secara otomatis untuk membantu kami meningkatkan
               kenyamanan layanan aplikasi toko. Satu sesi penggunaan hanya dapat mengirim satu
               penilaian.
@@ -114,14 +114,14 @@ export const RatingView: React.FC<RatingViewProps> = ({
               <button
                 type="button"
                 onClick={onBackToCatalog}
-                className="w-full sm:w-auto px-6 py-3.5 min-h-[48px] rounded-xl bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 font-semibold text-sm transition-colors cursor-pointer"
+                className="w-full sm:w-auto px-6 py-3.5 min-h-[48px] rounded-full bg-white border border-sky-200 text-[#1E293B] hover:bg-sky-50 font-bold text-sm transition-all cursor-pointer btn-pastel-spring"
               >
                 Lanjut Lihat Produk
               </button>
               <button
                 type="button"
                 onClick={onResetKioskSession}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 min-h-[48px] rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] text-white font-semibold text-sm transition-colors cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 min-h-[48px] rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm transition-all cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
               >
                 <RotateCcw className="w-4 h-4" />
                 Mulai Sesi Konsumen Baru
@@ -130,23 +130,23 @@ export const RatingView: React.FC<RatingViewProps> = ({
           </div>
         ) : (
           <div>
-            <p className="text-sm font-medium text-sky-700 mb-2">
+            <p className="text-sm font-bold text-[#0369A1] mb-2">
               {storeName} · Penilaian Layanan Aplikasi (Tanpa Login)
             </p>
             <h1
-              className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight mb-3"
+              className="font-display text-xl sm:text-3xl 2xl:text-4xl font-extrabold text-[#1E293B] tracking-tight mb-3"
               style={{ textWrap: 'balance' }}
             >
               BAGAIMANA PENGALAMAN ANDA MENGGUNAKAN APLIKASI INI?
             </h1>
-            <p className="text-sm sm:text-base text-slate-600 max-w-2xl mx-auto mb-8">
+            <p className="text-sm sm:text-base 2xl:text-lg text-[#475569] max-w-2xl mx-auto mb-6 sm:mb-8">
               Cukup sentuh salah satu pilihan di bawah ini. Penilaian ini khusus untuk mengukur
               kepuasan Anda terhadap aplikasi Smart Baby Assistant, bukan terhadap produk yang
               dibeli.
             </p>
 
             {errorMsg && (
-              <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
+              <div className="mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
                 {errorMsg}
               </div>
             )}
@@ -160,24 +160,24 @@ export const RatingView: React.FC<RatingViewProps> = ({
                     type="button"
                     disabled={submitting}
                     onClick={() => handleSubmitRating(opt.value)}
-                    className={`flex flex-col items-center justify-center p-6 sm:p-8 rounded-2xl border transition-all duration-150 min-h-[168px] cursor-pointer active:scale-[0.98] ${
+                    className={`flex flex-col items-center justify-center p-5 sm:p-8 2xl:p-10 rounded-3xl border transition-all duration-150 min-h-[144px] sm:min-h-[168px] 2xl:min-h-[210px] cursor-pointer btn-pastel-spring ${
                       isSelected
-                        ? 'bg-sky-50 border-sky-600 shadow-sm'
-                        : 'bg-[#F8FBFE] hover:bg-sky-50/70 border-slate-200 hover:border-sky-300'
+                        ? 'bg-[#FFFBEB] border-[#FCD34D] shadow-[0_10px_24px_rgba(251,191,36,0.2)]'
+                        : 'bg-[#F8FAFC] hover:bg-[#F0F9FF] border-sky-200 hover:border-[#7DD3FC]'
                     } disabled:opacity-60`}
                   >
-                    <div className="flex items-center gap-1.5 mb-4" aria-hidden="true">
+                    <div className="flex items-center gap-1.5 mb-3 sm:mb-4" aria-hidden="true">
                       {Array.from({ length: opt.stars }).map((_, idx) => (
                         <Star
                           key={idx}
-                          className="w-9 h-9 text-amber-400 fill-amber-400"
+                          className="w-7 h-7 sm:w-9 sm:h-9 2xl:w-11 2xl:h-11 text-[#D97706] fill-[#FDE68A]"
                         />
                       ))}
                     </div>
-                    <span className="font-display text-xl font-bold text-slate-900">
+                    <span className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B]">
                       {opt.label}
                     </span>
-                    <span className="text-sm text-slate-600 mt-1.5 leading-snug">
+                    <span className="text-xs sm:text-sm 2xl:text-base text-[#475569] mt-1.5 leading-snug">
                       {opt.subtitle}
                     </span>
                   </button>

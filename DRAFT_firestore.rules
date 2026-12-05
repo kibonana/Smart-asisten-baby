@@ -1,0 +1,432 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNumericId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 16 && id.matches('^[1-9][0-9]*$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'aldosepulauraya@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && request.auth.token.email_verified == true
+            && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function storeExists(storeId) {
+      return exists(/databases/$(database)/documents/stores/$(storeId));
+    }
+
+    function storeDoc(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)).data;
+    }
+
+    function isValidStoreData(data, storeId) {
+      return data.keys().hasAll([
+          'store_id', 'userId', 'name', 'isActive', 'isRegistered',
+          'isSubscriptionValid', 'adMode', 'isAdPackageValid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'store_id', 'storeCode', 'userId', 'ownerUserId', 'name',
+          'isActive', 'isRegistered', 'isSubscriptionValid',
+          'subscriptionPlan', 'subscriptionPrice', 'subscriptionStartAt', 'subscriptionEndAt',
+          'blockReason', 'adMode', 'adPlan', 'adPrice', 'adStartAt', 'adEndAt',
+          'isAdPackageValid', 'customBackgroundUrl', 'staffPasswordVersion',
+          'createdAt', 'updatedAt'
+        ])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.userId is string && data.userId.size() >= 2 && data.userId.size() <= 80
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.isActive is bool
+        && data.isRegistered is bool
+        && data.isSubscriptionValid is bool
+        && data.adMode in ['none', 'store', 'developer']
+        && data.isAdPackageValid is bool
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['storeCode']) || (data.storeCode is string && data.storeCode.size() <= 40))
+        && (!data.keys().hasAny(['ownerUserId']) || (data.ownerUserId is string && data.ownerUserId.size() <= 80))
+        && (!data.keys().hasAny(['subscriptionPlan']) || data.subscriptionPlan == null || (data.subscriptionPlan is string && data.subscriptionPlan.size() <= 32))
+        && (!data.keys().hasAny(['subscriptionPrice']) || (data.subscriptionPrice is number && data.subscriptionPrice >= 0 && data.subscriptionPrice <= 1000000000))
+        && (!data.keys().hasAny(['subscriptionStartAt']) || data.subscriptionStartAt == null || (data.subscriptionStartAt is string && data.subscriptionStartAt.size() <= 64))
+        && (!data.keys().hasAny(['subscriptionEndAt']) || data.subscriptionEndAt == null || (data.subscriptionEndAt is string && data.subscriptionEndAt.size() <= 64))
+        && (!data.keys().hasAny(['blockReason']) || (data.blockReason is string && data.blockReason.size() <= 240))
+        && (!data.keys().hasAny(['adPlan']) || data.adPlan == null || (data.adPlan is string && data.adPlan.size() <= 32))
+        && (!data.keys().hasAny(['adPrice']) || (data.adPrice is number && data.adPrice >= 0 && data.adPrice <= 1000000000))
+        && (!data.keys().hasAny(['adStartAt']) || data.adStartAt == null || (data.adStartAt is string && data.adStartAt.size() <= 64))
+        && (!data.keys().hasAny(['adEndAt']) || data.adEndAt == null || (data.adEndAt is string && data.adEndAt.size() <= 64))
+        && (!data.keys().hasAny(['customBackgroundUrl']) || (data.customBackgroundUrl is string && data.customBackgroundUrl.size() <= 600000))
+        && (!data.keys().hasAny(['staffPasswordVersion']) || (data.staffPasswordVersion is int && data.staffPasswordVersion >= 0))
+        && (!data.keys().hasAny(['createdAt']) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    function isValidStoreAuthSetting(data, storeId, settingId) {
+      return settingId in ['staff_auth', 'owner_auth']
+        && data.keys().hasAll(['store_id', 'role', 'userId', 'salt', 'hash', 'algo', 'version', 'updatedAt'])
+        && data.keys().hasOnly(['store_id', 'role', 'userId', 'salt', 'hash', 'algo', 'version', 'updatedAt'])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.role in ['staff', 'owner']
+        && data.userId is string && data.userId.size() >= 2 && data.userId.size() <= 80
+        && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128
+        && data.hash is string && data.hash.size() >= 16 && data.hash.size() <= 256
+        && data.algo in ['pbkdf2', 'iter-fnv']
+        && data.version is int && data.version >= 1
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidProduct(data, storeId, productId) {
+      return data.keys().hasAll([
+          'id', 'store_id', 'categorySlug', 'name', 'brand',
+          'isActive', 'storePrice', 'stockQty', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'store_id', 'categorySlug', 'name', 'brand', 'variant',
+          'sizeVolume', 'barcode', 'isActive', 'description', 'composition',
+          'specifications', 'benefits', 'usageInstructions', 'ageRecommendation',
+          'verifiedSource', 'aiVerified', 'aiPriceTier', 'competitorPriceNote',
+          'primaryPhotoUrl', 'frontPackagingUrl', 'backPackagingUrl',
+          'originalPrice', 'discountType', 'discountValue',
+          'storePrice', 'stockQty', 'createdAt', 'updatedAt'
+        ])
+        && data.id is int
+        && data.id == int(productId)
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.categorySlug in [
+          'susu-bayi', 'popok', 'skincare-bayi', 'botol-susu',
+          'dot-bayi', 'perlengkapan-makan', 'perlengkapan-ibu-bayi', 'perlengkapan-jalan-bayi'
+        ]
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 100
+        && data.isActive is bool
+        && data.storePrice is number && data.storePrice >= 0 && data.storePrice <= 1000000000
+        && data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 1000000
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['variant']) || (data.variant is string && data.variant.size() <= 120))
+        && (!data.keys().hasAny(['sizeVolume']) || (data.sizeVolume is string && data.sizeVolume.size() <= 80))
+        && (!data.keys().hasAny(['barcode']) || (data.barcode is string && data.barcode.size() <= 64))
+        && (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 2000))
+        && (!data.keys().hasAny(['composition']) || (data.composition is string && data.composition.size() <= 2000))
+        && (!data.keys().hasAny(['specifications']) || (data.specifications is string && data.specifications.size() <= 2000))
+        && (!data.keys().hasAny(['benefits']) || (data.benefits is string && data.benefits.size() <= 2000))
+        && (!data.keys().hasAny(['usageInstructions']) || (data.usageInstructions is string && data.usageInstructions.size() <= 2000))
+        && (!data.keys().hasAny(['ageRecommendation']) || (data.ageRecommendation is string && data.ageRecommendation.size() <= 240))
+        && (!data.keys().hasAny(['verifiedSource']) || (data.verifiedSource is string && data.verifiedSource.size() <= 240))
+        && (!data.keys().hasAny(['aiVerified']) || data.aiVerified is bool)
+        && (!data.keys().hasAny(['aiPriceTier']) || data.aiPriceTier == null || data.aiPriceTier in ['GOLD', 'PLATINUM', 'PREMIUM'])
+        && (!data.keys().hasAny(['competitorPriceNote']) || (data.competitorPriceNote is string && data.competitorPriceNote.size() <= 400))
+        && (!data.keys().hasAny(['primaryPhotoUrl']) || (data.primaryPhotoUrl is string && data.primaryPhotoUrl.size() <= 250000))
+        && (!data.keys().hasAny(['frontPackagingUrl']) || (data.frontPackagingUrl is string && data.frontPackagingUrl.size() <= 250000))
+        && (!data.keys().hasAny(['backPackagingUrl']) || (data.backPackagingUrl is string && data.backPackagingUrl.size() <= 250000))
+        && (!data.keys().hasAny(['originalPrice']) || (data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 1000000000))
+        && (!data.keys().hasAny(['discountType']) || data.discountType in ['none', 'percent', 'nominal'])
+        && (!data.keys().hasAny(['discountValue']) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000));
+    }
+
+    function isValidOrder(data, storeId, receiptNumber) {
+      return data.keys().hasAll([
+          'store_id', 'receiptNumber', 'customerName',
+          'subtotalAmount', 'priorityFee', 'totalAmount',
+          'isPriorityOrder', 'status', 'items', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'store_id', 'receiptNumber', 'sessionId', 'customerName',
+          'whatsappNumber', 'note', 'subtotalAmount', 'priorityFee',
+          'totalAmount', 'isPriorityOrder', 'status', 'printedAt',
+          'printerName', 'items', 'createdAt', 'updatedAt'
+        ])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.receiptNumber is string
+        && data.receiptNumber == receiptNumber
+        && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 64
+        && data.receiptNumber.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 1000000000
+        && data.priorityFee is number && data.priorityFee >= 0 && data.priorityFee <= 10000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000
+        && data.isPriorityOrder is bool
+        && data.status in ['incoming', 'printed']
+        && data.items is list
+        && data.items.size() >= 1 && data.items.size() <= 100
+        && data.items[0] is map
+        && data.items[0].productName is string
+        && data.items[0].quantity is int && data.items[0].quantity >= 1
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && (!data.keys().hasAny(['sessionId']) || (data.sessionId is string && data.sessionId.size() <= 128))
+        && (!data.keys().hasAny(['whatsappNumber']) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 40))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 300))
+        && (!data.keys().hasAny(['printedAt']) || data.printedAt == null || (data.printedAt is string && data.printedAt.size() <= 64))
+        && (!data.keys().hasAny(['printerName']) || (data.printerName is string && data.printerName.size() <= 120))
+        && (!data.keys().hasAny(['updatedAt']) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidReview(data, storeId, reviewId) {
+      return data.keys().hasAll(['id', 'store_id', 'kind', 'session_id', 'rating', 'created_at'])
+        && data.keys().hasOnly([
+          'id', 'store_id', 'product_id', 'kind', 'session_id',
+          'rating', 'customer_name', 'comment', 'created_at'
+        ])
+        && data.id is string && data.id == reviewId && data.id.size() >= 3 && data.id.size() <= 128
+        && data.store_id is int && data.store_id == int(storeId)
+        && data.kind in ['product_review', 'app_rating']
+        && data.session_id is string && data.session_id.size() >= 1 && data.session_id.size() <= 128
+        && data.rating is int
+        && ((data.kind == 'app_rating' && data.rating >= 1 && data.rating <= 3)
+            || (data.kind == 'product_review' && data.rating >= 1 && data.rating <= 5))
+        && data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64
+        && (!data.keys().hasAny(['product_id']) || data.product_id == null || (data.product_id is int && data.product_id > 0))
+        && (!data.keys().hasAny(['customer_name']) || (data.customer_name is string && data.customer_name.size() <= 60))
+        && (!data.keys().hasAny(['comment']) || (data.comment is string && data.comment.size() <= 400));
+    }
+
+    function isValidStoreAd(data, storeId, adId) {
+      return data.keys().hasAll([
+          'id', 'ownerType', 'mediaKind', 'store_id', 'slotNumber',
+          'mediaUrl', 'mimeType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerType', 'mediaKind', 'store_id', 'slotNumber',
+          'mediaUrl', 'mimeType', 'durationSeconds', 'fileSizeBytes',
+          'brandName', 'packageMonths', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == adId && data.id.size() >= 3 && data.id.size() <= 128
+        && data.ownerType == 'store'
+        && data.mediaKind in ['video', 'banner']
+        && data.store_id is int && data.store_id == int(storeId)
+        && data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 10
+        && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 2000
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 65))
+        && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600))
+        && (!data.keys().hasAny(['brandName']) || (data.brandName is string && data.brandName.size() <= 80))
+        && (!data.keys().hasAny(['packageMonths']) || (data.packageMonths is int && data.packageMonths >= 1 && data.packageMonths <= 24))
+        && (!data.keys().hasAny(['expiresAt']) || data.expiresAt == null || (data.expiresAt is string && data.expiresAt.size() <= 64));
+    }
+
+    function isValidDeveloperAd(data, adId) {
+      return data.keys().hasAll([
+          'id', 'ownerType', 'mediaKind', 'slotNumber',
+          'mediaUrl', 'mimeType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerType', 'mediaKind', 'slotNumber',
+          'mediaUrl', 'mimeType', 'durationSeconds', 'fileSizeBytes',
+          'brandName', 'packageMonths', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == adId && data.id.size() >= 3 && data.id.size() <= 128
+        && data.ownerType == 'developer'
+        && data.mediaKind in ['video', 'banner']
+        && data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 10
+        && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 2000
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 65))
+        && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600))
+        && (!data.keys().hasAny(['brandName']) || (data.brandName is string && data.brandName.size() <= 80))
+        && (!data.keys().hasAny(['packageMonths']) || (data.packageMonths is int && data.packageMonths >= 1 && data.packageMonths <= 24))
+        && (!data.keys().hasAny(['expiresAt']) || data.expiresAt == null || (data.expiresAt is string && data.expiresAt.size() <= 64));
+    }
+
+    // Connection health check endpoint (reachable check)
+    match /test/connection {
+      allow get: if request.time != null;
+    }
+
+    // Bootstrapped Admin registry
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    // --- STORE ROOT DOCUMENT (/stores/{storeId}) ---
+    match /stores/{storeId} {
+      allow get: if isValidNumericId(storeId);
+      allow list: if resource.data.store_id is int && resource.data.isRegistered == true;
+      allow create: if isValidNumericId(storeId)
+        && isValidStoreData(incoming(), storeId);
+      allow update: if isValidNumericId(storeId)
+        && isValidStoreData(incoming(), storeId)
+        && incoming().store_id == existing().store_id
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'userId', 'ownerUserId', 'isActive', 'isRegistered',
+            'isSubscriptionValid', 'subscriptionPlan', 'subscriptionPrice',
+            'subscriptionStartAt', 'subscriptionEndAt', 'blockReason',
+            'adMode', 'adPlan', 'adPrice', 'adStartAt', 'adEndAt',
+            'isAdPackageValid', 'customBackgroundUrl', 'staffPasswordVersion', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidNumericId(storeId) && existing().isRegistered == true;
+
+      // --- CREDENTIAL VERIFIER SETTINGS (/stores/{storeId}/settings/{settingId}) ---
+      match /settings/{settingId} {
+        allow get: if isValidNumericId(storeId) && isValidId(settingId) && storeExists(storeId);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidId(settingId)
+          && storeExists(storeId)
+          && isValidStoreAuthSetting(incoming(), storeId, settingId);
+        allow update: if isValidNumericId(storeId) && isValidId(settingId)
+          && storeExists(storeId)
+          && isValidStoreAuthSetting(incoming(), storeId, settingId)
+          && incoming().store_id == existing().store_id
+          && incoming().role == existing().role
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'userId', 'salt', 'hash', 'algo', 'version', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidNumericId(storeId) && isValidId(settingId);
+      }
+
+      // --- STORE PRODUCTS (/stores/{storeId}/products/{productId}) ---
+      match /products/{productId} {
+        allow get: if isValidNumericId(storeId) && isValidNumericId(productId);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidNumericId(productId)
+          && storeExists(storeId)
+          && isValidProduct(incoming(), storeId, productId);
+        allow update: if isValidNumericId(storeId) && isValidNumericId(productId)
+          && storeExists(storeId)
+          && isValidProduct(incoming(), storeId, productId)
+          && incoming().store_id == existing().store_id
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'categorySlug', 'name', 'brand', 'variant', 'sizeVolume', 'barcode',
+              'isActive', 'description', 'composition', 'specifications', 'benefits',
+              'usageInstructions', 'ageRecommendation', 'verifiedSource', 'aiVerified',
+              'aiPriceTier', 'competitorPriceNote', 'primaryPhotoUrl',
+              'frontPackagingUrl', 'backPackagingUrl', 'originalPrice',
+              'discountType', 'discountValue', 'storePrice', 'stockQty', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidNumericId(storeId) && isValidNumericId(productId);
+      }
+
+      // --- STORE ORDERS: INCOMING, PRIORITY, HISTORY (/stores/{storeId}/orders/{receiptNumber}) ---
+      match /orders/{receiptNumber} {
+        allow get: if isValidNumericId(storeId) && isValidId(receiptNumber);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidId(receiptNumber)
+          && storeExists(storeId)
+          && storeDoc(storeId).isActive == true
+          && isValidOrder(incoming(), storeId, receiptNumber);
+        allow update: if isValidNumericId(storeId) && isValidId(receiptNumber)
+          && storeExists(storeId)
+          && isValidOrder(incoming(), storeId, receiptNumber)
+          && incoming().store_id == existing().store_id
+          && incoming().receiptNumber == existing().receiptNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().totalAmount == existing().totalAmount
+          && incoming().subtotalAmount == existing().subtotalAmount
+          && incoming().priorityFee == existing().priorityFee
+          && incoming().items == existing().items
+          && (
+            isAdmin()
+            || (
+              // Terminal state lock: printed orders cannot revert back to incoming
+              existing().status == 'incoming'
+              && incoming().status == 'printed'
+              && incoming().printedAt is string
+              && incoming().printedAt.size() >= 10
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'printedAt', 'printerName', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidNumericId(storeId) && isValidId(receiptNumber)
+          && (!storeExists(storeId) || isAdmin());
+      }
+
+      // --- STORE REVIEWS & RATINGS (/stores/{storeId}/reviews/{reviewId}) ---
+      match /reviews/{reviewId} {
+        allow get: if isValidNumericId(storeId) && isValidId(reviewId);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidId(reviewId)
+          && storeExists(storeId)
+          && storeDoc(storeId).isActive == true
+          && isValidReview(incoming(), storeId, reviewId);
+        allow update: if false;
+        allow delete: if isValidNumericId(storeId) && isValidId(reviewId) && !storeExists(storeId);
+      }
+
+      // --- STORE PAID ADS METADATA (/stores/{storeId}/ads/{adId}) ---
+      match /ads/{adId} {
+        allow get: if isValidNumericId(storeId) && isValidId(adId);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidId(adId)
+          && storeExists(storeId)
+          && isValidStoreAd(incoming(), storeId, adId);
+        allow update: if isValidNumericId(storeId) && isValidId(adId)
+          && storeExists(storeId)
+          && isValidStoreAd(incoming(), storeId, adId)
+          && incoming().store_id == existing().store_id
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'mediaUrl', 'mimeType', 'durationSeconds', 'fileSizeBytes',
+              'brandName', 'packageMonths', 'expiresAt', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidNumericId(storeId) && isValidId(adId);
+      }
+    }
+
+    // --- GLOBAL DEVELOPER ADS METADATA (/developer_ads/{adId}) ---
+    match /developer_ads/{adId} {
+      allow get: if isValidId(adId);
+      allow list: if resource.data.ownerType == 'developer';
+      allow create: if isValidId(adId) && isValidDeveloperAd(incoming(), adId);
+      allow update: if isValidId(adId)
+        && isValidDeveloperAd(incoming(), adId)
+        && incoming().id == existing().id
+        && incoming().ownerType == existing().ownerType
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'mediaUrl', 'mimeType', 'durationSeconds', 'fileSizeBytes',
+            'brandName', 'packageMonths', 'expiresAt', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(adId);
+    }
+  }
+}

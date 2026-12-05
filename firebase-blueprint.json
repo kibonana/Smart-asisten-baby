@@ -1,0 +1,763 @@
+{
+  "entities": {
+    "Store": {
+      "title": "Store",
+      "description": "Public store profile and configuration isolated by store_id",
+      "type": "object",
+      "properties": {
+        "store_id": {
+          "type": "integer",
+          "description": "Unique numeric store identifier matching document path {storeId}"
+        },
+        "storeCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "ownerUserId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "isRegistered": {
+          "type": "boolean"
+        },
+        "isSubscriptionValid": {
+          "type": "boolean"
+        },
+        "subscriptionPlan": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "subscriptionPrice": {
+          "type": "number"
+        },
+        "subscriptionStartAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "subscriptionEndAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "blockReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "adMode": {
+          "type": "string",
+          "enum": ["none", "store", "developer"]
+        },
+        "adPlan": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "adPrice": {
+          "type": "number"
+        },
+        "adStartAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "adEndAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isAdPackageValid": {
+          "type": "boolean"
+        },
+        "customBackgroundUrl": {
+          "type": "string",
+          "maxLength": 600000
+        },
+        "staffPasswordVersion": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdBySalesId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdBySalesName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["none", "percent", "nominal"]
+        },
+        "discountValue": {
+          "type": "number"
+        },
+        "finalTotalPrice": {
+          "type": "number"
+        },
+        "paymentNote": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "store_id",
+        "userId",
+        "name",
+        "isActive",
+        "isRegistered",
+        "isSubscriptionValid",
+        "adMode",
+        "isAdPackageValid",
+        "updatedAt"
+      ]
+    },
+    "StoreAuthSetting": {
+      "title": "StoreAuthSetting",
+      "description": "Salted PBKDF2 credential verifier metadata for multi-device store staff/owner sync (no plaintext passwords)",
+      "type": "object",
+      "properties": {
+        "store_id": {
+          "type": "integer"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["staff", "owner"]
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "hash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "algo": {
+          "type": "string",
+          "enum": ["pbkdf2", "iter-fnv"]
+        },
+        "version": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["store_id", "role", "userId", "salt", "hash", "algo", "version", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Baby store product record strictly isolated by store_id",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "store_id": {
+          "type": "integer"
+        },
+        "categorySlug": {
+          "type": "string",
+          "enum": [
+            "susu-bayi",
+            "popok",
+            "skincare-bayi",
+            "botol-susu",
+            "dot-bayi",
+            "perlengkapan-makan",
+            "perlengkapan-ibu-bayi",
+            "perlengkapan-jalan-bayi"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "brand": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "variant": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "sizeVolume": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "composition": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "specifications": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "benefits": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "usageInstructions": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "ageRecommendation": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "verifiedSource": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "aiVerified": {
+          "type": "boolean"
+        },
+        "aiPriceTier": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "competitorPriceNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "primaryPhotoUrl": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "frontPackagingUrl": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "backPackagingUrl": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "originalPrice": {
+          "type": "number"
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["none", "percent", "nominal"]
+        },
+        "discountValue": {
+          "type": "number"
+        },
+        "storePrice": {
+          "type": "number"
+        },
+        "stockQty": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "store_id",
+        "categorySlug",
+        "name",
+        "brand",
+        "isActive",
+        "storePrice",
+        "stockQty",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Consumer incoming/priority/printed order strictly bound to store_id",
+      "type": "object",
+      "properties": {
+        "store_id": {
+          "type": "integer"
+        },
+        "receiptNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "subtotalAmount": {
+          "type": "number"
+        },
+        "priorityFee": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "isPriorityOrder": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["incoming", "printed"]
+        },
+        "printedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "printerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "items": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "store_id",
+        "receiptNumber",
+        "customerName",
+        "subtotalAmount",
+        "priorityFee",
+        "totalAmount",
+        "isPriorityOrder",
+        "status",
+        "items",
+        "createdAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Product review or store app satisfaction rating bound to store_id",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "store_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["product_review", "app_rating"]
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "customer_name": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "store_id", "kind", "session_id", "rating", "created_at"]
+    },
+    "StoreAd": {
+      "title": "StoreAd",
+      "description": "Store-specific paid video or banner ad slot metadata (no raw >1MB binaries)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerType": {
+          "type": "string",
+          "enum": ["store"]
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["video", "banner"]
+        },
+        "store_id": {
+          "type": "integer"
+        },
+        "slotNumber": {
+          "type": "integer"
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "brandName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "packageMonths": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerType",
+        "mediaKind",
+        "store_id",
+        "slotNumber",
+        "mediaUrl",
+        "mimeType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeveloperAd": {
+      "title": "DeveloperAd",
+      "description": "Developer-level paid video or banner ad slot metadata",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerType": {
+          "type": "string",
+          "enum": ["developer"]
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["video", "banner"]
+        },
+        "slotNumber": {
+          "type": "integer"
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "brandName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "packageMonths": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "ownerType",
+        "mediaKind",
+        "slotNumber",
+        "mediaUrl",
+        "mimeType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppVersionConfig": {
+      "title": "AppVersionConfig",
+      "description": "Global APK release version configuration stored at app_config/version_info for out-of-Play-Store in-app update notifications",
+      "type": "object",
+      "properties": {
+        "latest_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$"
+        },
+        "version_code": {
+          "type": "integer"
+        },
+        "apk_download_url": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000,
+          "pattern": "^https?://.*$"
+        },
+        "release_notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "force_update": {
+          "type": "boolean"
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "latest_version",
+        "version_code",
+        "apk_download_url",
+        "release_notes",
+        "force_update"
+      ]
+    },
+    "PricingConfig": {
+      "title": "PricingConfig",
+      "description": "Developer-configurable subscription & paid ads pricing with optional discounts stored at app_config/pricing_config",
+      "type": "object",
+      "properties": {
+        "store_plan_3": { "type": "number" },
+        "store_plan_6": { "type": "number" },
+        "store_plan_12": { "type": "number" },
+        "ad_plan_3": { "type": "number" },
+        "ad_plan_6": { "type": "number" },
+        "ad_plan_12": { "type": "number" },
+        "store_discount_type": { "type": "string", "enum": ["none", "percent", "nominal"] },
+        "store_discount_value": { "type": "number" },
+        "ad_discount_type": { "type": "string", "enum": ["none", "percent", "nominal"] },
+        "ad_discount_value": { "type": "number" },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "store_plan_3",
+        "store_plan_6",
+        "store_plan_12",
+        "ad_plan_3",
+        "ad_plan_6",
+        "ad_plan_12",
+        "store_discount_type",
+        "store_discount_value",
+        "ad_discount_type",
+        "ad_discount_value",
+        "updated_at"
+      ]
+    },
+    "SalesAccount": {
+      "title": "SalesAccount",
+      "description": "Developer-managed Sales account with salted PBKDF2 credential verifier (no plaintext passwords)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "region": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "is_active": { "type": "boolean" },
+        "salt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "hash": { "type": "string", "minLength": 16, "maxLength": 256 },
+        "algo": { "type": "string", "enum": ["pbkdf2", "iter-fnv"] },
+        "version": { "type": "integer" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "user_id", "name", "region", "is_active", "salt", "hash", "algo", "version", "created_at", "updated_at"]
+    },
+    "StoreRegistrationRequest": {
+      "title": "StoreRegistrationRequest",
+      "description": "Pending/approved/rejected store registration request submitted by Sales for Developer Accept approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "is_active": { "type": "boolean" },
+        "created_by_sales_id": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "created_by_sales_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "created_by_sales_region": { "type": "string", "maxLength": 120 },
+        "store_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "staff_user_id": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "owner_user_id": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "staff_auth_verifier": { "type": "object" },
+        "owner_auth_verifier": { "type": "object" },
+        "subscription_plan": { "type": "string", "enum": ["3_months", "6_months", "12_months"] },
+        "subscription_base_price": { "type": "number" },
+        "subscription_price": { "type": "number" },
+        "ad_mode": { "type": "string", "enum": ["none", "store", "developer"] },
+        "ad_plan": { "type": "string", "maxLength": 32 },
+        "ad_base_price": { "type": "number" },
+        "ad_price": { "type": "number" },
+        "discount_type": { "type": "string", "enum": ["none", "percent", "nominal"] },
+        "discount_value": { "type": "number" },
+        "final_total_price": { "type": "number" },
+        "payment_note": { "type": "string", "maxLength": 500 },
+        "payment_proof_url": { "type": "string", "maxLength": 250000 },
+        "rejection_reason": { "type": "string", "maxLength": 300 },
+        "approved_store_id": { "type": "integer" },
+        "reviewed_by": { "type": "string", "maxLength": 80 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "reviewed_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "status",
+        "is_active",
+        "created_by_sales_id",
+        "created_by_sales_name",
+        "store_name",
+        "staff_user_id",
+        "owner_user_id",
+        "staff_auth_verifier",
+        "owner_auth_verifier",
+        "subscription_plan",
+        "subscription_base_price",
+        "subscription_price",
+        "ad_mode",
+        "ad_base_price",
+        "ad_price",
+        "discount_type",
+        "discount_value",
+        "final_total_price",
+        "created_at",
+        "updated_at"
+      ]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Public store configuration and active status isolated per numeric storeId"
+    },
+    "/stores/{storeId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreAuthSetting" },
+      "description": "Store salted credential verifiers (staff_auth / owner_auth) isolated per store_id"
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store product catalog, specs, pricing, discount, and stock isolated per store_id"
+    },
+    "/stores/{storeId}/orders/{receiptNumber}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Store incoming, priority, and printed history orders isolated per store_id"
+    },
+    "/stores/{storeId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Store product reviews and consumer app satisfaction ratings isolated per store_id"
+    },
+    "/stores/{storeId}/ads/{adId}": {
+      "schema": { "$ref": "#/entities/StoreAd" },
+      "description": "Store-level paid video and banner ad slot metadata isolated per store_id"
+    },
+    "/developer_ads/{adId}": {
+      "schema": { "$ref": "#/entities/DeveloperAd" },
+      "description": "Global developer-managed paid video and banner ad slot metadata"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppVersionConfig" },
+      "description": "Global app configuration documents such as app_config/version_info and app_config/pricing_config"
+    },
+    "/sales_accounts/{salesId}": {
+      "schema": { "$ref": "#/entities/SalesAccount" },
+      "description": "Developer-managed Sales accounts with region and salted credential verifiers"
+    },
+    "/store_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/StoreRegistrationRequest" },
+      "description": "Store registration submissions from Sales waiting for Developer Accept approval"
+    }
+  }
+}

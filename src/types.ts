@@ -40,6 +40,12 @@ export interface StorePublicInfo {
   adEndAt: string | null;
   isAdPackageValid: boolean;
   isTrial?: boolean;
+  createdBySalesId?: string;
+  createdBySalesName?: string;
+  discountType?: DiscountType;
+  discountValue?: number;
+  finalTotalPrice?: number;
+  paymentNote?: string;
 }
 
 export interface StoreAdminRecord extends StorePublicInfo {
@@ -341,7 +347,84 @@ export interface BrandSalesSummary {
   topBrandUnits: number;
 }
 
-export type DevTab = 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
+export type DevTab =
+  | 'pelanggan'
+  | 'antrean'
+  | 'sales'
+  | 'berlangganan'
+  | 'berhenti'
+  | 'iklan'
+  | 'hapus';
+
+export interface PricingConfigRecord {
+  storePlans: {
+    '3_months': number;
+    '6_months': number;
+    '12_months': number;
+  };
+  adPlans: {
+    '3_months': number;
+    '6_months': number;
+    '12_months': number;
+  };
+  storeDiscountType: DiscountType;
+  storeDiscountValue: number;
+  adDiscountType: DiscountType;
+  adDiscountValue: number;
+  updatedAt: string;
+}
+
+export interface SalesAccountRecord {
+  id: string;
+  userId: string;
+  name: string;
+  region: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaltedCredentialVerifierPayload {
+  userId: string;
+  salt: string;
+  hash: string;
+  algo: 'pbkdf2' | 'iter-fnv';
+  version: number;
+}
+
+export type StoreRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StoreRegistrationRequestRecord {
+  id: string;
+  status: StoreRequestStatus;
+  isActive: boolean;
+  createdBySalesId: string;
+  createdBySalesName: string;
+  createdBySalesRegion: string;
+  storeName: string;
+  staffUserId: string;
+  ownerUserId: string;
+  staffAuthVerifier: SaltedCredentialVerifierPayload;
+  ownerAuthVerifier: SaltedCredentialVerifierPayload;
+  subscriptionPlan: SubscriptionPlanId;
+  subscriptionBasePrice: number;
+  subscriptionPrice: number;
+  adMode: AdOwnerType;
+  adPlan: SubscriptionPlanId | null;
+  adBasePrice: number;
+  adPrice: number;
+  discountType: DiscountType;
+  discountValue: number;
+  finalTotalPrice: number;
+  paymentNote: string;
+  paymentProofUrl: string;
+  rejectionReason?: string;
+  approvedStoreId?: number | null;
+  reviewedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt?: string | null;
+}
 
 export interface DeveloperStateRecord {
   lastTab: DevTab;

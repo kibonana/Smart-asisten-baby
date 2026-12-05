@@ -257,14 +257,14 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
         }}
         title={`Panduan: ${guide.title}`}
         aria-label={`Panduan fitur ${guide.title}`}
-        className={`absolute ${positionClass} z-30 w-6 h-6 rounded-full bg-white/95 hover:bg-[#EAF4FF] border border-[#9CC8F7] text-[#1D63DC] shadow-[0_2px_8px_rgba(29,99,220,0.22)] flex items-center justify-center text-[11px] font-display font-black leading-none cursor-pointer transition-transform hover:scale-110 active:scale-95`}
+        className={`absolute ${positionClass} z-30 w-6 h-6 rounded-full bg-white hover:bg-[#E0F2FE] border-2 border-[#7DD3FC] text-[#0369A1] shadow-[0_3px_10px_rgba(125,211,252,0.4)] flex items-center justify-center text-[11px] font-display font-black leading-none cursor-pointer transition-transform hover:scale-110 active:scale-95`}
       >
         i
       </button>
 
       {open && (
         <div
-          className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[100] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby={`trial-guide-title-${featureKey}`}
@@ -278,20 +278,20 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-[28px] max-w-md w-full border-2 border-[#BFE0FA] shadow-[0_18px_46px_rgba(35,85,155,0.28)] overflow-hidden text-left"
+            className="bg-white rounded-3xl max-w-md w-full border border-sky-200 shadow-[0_24px_54px_rgba(148,163,184,0.3)] overflow-hidden text-left animate-pastel-enter"
           >
-            <div className="bg-gradient-to-r from-[#E4F2FF] via-[#EEF6FF] to-[#FFF4EB] px-5 py-4 border-b border-[#D2E8FC] flex items-center justify-between gap-3">
+            <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] px-5 py-4 border-b border-sky-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-8 h-8 rounded-full bg-[#1D63DC] text-white flex items-center justify-center shrink-0">
+                <span className="w-8 h-8 rounded-full bg-white border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0 shadow-xs">
                   <HelpCircle className="w-4.5 h-4.5" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-[#1D63DC]">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-[#0369A1]">
                     Panduan Fitur · Mode Trial
                   </p>
                   <h3
                     id={`trial-guide-title-${featureKey}`}
-                    className="font-display text-base font-extrabold text-[#162742] truncate"
+                    className="font-display text-base font-extrabold text-[#1E293B] truncate"
                   >
                     {guide.title}
                   </h3>
@@ -305,24 +305,24 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                   setOpen(false);
                 }}
                 aria-label="Tutup panduan fitur"
-                className="w-9 h-9 rounded-full bg-white/90 hover:bg-slate-100 border border-[#CBE4FA] flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 space-y-3.5 text-sm">
-              <div className="rounded-2xl bg-[#F5FAFF] border border-[#D4E7FA] p-3.5 space-y-1">
-                <p className="text-xs font-extrabold text-[#0F4C81] flex items-center gap-1.5">
+              <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-3.5 space-y-1">
+                <p className="text-xs font-extrabold text-[#0369A1] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
                   Fungsi Fitur
                 </p>
-                <p className="text-slate-700 leading-relaxed text-[13px]">{guide.fungsi}</p>
+                <p className="text-[#475569] leading-relaxed text-[13px]">{guide.fungsi}</p>
               </div>
 
-              <div className="rounded-2xl bg-[#FFFDF5] border border-[#F5DF9D] p-3.5 space-y-1">
-                <p className="text-xs font-extrabold text-[#7C5B12]">Cara Memakai</p>
-                <p className="text-slate-700 leading-relaxed text-[13px]">{guide.caraPakai}</p>
+              <div className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 space-y-1">
+                <p className="text-xs font-extrabold text-[#92400E]">Cara Memakai</p>
+                <p className="text-[#475569] leading-relaxed text-[13px]">{guide.caraPakai}</p>
               </div>
 
               <button
@@ -332,7 +332,7 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                   e.stopPropagation();
                   setOpen(false);
                 }}
-                className="w-full min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] hover:from-[#226CEB] hover:to-[#1754BE] text-white font-display font-bold text-sm cursor-pointer shadow-xs"
+                className="w-full min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-display font-bold text-sm cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.3)] btn-pastel-spring"
               >
                 Mengerti
               </button>

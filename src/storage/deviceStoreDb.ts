@@ -1,3 +1,11 @@
+import { isFirebaseConfigured } from '../services/firebase';
+import {
+  fetchDeveloperAdsFromFirestore,
+  fetchStoreAdsFromFirestore,
+  fetchStoreOrdersFromFirestore,
+  fetchStoreReviewsFromFirestore,
+  isTrialStore,
+} from '../services/firestoreSync';
 import type {
   AdBannerRecord,
   AdVideoRecord,
@@ -1082,10 +1090,9 @@ export async function getHomeAdsForDevice(
 ): Promise<HomeAdsPayload> {
   revokeDeviceMediaUrls();
 
+  const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
   const shouldCheckServerFirst =
-    Boolean(store?.id) &&
-    options?.preferServer !== false &&
-    (typeof navigator === 'undefined' || navigator.onLine !== false);
+    Boolean(store?.id) && options?.preferServer !== false && isOnlineNow;
 
   if (shouldCheckServerFirst && store?.id) {
     try {
@@ -1097,19 +1104,35 @@ export async function getHomeAdsForDevice(
         }
       }
     } catch {
-      // Fallback to local device storage if offline
+      // Fallback to Firestore / local device storage if offline
     }
   }
 
   if (store && store.adMode === 'store' && store.isAdPackageValid) {
-    const [storeVideos, storeBanners] = await Promise.all([
+    const [storeVideos, storeBanners, fsStoreAds] = await Promise.all([
       listDeviceAdVideos(store.id),
       listDeviceAdBanners(store.id),
+      isOnlineNow && isFirebaseConfigured && !isTrialStore(store)
+        ? fetchStoreAdsFromFirestore(store.id)
+        : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
     ]);
-    const hasVideoAds = storeVideos.length > 0;
-    const hasBannerAds = storeBanners.length > 0;
+
+    const videoMap = new Map<number, AdVideoRecord>();
+    for (const v of fsStoreAds.videos) videoMap.set(v.slotNumber, v);
+    for (const v of storeVideos) videoMap.set(v.slotNumber, v);
+    const mergedVideos = Array.from(videoMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+
+    const bannerMap = new Map<number, AdBannerRecord>();
+    for (const b of fsStoreAds.banners) bannerMap.set(b.slotNumber, b);
+    for (const b of storeBanners) bannerMap.set(b.slotNumber, b);
+    const mergedBanners = Array.from(bannerMap.values()).sort(
+      (a, b) => a.slotNumber - b.slotNumber
+    );
+
+    const hasVideoAds = mergedVideos.length > 0;
+    const hasBannerAds = mergedBanners.length > 0;
     if (hasVideoAds || hasBannerAds) {
-      const { topVideos, bottomVideos } = splitVideos(storeVideos);
+      const { topVideos, bottomVideos } = splitVideos(mergedVideos);
       return {
         hasAds: true,
         hasVideoAds,
@@ -1117,7 +1140,7 @@ export async function getHomeAdsForDevice(
         adSource: 'store',
         topVideos,
         bottomVideos,
-        banners: storeBanners,
+        banners: mergedBanners,
       };
     }
 
@@ -1140,8 +1163,14 @@ export async function getHomeAdsForDevice(
       const res = await fetch('/api/ads/developer');
       if (res.ok) {
         const data = await res.json();
-        const videos = (data.videos || []) as AdVideoRecord[];
-        const banners = (data.banners || []) as AdBannerRecord[];
+        let videos = (data.videos || []) as AdVideoRecord[];
+        let banners = (data.banners || []) as AdBannerRecord[];
+
+        if (isOnlineNow && isFirebaseConfigured && videos.length === 0 && banners.length === 0) {
+          const fsDev = await fetchDeveloperAdsFromFirestore();
+          if (fsDev.videos.length > 0) videos = fsDev.videos;
+          if (fsDev.banners.length > 0) banners = fsDev.banners;
+        }
 
         // Cache developer ads metadata for offline fallback
         const meta = await getDeviceMeta();
@@ -1164,33 +1193,58 @@ export async function getHomeAdsForDevice(
         };
       }
     } catch {
-      // Offline fallback from cached developer ads (auto-purging expired ads)
-      const meta = await getDeviceMeta();
-      if (meta.cachedDevAds) {
-        const activeVideos = (meta.cachedDevAds.videos || []).filter((v) => !isAdExpired(v.expiresAt));
-        const activeBanners = (meta.cachedDevAds.banners || []).filter((b) => !isAdExpired(b.expiresAt));
-        if (
-          activeVideos.length !== (meta.cachedDevAds.videos || []).length ||
-          activeBanners.length !== (meta.cachedDevAds.banners || []).length
-        ) {
-          await saveDeviceMeta({
-            ...meta,
-            cachedDevAds: { videos: activeVideos, banners: activeBanners },
-          }).catch(() => {});
-        }
-        const hasVideoAds = activeVideos.length > 0;
-        const hasBannerAds = activeBanners.length > 0;
-        const { topVideos, bottomVideos } = splitVideos(activeVideos);
+      // Fall through to Firestore / offline cache
+    }
+
+    if (isOnlineNow && isFirebaseConfigured) {
+      const fsDev = await fetchDeveloperAdsFromFirestore();
+      if (fsDev.videos.length > 0 || fsDev.banners.length > 0) {
+        const meta = await getDeviceMeta();
+        await saveDeviceMeta({
+          ...meta,
+          cachedDevAds: { videos: fsDev.videos, banners: fsDev.banners },
+        }).catch(() => {});
+        const hasVideoAds = fsDev.videos.length > 0;
+        const hasBannerAds = fsDev.banners.length > 0;
+        const { topVideos, bottomVideos } = splitVideos(fsDev.videos);
         return {
           hasAds: hasVideoAds || hasBannerAds,
           hasVideoAds,
           hasBannerAds,
-          adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+          adSource: 'developer',
           topVideos,
           bottomVideos,
-          banners: activeBanners,
+          banners: fsDev.banners,
         };
       }
+    }
+
+    // Offline fallback from cached developer ads (auto-purging expired ads)
+    const meta = await getDeviceMeta();
+    if (meta.cachedDevAds) {
+      const activeVideos = (meta.cachedDevAds.videos || []).filter((v) => !isAdExpired(v.expiresAt));
+      const activeBanners = (meta.cachedDevAds.banners || []).filter((b) => !isAdExpired(b.expiresAt));
+      if (
+        activeVideos.length !== (meta.cachedDevAds.videos || []).length ||
+        activeBanners.length !== (meta.cachedDevAds.banners || []).length
+      ) {
+        await saveDeviceMeta({
+          ...meta,
+          cachedDevAds: { videos: activeVideos, banners: activeBanners },
+        }).catch(() => {});
+      }
+      const hasVideoAds = activeVideos.length > 0;
+      const hasBannerAds = activeBanners.length > 0;
+      const { topVideos, bottomVideos } = splitVideos(activeVideos);
+      return {
+        hasAds: hasVideoAds || hasBannerAds,
+        hasVideoAds,
+        hasBannerAds,
+        adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+        topVideos,
+        bottomVideos,
+        banners: activeBanners,
+      };
     }
   }
 
@@ -1580,12 +1634,46 @@ export async function getDeviceDashboardReport(
   const rangedRatings = ratings.filter((r) => r.storeId === storeId && inRange(r.createdAt));
   const rangedLocalSales = localSales.filter((s) => s.storeId === storeId && inRange(s.createdAt));
 
-  // Merge remote QR / mobile consumer orders recorded on server (deduplicated by receiptNumber)
+  // Merge remote QR / mobile consumer orders & ratings (deduplicated by receiptNumber / sessionId)
   const mergedOrdersMap = new Map<string, SalesOrderRecord>();
   for (const s of rangedLocalSales) {
     mergedOrdersMap.set(s.receiptNumber, s);
   }
-  if (staffToken && staffToken !== 'offline-staff' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+
+  const mergedRatingsBySession = new Map<string, { rating: 1 | 2 | 3 }>();
+  for (const r of rangedRatings) {
+    mergedRatingsBySession.set(`${storeId}:${r.sessionId}`, { rating: r.rating });
+  }
+
+  const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (isOnlineNow && isFirebaseConfigured && storeId !== 999901) {
+    const [fsOrders, fsReviews] = await Promise.all([
+      fetchStoreOrdersFromFirestore(storeId),
+      fetchStoreReviewsFromFirestore(storeId),
+    ]);
+    for (const remoteOrder of fsOrders) {
+      if (remoteOrder.receiptNumber && inRange(remoteOrder.createdAt)) {
+        if (!mergedOrdersMap.has(remoteOrder.receiptNumber)) {
+          mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
+        }
+      }
+    }
+    for (const remoteRating of fsReviews.appRatings) {
+      if (remoteRating.session_id && inRange(remoteRating.created_at)) {
+        const k = `${storeId}:${remoteRating.session_id}`;
+        if (!mergedRatingsBySession.has(k)) {
+          mergedRatingsBySession.set(k, { rating: remoteRating.rating });
+        }
+      }
+    }
+  }
+
+  if (
+    staffToken &&
+    staffToken !== 'offline-staff' &&
+    staffToken !== 'offline-owner' &&
+    isOnlineNow
+  ) {
     try {
       const qs = new URLSearchParams({ filter, date: customDate || '' });
       const res = await fetch(`/api/staff/sales-orders?${qs.toString()}`, {
@@ -1663,10 +1751,11 @@ export async function getDeviceDashboardReport(
     .sort((a, b) => b.compareCount - a.compareCount)
     .slice(0, 8);
 
-  const star1Count = rangedRatings.filter((r) => r.rating === 1).length;
-  const star2Count = rangedRatings.filter((r) => r.rating === 2).length;
-  const star3Count = rangedRatings.filter((r) => r.rating === 3).length;
-  const totalRatings = rangedRatings.length;
+  const mergedRatings = Array.from(mergedRatingsBySession.values());
+  const star1Count = mergedRatings.filter((r) => r.rating === 1).length;
+  const star2Count = mergedRatings.filter((r) => r.rating === 2).length;
+  const star3Count = mergedRatings.filter((r) => r.rating === 3).length;
+  const totalRatings = mergedRatings.length;
   const sumStars = star1Count * 1 + star2Count * 2 + star3Count * 3;
   const pct = (n: number) => (totalRatings > 0 ? Math.round((n / totalRatings) * 100) : 0);
 

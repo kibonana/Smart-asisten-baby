@@ -35,14 +35,14 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners }) => 
   };
 
   return (
-    <section aria-label="Iklan Banner Bawah" className="w-full">
-      <div className="w-full max-w-5xl 2xl:max-w-6xl mx-auto rounded-3xl overflow-hidden border border-sky-200/80 bg-white shadow-sm relative group">
-        <div className="relative w-full aspect-[16/7] sm:aspect-[16/6] bg-slate-100">
+    <section aria-label="Iklan Banner Bawah" className="w-full animate-pastel-enter">
+      <div className="w-full max-w-5xl 2xl:max-w-7xl mx-auto rounded-3xl overflow-hidden border border-sky-200 bg-white/95 shadow-[0_14px_36px_rgba(148,163,184,0.18)] relative group">
+        <div className="relative w-full aspect-[16/9] sm:aspect-[16/7] lg:aspect-[16/6] bg-gradient-to-br from-[#F0F9FF] via-[#F0FDF4] to-[#FFFBEB] flex items-center justify-center">
           <img
             key={`${currentBanner.id}-${currentBanner.imageUrl}`}
             src={currentBanner.imageUrl}
             alt={`Banner Promosi ${safeIndex + 1}`}
-            className="w-full h-full object-cover transition-opacity duration-300"
+            className="w-full h-full object-contain transition-opacity duration-300"
           />
 
           {banners.length > 1 && (
@@ -51,7 +51,7 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners }) => 
                 type="button"
                 onClick={handlePrev}
                 aria-label="Banner sebelumnya"
-                className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-slate-900/50 hover:bg-slate-900/75 text-white flex items-center justify-center transition-opacity sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center transition-opacity opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer shadow-sm btn-pastel-spring"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -60,12 +60,12 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners }) => 
                 type="button"
                 onClick={handleNext}
                 aria-label="Banner berikutnya"
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-slate-900/50 hover:bg-slate-900/75 text-white flex items-center justify-center transition-opacity sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center transition-opacity opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer shadow-sm btn-pastel-spring"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
 
-              <div className="absolute inset-x-0 bottom-3 flex items-center justify-center gap-2">
+              <div className="absolute inset-x-0 bottom-2.5 sm:bottom-3 flex items-center justify-center gap-2">
                 {banners.map((b, idx) => (
                   <button
                     key={b.id}
@@ -73,7 +73,7 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners }) => 
                     onClick={() => setCurrentIndex(idx)}
                     aria-label={`Tampilkan banner ${idx + 1}`}
                     className={`h-2.5 rounded-full transition-all cursor-pointer shadow-xs ${
-                      idx === safeIndex ? 'w-7 bg-white' : 'w-2.5 bg-white/60 hover:bg-white/90'
+                      idx === safeIndex ? 'w-7 bg-[#0284C7] ring-2 ring-white/90' : 'w-2.5 bg-slate-400/75 hover:bg-white'
                     }`}
                   />
                 ))}

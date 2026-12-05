@@ -883,7 +883,13 @@ async function startServer() {
           authResult = restoreSingleStoreBackupIfAbsent(backupRow, password, roleHint);
           if (authResult.role) resolvedRole = authResult.role;
         } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
-          authResult = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password);
+          const storeObj = req.body.deviceStoreInfo as any;
+          const isOwnerMatch =
+            typeof storeObj.ownerUserId === 'string' &&
+            storeObj.ownerUserId.trim().toLowerCase() === userId.toLowerCase();
+          const roleHint = isOwnerMatch ? 'owner' : 'staff';
+          authResult = reprovisionStoreFromDeviceIfAbsent(storeObj, password, roleHint);
+          if (authResult.role) resolvedRole = authResult.role;
         }
       }
 
@@ -1849,6 +1855,24 @@ async function startServer() {
         return;
       }
 
+      const subscriptionPriceOverride =
+        typeof req.body?.subscriptionPriceOverride === 'number' &&
+        Number.isFinite(req.body.subscriptionPriceOverride) &&
+        req.body.subscriptionPriceOverride >= 0
+          ? req.body.subscriptionPriceOverride
+          : undefined;
+      const adModeRaw = String(req.body?.adMode || 'none').trim();
+      const adMode: 'none' | 'store' | 'developer' =
+        adModeRaw === 'store' || adModeRaw === 'developer' ? adModeRaw : 'none';
+      const adPlanRaw = String(req.body?.adPlan || '').trim() as SubscriptionPlanId;
+      const adPlan = VALID_PLANS.has(adPlanRaw) ? adPlanRaw : null;
+      const adPriceOverride =
+        typeof req.body?.adPriceOverride === 'number' &&
+        Number.isFinite(req.body.adPriceOverride) &&
+        req.body.adPriceOverride >= 0
+          ? req.body.adPriceOverride
+          : undefined;
+
       const store = registerStoreWithPlan({
         name,
         userId,
@@ -1856,6 +1880,10 @@ async function startServer() {
         ownerUserId,
         ownerPassword,
         planId,
+        subscriptionPriceOverride,
+        adMode,
+        adPlan,
+        adPriceOverride,
       });
       const state = updateDeveloperState({
         lastTab: 'pelanggan',

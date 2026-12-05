@@ -169,7 +169,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
   });
 
   return (
-    <section className="relative bg-gradient-to-r from-[#F4F9FF] via-white to-[#FFF9F2] rounded-[24px] border-2 border-[#CFE5FC] p-4 sm:p-5 pr-10 shadow-[0_8px_24px_rgba(61,132,216,0.08)]">
+    <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 shadow-[0_14px_34px_rgba(148,163,184,0.16)]">
       <TrialInfoBadge
         enabled={trialBadgeEnabled}
         featureKey="staff_printer"
@@ -181,8 +181,8 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
           <div
             className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
               printerStatus.connected
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                : 'bg-[#EAF3FF] border-[#C6E0FA] text-[#1D63DC]'
+                ? 'bg-[#ECFDF5] border-emerald-200 text-emerald-700'
+                : 'bg-[#E0F2FE] border-sky-200 text-[#0284C7]'
             }`}
           >
             {printerStatus.connected ? (
@@ -194,7 +194,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
 
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#16365D]">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
                 Connect Printer Kasir
               </h2>
               <span className="text-xs text-slate-400" aria-hidden="true">
@@ -212,14 +212,14 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                   <span className="text-xs text-slate-400" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-semibold text-[#0F4C81] truncate max-w-[240px]">
+                  <span className="text-xs font-semibold text-[#0369A1] truncate max-w-[240px]">
                     Perangkat: {printerStatus.deviceName}
                   </span>
                 </>
               )}
             </div>
 
-            <p className="text-xs text-slate-600 leading-relaxed">
+            <p className="text-xs text-[#475569] leading-relaxed">
               {printerStatus.supported
                 ? printerStatus.connected
                   ? `Siap mencetak struk langsung ke ${printerStatus.deviceName || 'Printer Bluetooth'}.`
@@ -234,9 +234,9 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
             <button
               type="button"
               onClick={() => setPreviewSampleOpen(true)}
-              className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-[#C6E0FA] hover:bg-[#F2F8FF] text-[#0F4C81] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
             >
-              <Printer className="w-4 h-4" />
+              <Printer className="w-4 h-4 text-[#0284C7]" />
               Preview Format Struk
             </button>
           )}
@@ -245,7 +245,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
             <button
               type="button"
               onClick={handleDisconnectClick}
-              className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-red-200 hover:bg-red-50 text-red-700 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-full bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
             >
               <X className="w-4 h-4" />
               Putuskan Printer
@@ -255,7 +255,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
               type="button"
               disabled={connecting}
               onClick={handleConnectClick}
-              className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-b from-[#3E86FB] to-[#1D63DC] hover:from-[#2D78F5] hover:to-[#1754BE] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-60"
+              className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(125,211,252,0.32)] disabled:opacity-60 btn-pastel-spring"
             >
               {connecting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -270,20 +270,20 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
 
       {previewSampleOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPreviewSampleOpen(false);
           }}
         >
-          <div className="bg-white rounded-[28px] max-w-md w-full border-2 border-[#CFE5FC] shadow-xl overflow-hidden">
-            <div className="bg-[#EEF6FF] px-5 py-4 border-b border-[#D6E9FC] flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-extrabold text-[#16365D]">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.3)] animate-pastel-pop">
+            <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-5 py-3.5 sm:py-4 border-b border-sky-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-extrabold text-[#1E293B]">
                   Preview Format Struk Kasir
                 </h3>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs text-[#475569]">
                   Fallback cetak browser / simulasi untuk perangkat non-Bluetooth
                 </p>
               </div>
@@ -291,20 +291,20 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                 type="button"
                 onClick={() => setPreviewSampleOpen(false)}
                 aria-label="Tutup preview struk"
-                className="w-10 h-10 rounded-full bg-white border border-[#CFE5FC] flex items-center justify-center text-slate-600 cursor-pointer"
+                className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4">
-              <pre className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs font-mono text-slate-800 whitespace-pre-wrap overflow-x-auto leading-relaxed">
+            <div className="p-4 sm:p-5 space-y-4">
+              <pre className="bg-[#F8FAFC] border border-sky-100 rounded-2xl p-3.5 sm:p-4 text-[11px] sm:text-xs font-mono text-[#1E293B] whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
                 {sampleLines.join('\n')}
               </pre>
-              <div className="flex gap-2.5 justify-end">
+              <div className="flex flex-wrap gap-2.5 justify-end">
                 <button
                   type="button"
                   onClick={() => triggerHiddenIframePrint(sampleLines, 'Contoh Struk Toko')}
-                  className="min-h-[44px] px-4 py-2 rounded-full bg-[#1D63DC] hover:bg-[#1754BE] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
                 >
                   <Printer className="w-4 h-4" />
                   Cetak Test Browser
@@ -312,7 +312,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewSampleOpen(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#1E293B] text-xs font-bold cursor-pointer btn-pastel-spring"
                 >
                   Tutup
                 </button>
@@ -348,21 +348,21 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white rounded-[28px] max-w-2xl w-full max-h-[90vh] overflow-y-auto border-2 border-[#CFE5FC] shadow-[0_20px_50px_rgba(25,75,140,0.25)]">
-        <div className="sticky top-0 z-10 bg-gradient-to-r from-[#EAF4FF] via-[#F4F9FF] to-[#FFF6EC] px-5 sm:px-6 py-4 border-b border-[#D5E9FC] flex items-center justify-between gap-3">
+      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.3)] animate-pastel-pop">
+        <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 border-b border-sky-200 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-bold text-[#1D63DC]">
+            <p className="text-xs font-bold text-[#0369A1]">
               {mode === 'incoming' ? 'Review Orderan Masuk' : 'Detail History Orderan'} ·{' '}
               {storeName}
             </p>
-            <h3 className="font-display text-lg font-extrabold text-[#16365D] truncate">
+            <h3 className="font-display text-lg font-extrabold text-[#1E293B] truncate">
               {order.customerName || 'Konsumen Toko'} ({order.receiptNumber})
             </h3>
           </div>
@@ -370,7 +370,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Tutup detail order"
-            className="w-10 h-10 rounded-full bg-white border border-[#CFE5FC] hover:bg-slate-50 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
+            className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
           >
             <X className="w-4 h-4" />
           </button>
@@ -378,15 +378,15 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         <div className="p-5 sm:p-6 space-y-5">
           {/* Identitas & Timestamp 24 Jam */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F6FAFF] border border-[#D4E7FA] rounded-2xl p-4 text-xs sm:text-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F0F9FF] border border-sky-200 rounded-2xl p-4 text-xs sm:text-sm">
             <div className="space-y-1.5">
-              <p className="text-slate-500 flex items-center gap-1.5">
-                <User className="w-3.5 h-3.5 text-[#1D63DC]" />
+              <p className="text-[#475569] flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-[#0284C7]" />
                 Nama Konsumen
               </p>
-              <p className="font-bold text-slate-900">{order.customerName || 'Konsumen Toko'}</p>
+              <p className="font-bold text-[#1E293B]">{order.customerName || 'Konsumen Toko'}</p>
               {order.whatsappNumber && (
-                <p className="text-xs text-slate-600 flex items-center gap-1.5">
+                <p className="text-xs text-[#475569] flex items-center gap-1.5">
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
                   <span className="font-mono">{order.whatsappNumber}</span>
                 </p>
@@ -394,11 +394,11 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <p className="text-slate-500 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-[#1D63DC]" />
+              <p className="text-[#475569] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
                 Waktu Order Masuk (24 Jam)
               </p>
-              <p className="font-mono font-bold text-[#0F4C81] tabular-nums">
+              <p className="font-mono font-bold text-[#0369A1] tabular-nums">
                 {format24HourDateTime(order.createdAt)}
               </p>
               {order.status === 'printed' && (
@@ -411,39 +411,39 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
 
           {order.note && (
-            <div className="rounded-2xl bg-[#FFFDF5] border border-[#F3DF9E] p-3.5 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5">
-              <FileText className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] p-3.5 text-xs sm:text-sm text-[#78350F] flex items-start gap-2.5">
+              <FileText className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-amber-900">Catatan Konsumen:</p>
-                <p className="mt-0.5 text-amber-950/90">{order.note}</p>
+                <p className="font-bold text-[#78350F]">Catatan Konsumen:</p>
+                <p className="mt-0.5 text-[#92400E]">{order.note}</p>
               </div>
             </div>
           )}
 
           {/* Rincian Item */}
           <div className="space-y-2.5">
-            <h4 className="font-display text-sm font-extrabold text-[#16365D] flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-[#1D63DC]" />
+            <h4 className="font-display text-sm font-extrabold text-[#1E293B] flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4 text-[#0284C7]" />
               Rincian Barang ({totalItems} item)
             </h4>
 
-            <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+            <div className="rounded-2xl border border-sky-100 divide-y divide-sky-100 overflow-hidden">
               {order.items.map((item, idx) => (
                 <div
                   key={`${item.productId}-${idx}`}
                   className="p-3.5 flex items-center justify-between gap-3 bg-white"
                 >
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#1D63DC]">{item.brand}</p>
-                    <p className="text-sm font-bold text-slate-900 truncate">
+                    <p className="text-xs font-semibold text-[#0284C7]">{item.brand}</p>
+                    <p className="text-sm font-bold text-[#1E293B] truncate">
                       {item.productName}
                       {item.variant ? ` (${item.variant})` : ''}
                     </p>
-                    <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                    <p className="text-xs text-[#475569] font-mono tabular-nums mt-0.5">
                       {item.quantity} x {formatRupiah(item.unitPrice)}
                     </p>
                   </div>
-                  <p className="font-mono text-sm font-extrabold text-[#0F4C81] tabular-nums shrink-0">
+                  <p className="font-mono text-sm font-extrabold text-[#0369A1] tabular-nums shrink-0">
                     {formatRupiah(item.lineTotal)}
                   </p>
                 </div>
@@ -452,24 +452,24 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
 
           {/* Ringkasan Biaya */}
-          <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-sm">
-            <div className="flex items-center justify-between text-slate-600">
+          <div className="rounded-2xl bg-[#F8FAFC] border border-sky-100 p-4 space-y-2 text-sm">
+            <div className="flex items-center justify-between text-[#475569]">
               <span>Subtotal Barang</span>
-              <span className="font-mono font-semibold tabular-nums">
+              <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
                 {formatRupiah(order.subtotalAmount)}
               </span>
             </div>
             {order.priorityFee > 0 && (
-              <div className="flex items-center justify-between text-[#0F4C81]">
+              <div className="flex items-center justify-between text-[#92400E]">
                 <span>Biaya Orderan Prioritas</span>
                 <span className="font-mono font-semibold tabular-nums">
                   {formatRupiah(order.priorityFee)}
                 </span>
               </div>
             )}
-            <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
-              <span className="font-bold text-slate-900">Total Transaksi</span>
-              <span className="font-mono text-lg font-extrabold text-[#1D63DC] tabular-nums">
+            <div className="pt-2 border-t border-sky-100 flex items-center justify-between">
+              <span className="font-bold text-[#1E293B]">Total Transaksi</span>
+              <span className="font-mono text-lg font-extrabold text-[#0369A1] tabular-nums">
                 {formatRupiah(order.totalAmount)}
               </span>
             </div>
@@ -479,7 +479,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] px-5 py-2 rounded-full border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer"
+              className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
             >
               Tutup
             </button>
@@ -488,7 +488,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 type="button"
                 disabled={printing}
                 onClick={() => onPrintOrder(order)}
-                className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-b from-[#3E86FB] to-[#1D63DC] hover:from-[#2D78F5] hover:to-[#1754BE] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-[0_8px_18px_rgba(125,211,252,0.32)] btn-pastel-spring"
               >
                 {printing ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -530,20 +530,20 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
         if (e.target === e.currentTarget && !completing) onClose();
       }}
     >
-      <div className="bg-white rounded-[28px] max-w-lg w-full max-h-[92vh] overflow-y-auto border-2 border-[#CFE5FC] shadow-xl">
-        <div className="bg-[#EEF6FF] px-5 py-4 border-b border-[#D6E9FC] flex items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-base sm:text-lg font-extrabold text-[#16365D]">
+      <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.3)] animate-pastel-pop">
+        <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-5 py-3.5 sm:py-4 border-b border-sky-200 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
               Preview &amp; Cetak Struk Cadangan
             </h3>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-[#475569] truncate">
               {storeName} · Order {order.receiptNumber}
             </p>
           </div>
@@ -552,25 +552,25 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
             disabled={completing}
             onClick={onClose}
             aria-label="Tutup modal cetak cadangan"
-            className="w-10 h-10 rounded-full bg-white border border-[#CFE5FC] flex items-center justify-center text-slate-600 cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 leading-relaxed">
+        <div className="p-4 sm:p-5 space-y-4">
+          <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] p-3.5 text-xs text-[#92400E] leading-relaxed">
             {reasonMessage}
           </div>
 
-          <pre className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs font-mono text-slate-800 whitespace-pre-wrap overflow-x-auto leading-relaxed">
+          <pre className="bg-[#F8FAFC] border border-sky-100 rounded-2xl p-3.5 sm:p-4 text-[11px] sm:text-xs font-mono text-[#1E293B] whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
             {receiptLines.join('\n')}
           </pre>
 
-          <p className="text-xs text-slate-600">
+          <p className="text-xs text-[#475569]">
             Pilih salah satu metode cetak di bawah ini untuk menyelesaikan orderan{' '}
-            <strong>{order.customerName}</strong> dan memindahkannya ke{' '}
-            <strong>History Orderan</strong>:
+            <strong className="text-[#1E293B]">{order.customerName}</strong> dan memindahkannya ke{' '}
+            <strong className="text-[#1E293B]">History Orderan</strong>:
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -578,7 +578,7 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
               type="button"
               disabled={completing}
               onClick={onConfirmBrowserPrint}
-              className="min-h-[46px] px-4 py-2.5 rounded-full bg-gradient-to-b from-[#3E86FB] to-[#1D63DC] hover:from-[#2D78F5] hover:to-[#1754BE] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              className="min-h-[46px] px-4 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-[0_8px_18px_rgba(125,211,252,0.32)] btn-pastel-spring"
             >
               {completing ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -591,9 +591,9 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
               type="button"
               disabled={completing}
               onClick={onConfirmSimulation}
-              className="min-h-[46px] px-4 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              className="min-h-[46px] px-4 py-2.5 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 btn-pastel-spring"
             >
-              <CheckCircle2 className="w-4 h-4" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
               Konfirmasi Simulasi Struk
             </button>
           </div>
@@ -724,8 +724,8 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 
   return (
     <section
-      className={`relative bg-white rounded-[26px] border-2 p-5 sm:p-6 space-y-5 shadow-[0_8px_24px_rgba(61,132,216,0.06)] ${
-        isPriorityView ? 'border-[#F5D692]' : 'border-[#CFE5FC]'
+      className={`relative rounded-3xl border p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)] ${
+        isPriorityView ? 'bg-[#FFFDF5] border-[#FDE68A]' : 'bg-white/95 border-sky-200'
       }`}
     >
       <TrialInfoBadge
@@ -739,17 +739,17 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           <span
             className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
               isPriorityView
-                ? 'bg-amber-50 border-amber-200 text-amber-600'
-                : 'bg-[#EAF3FF] border-[#C6E0FA] text-[#1D63DC]'
+                ? 'bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]'
+                : 'bg-[#E0F2FE] border-sky-200 text-[#0284C7]'
             }`}
           >
             {isPriorityView ? <Sparkles className="w-5 h-5" /> : <Inbox className="w-5 h-5" />}
           </span>
           <div>
-            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#16365D]">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
               {isPriorityView ? `Orderan Prioritas · ${store.name}` : `Orderan Masuk · ${store.name}`}
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
               {isPriorityView ? (
                 <>
                   Pesanan jalur <strong>Orderan Prioritas</strong> (+Rp 10.000) dari konsumen toko ini.
@@ -769,17 +769,17 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           type="button"
           disabled={loading}
           onClick={onRefresh}
-          className="min-h-[44px] px-4 py-2 rounded-full bg-[#F2F8FF] border border-[#C6E0FA] hover:bg-[#E4F0FF] text-[#0F4C81] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer self-start sm:self-auto disabled:opacity-60"
+          className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer self-start sm:self-auto disabled:opacity-60 btn-pastel-spring"
         >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
           Muat Ulang ({orders.length})
         </button>
       </div>
 
       {loading && orders.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-10 text-center space-y-2">
-          <Loader2 className="w-7 h-7 animate-spin text-[#1D63DC] mx-auto" />
-          <p className="text-sm text-slate-600">
+        <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
+          <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
+          <p className="text-sm text-[#475569]">
             {isPriorityView ? 'Memuat daftar orderan prioritas...' : 'Memuat daftar orderan masuk...'}
           </p>
         </div>
@@ -787,21 +787,21 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         <div
           className={`rounded-2xl border-2 border-dashed p-10 text-center space-y-2 ${
             isPriorityView
-              ? 'border-[#F5D692] bg-[#FFFDF5]'
-              : 'border-[#CFE5FC] bg-[#F8FBFF]'
+              ? 'border-[#FDE68A] bg-[#FEF9C3]/40'
+              : 'border-sky-200 bg-[#F0F9FF]/60'
           }`}
         >
           {isPriorityView ? (
-            <Sparkles className="w-10 h-10 text-amber-500 mx-auto" />
+            <Sparkles className="w-10 h-10 text-[#D97706] mx-auto" />
           ) : (
-            <Package className="w-10 h-10 text-[#6EA8E5] mx-auto" />
+            <Package className="w-10 h-10 text-[#38BDF8] mx-auto" />
           )}
-          <p className="font-display font-bold text-[#16365D] text-base">
+          <p className="font-display font-bold text-[#1E293B] text-base">
             {isPriorityView
               ? 'Belum ada orderan prioritas saat ini'
               : 'Belum ada orderan masuk saat ini'}
           </p>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+          <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
             {isPriorityView ? (
               <>
                 Saat konsumen memesan lewat menu atau barcode <strong>Orderan Prioritas</strong>,
@@ -823,17 +823,21 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             return (
               <article
                 key={order.receiptNumber}
-                className="rounded-2xl border border-[#CFE5FC] bg-[#FAFDFE] hover:bg-white p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className={`rounded-2xl border p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                  order.isPriorityOrder
+                    ? 'border-[#FDE68A] bg-[#FFFDF5] hover:bg-white'
+                    : 'border-sky-200 bg-[#F8FAFC] hover:bg-white'
+                }`}
               >
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <h3 className="font-display text-base sm:text-lg font-extrabold text-[#16365D]">
+                    <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
                       {order.customerName || 'Konsumen Toko'}
                     </h3>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-bold text-[#1D63DC] tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-bold text-[#0369A1] tabular-nums">
                       <Clock className="w-3.5 h-3.5 shrink-0" />
                       {format24HourTime(order.createdAt)} WIB
                     </span>
@@ -842,26 +846,26 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                         <span className="text-slate-300" aria-hidden="true">
                           ·
                         </span>
-                        <span className="text-xs font-bold text-amber-700 inline-flex items-center gap-1">
-                          <Sparkles className="w-3.5 h-3.5" />
+                        <span className="text-xs font-bold text-[#92400E] bg-[#FEF3C7] border border-[#FDE68A] px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                          <Sparkles className="w-3 h-3" />
                           Orderan Prioritas
                         </span>
                       </>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-slate-600">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#475569]">
                     <span className="font-mono text-slate-500">{order.receiptNumber}</span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{itemCount} barang</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono font-extrabold text-[#0F4C81] tabular-nums">
+                    <span className="font-mono font-extrabold text-[#0369A1] tabular-nums">
                       {formatRupiah(order.totalAmount)}
                     </span>
                   </div>
 
                   {order.note && (
-                    <p className="text-xs text-slate-600 line-clamp-1">
+                    <p className="text-xs text-[#475569] line-clamp-1">
                       Catatan: {order.note}
                     </p>
                   )}
@@ -871,9 +875,9 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   <button
                     type="button"
                     onClick={() => setReviewOrder(order)}
-                    className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-[#BBD8F8] hover:bg-[#EFF6FF] text-[#0F4C81] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
                   >
-                    <Eye className="w-4 h-4" />
+                    <Eye className="w-4 h-4 text-[#0284C7]" />
                     Review Orderan
                   </button>
 
@@ -881,7 +885,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     type="button"
                     disabled={isPrintingThis}
                     onClick={() => handlePrintOrderClick(order)}
-                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-b from-[#3E86FB] to-[#1D63DC] hover:from-[#2D78F5] hover:to-[#1754BE] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-60"
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(125,211,252,0.32)] disabled:opacity-60 btn-pastel-spring"
                   >
                     {isPrintingThis ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -977,7 +981,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
   }, [loadHistory, period, refreshSignal]);
 
   return (
-    <section className="relative bg-white rounded-[26px] border-2 border-[#CFE5FC] p-5 sm:p-6 space-y-5 shadow-[0_8px_24px_rgba(61,132,216,0.06)]">
+    <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
       <TrialInfoBadge
         enabled={trialBadgeEnabled}
         featureKey="staff_order_history"
@@ -986,22 +990,22 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pr-8">
         <div className="flex items-start gap-3">
-          <span className="w-11 h-11 rounded-2xl bg-[#EAF3FF] border border-[#C6E0FA] text-[#1D63DC] flex items-center justify-center shrink-0">
+          <span className="w-11 h-11 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
             <History className="w-5 h-5" />
           </span>
           <div>
-            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#16365D]">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
               History Orderan · {store.name}
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
               Arsip internal pesanan yang sudah dicetak struknya. Klik baris mana saja untuk melihat
               detail item dan jam 24 jam lengkap.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#F1F6FC] border border-[#CFE5FC]">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl sm:rounded-full bg-[#F0F9FF] border border-sky-200 max-w-full">
             {PERIOD_LABELS.map((item) => {
               const active = period === item.id;
               return (
@@ -1009,10 +1013,10 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setPeriod(item.id)}
-                  className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap btn-pastel-spring ${
                     active
-                      ? 'bg-[#1D63DC] text-white shadow-xs'
-                      : 'text-slate-700 hover:text-[#1D63DC]'
+                      ? 'bg-[#7DD3FC] text-[#1E293B] shadow-xs'
+                      : 'text-[#475569] hover:text-[#1E293B]'
                   }`}
                 >
                   {item.label}
@@ -1026,9 +1030,9 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
             disabled={loading}
             onClick={() => loadHistory(period)}
             aria-label="Muat ulang history orderan"
-            className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#F2F8FF] border border-[#C6E0FA] hover:bg-[#E4F0FF] text-[#0F4C81] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 btn-pastel-spring"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
             Segarkan
           </button>
         </div>
@@ -1036,49 +1040,49 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 
       {/* Ringkasan Periode */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <div className="rounded-2xl bg-[#F6FAFF] border border-[#CFE5FC] p-4 flex items-center justify-between gap-3">
+        <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-slate-500">Jumlah Orderan ({PERIOD_LABELS.find((p) => p.id === period)?.label})</p>
-            <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#16365D] tabular-nums mt-1">
+            <p className="text-xs font-semibold text-[#475569]">Jumlah Orderan ({PERIOD_LABELS.find((p) => p.id === period)?.label})</p>
+            <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums mt-1">
               {summary.count}
             </p>
           </div>
-          <span className="w-11 h-11 rounded-2xl bg-white border border-[#CBE3FA] text-[#1D63DC] flex items-center justify-center shrink-0">
+          <span className="w-11 h-11 rounded-2xl bg-white border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
             <Calendar className="w-5 h-5" />
           </span>
         </div>
 
-        <div className="rounded-2xl bg-[#F2FBF7] border border-[#BFE4D3] p-4 flex items-center justify-between gap-3">
+        <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-xs font-semibold text-emerald-800/80">Total Nilai Transaksi</p>
             <p className="font-mono text-2xl sm:text-3xl font-extrabold text-emerald-800 tabular-nums mt-1">
               {formatRupiah(summary.totalRevenue)}
             </p>
           </div>
-          <span className="w-11 h-11 rounded-2xl bg-white border border-[#BFE4D3] text-emerald-700 flex items-center justify-center shrink-0">
+          <span className="w-11 h-11 rounded-2xl bg-white border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </span>
         </div>
       </div>
 
       {loading && orders.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-10 text-center space-y-2">
-          <Loader2 className="w-7 h-7 animate-spin text-[#1D63DC] mx-auto" />
-          <p className="text-sm text-slate-600">Memuat history orderan...</p>
+        <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
+          <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
+          <p className="text-sm text-[#475569]">Memuat history orderan...</p>
         </div>
       ) : orders.length === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-[#CFE5FC] bg-[#F8FBFF] p-10 text-center space-y-2">
-          <History className="w-10 h-10 text-[#6EA8E5] mx-auto" />
-          <p className="font-display font-bold text-[#16365D] text-base">
+        <div className="rounded-2xl border-2 border-dashed border-sky-200 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
+          <History className="w-10 h-10 text-[#38BDF8] mx-auto" />
+          <p className="font-display font-bold text-[#1E293B] text-base">
             Belum ada orderan selesai cetak pada periode ini
           </p>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+          <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
             Orderan dari tab <strong>Orderan Masuk</strong> yang sudah selesai dicetak struknya akan
             otomatis masuk ke arsip ini.
           </p>
         </div>
       ) : (
-        <div className="rounded-2xl border border-[#CFE5FC] divide-y divide-slate-100 overflow-hidden">
+        <div className="rounded-2xl border border-sky-200 divide-y divide-sky-100 overflow-hidden">
           {orders.map((order) => {
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const displayTime = format24HourTime(order.printedAt || order.createdAt);
@@ -1087,23 +1091,23 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                 key={order.receiptNumber}
                 type="button"
                 onClick={() => setSelectedOrder(order)}
-                className="w-full text-left px-4 sm:px-5 py-3.5 bg-white hover:bg-[#F6FAFF] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
+                className="w-full text-left px-4 sm:px-5 py-3.5 bg-white hover:bg-[#F0F9FF]/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <span className="font-mono text-xs sm:text-sm font-extrabold text-[#1D63DC] tabular-nums inline-flex items-center gap-1">
+                    <span className="font-mono text-xs sm:text-sm font-extrabold text-[#0369A1] tabular-nums inline-flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5 shrink-0" />
                       {displayTime}
                     </span>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="font-display text-sm sm:text-base font-bold text-[#16365D] truncate">
+                    <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] truncate">
                       {order.customerName || 'Konsumen Toko'}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569]">
                     <span className="font-mono">{order.receiptNumber}</span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{itemCount} barang</span>
@@ -1117,10 +1121,10 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                  <span className="font-mono text-sm sm:text-base font-extrabold text-[#0F4C81] tabular-nums">
+                  <span className="font-mono text-sm sm:text-base font-extrabold text-[#0369A1] tabular-nums">
                     {formatRupiah(order.totalAmount)}
                   </span>
-                  <span className="text-xs font-bold text-[#1D63DC]">Lihat Detail →</span>
+                  <span className="text-xs font-bold text-[#0284C7]">Lihat Detail →</span>
                 </div>
               </button>
             );

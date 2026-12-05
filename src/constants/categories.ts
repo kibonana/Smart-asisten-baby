@@ -1,4 +1,11 @@
-import type { CategoryInfo, CategorySlug, SubscriptionPlanOption } from '../types';
+import type {
+  CategoryInfo,
+  CategorySlug,
+  DiscountType,
+  PricingConfigRecord,
+  SubscriptionPlanId,
+  SubscriptionPlanOption,
+} from '../types';
 
 export const CATEGORIES: CategoryInfo[] = [
   {
@@ -122,6 +129,87 @@ export const AD_SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
   },
 ];
 
+export const DEFAULT_PRICING_CONFIG: PricingConfigRecord = {
+  storePlans: {
+    '3_months': 450000,
+    '6_months': 800000,
+    '12_months': 1450000,
+  },
+  adPlans: {
+    '3_months': 2500000,
+    '6_months': 5000000,
+    '12_months': 7500000,
+  },
+  storeDiscountType: 'none',
+  storeDiscountValue: 0,
+  adDiscountType: 'none',
+  adDiscountValue: 0,
+  updatedAt: new Date(0).toISOString(),
+};
+
+export function getPlanMonths(planId: SubscriptionPlanId): number {
+  if (planId === '6_months') return 6;
+  if (planId === '12_months') return 12;
+  return 3;
+}
+
+export function applyDiscountToAmount(
+  baseAmount: number,
+  discountType: DiscountType,
+  discountValue: number
+): number {
+  const base = Math.max(0, Math.round(Number(baseAmount) || 0));
+  const val = Math.max(0, Number(discountValue) || 0);
+  if (discountType === 'percent') {
+    const pct = Math.min(100, val);
+    return Math.max(0, Math.round(base * (1 - pct / 100)));
+  }
+  if (discountType === 'nominal') {
+    return Math.max(0, Math.round(base - val));
+  }
+  return base;
+}
+
+export function buildSubscriptionPlanOptions(
+  pricing?: PricingConfigRecord | null
+): Array<SubscriptionPlanOption & { basePrice: number }> {
+  const cfg = pricing || DEFAULT_PRICING_CONFIG;
+  return SUBSCRIPTION_PLANS.map((plan) => {
+    const basePrice = Math.max(0, Math.round(Number(cfg.storePlans[plan.id] ?? plan.price)));
+    const finalPrice = applyDiscountToAmount(
+      basePrice,
+      cfg.storeDiscountType,
+      cfg.storeDiscountValue
+    );
+    return {
+      ...plan,
+      basePrice,
+      price: finalPrice,
+      priceLabel: formatRupiah(finalPrice),
+    };
+  });
+}
+
+export function buildAdPlanOptions(
+  pricing?: PricingConfigRecord | null
+): Array<SubscriptionPlanOption & { basePrice: number }> {
+  const cfg = pricing || DEFAULT_PRICING_CONFIG;
+  return AD_SUBSCRIPTION_PLANS.map((plan) => {
+    const basePrice = Math.max(0, Math.round(Number(cfg.adPlans[plan.id] ?? plan.price)));
+    const finalPrice = applyDiscountToAmount(
+      basePrice,
+      cfg.adDiscountType,
+      cfg.adDiscountValue
+    );
+    return {
+      ...plan,
+      basePrice,
+      price: finalPrice,
+      priceLabel: formatRupiah(finalPrice),
+    };
+  });
+}
+
 export const PRIORITY_ORDER_FEE = 10000;
 
 export const BRAND_AD_DURATION_OPTIONS: Array<{ months: number; label: string }> = [
@@ -144,3 +232,4 @@ export function formatDateId(isoOrSqlDate: string | null | undefined): string {
     year: 'numeric',
   }).format(d);
 }
+

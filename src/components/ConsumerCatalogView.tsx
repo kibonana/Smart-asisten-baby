@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -22,6 +22,7 @@ import type {
   StoreCategoryRecord,
   StorePublicInfo,
 } from '../types';
+import type { BerandaFeatureIntent } from './LandingView';
 import { CategoryIconBadge, CatalogCardDecorations, TierBadgeIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
 import { TrialInfoBadge } from './TrialInfoBadge';
@@ -31,7 +32,7 @@ interface ConsumerCatalogViewProps {
   sessionId: string;
   isBarcodeConsumerMode?: boolean;
   isTrialMode?: boolean;
-  initialIntent?: 'compare' | 'recommend' | 'info' | null;
+  initialIntent?: BerandaFeatureIntent | null;
   onClearIntent?: () => void;
   selectedProducts: ProductRecord[];
   cartCount: number;
@@ -59,25 +60,25 @@ const TIER_META: Record<
     title: 'Gold · Paling Ekonomis',
     shortLabel: 'Gold (Paling Murah)',
     subtitle: 'Kelompok harga ekonomis dibanding kompetitor di kategori ini',
-    headerBg: 'bg-gradient-to-r from-amber-100 via-amber-50 to-white',
-    border: 'border-amber-200',
-    accentText: 'text-amber-950',
+    headerBg: 'bg-gradient-to-r from-[#FEF3C7] via-[#FFFBEB] to-white',
+    border: 'border-[#FDE68A]',
+    accentText: 'text-[#78350F]',
   },
   PLATINUM: {
     title: 'Platinum · Kelas Menengah',
     shortLabel: 'Platinum (Menengah)',
     subtitle: 'Kelompok harga menengah dibanding kompetitor di kategori ini',
-    headerBg: 'bg-gradient-to-r from-sky-100 via-sky-50 to-white',
-    border: 'border-sky-200',
-    accentText: 'text-[#0F4C81]',
+    headerBg: 'bg-gradient-to-r from-[#E0F2FE] via-[#F0F9FF] to-white',
+    border: 'border-[#BAE6FD]',
+    accentText: 'text-[#0C4A6E]',
   },
   PREMIUM: {
     title: 'Premium · Kelas Tinggi / Terlengkap',
     shortLabel: 'Premium (Tertinggi)',
     subtitle: 'Kelompok harga tertinggi dibanding kompetitor di kategori ini',
-    headerBg: 'bg-gradient-to-r from-violet-100 via-purple-50 to-white',
-    border: 'border-violet-200',
-    accentText: 'text-violet-950',
+    headerBg: 'bg-gradient-to-r from-[#D1FAE5] via-[#ECFDF5] to-white',
+    border: 'border-[#A7F3D0]',
+    accentText: 'text-[#065F46]',
   },
 };
 
@@ -94,24 +95,24 @@ function formatDiscountSummary(product: ProductRecord): string | null {
 
 const PASTEL_CARD_THEMES = [
   {
-    border: 'border-[#A9D5FB] hover:border-[#69AEF5]',
-    shadow: 'shadow-[0_14px_34px_rgba(115,170,225,0.18)]',
-    badgeBorder: 'border-[#BFE0FA]',
+    border: 'border-sky-200 hover:border-sky-300',
+    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
+    badgeBorder: 'border-sky-200',
   },
   {
-    border: 'border-[#F5D692] hover:border-[#E5B85B]',
-    shadow: 'shadow-[0_14px_34px_rgba(225,180,95,0.18)]',
-    badgeBorder: 'border-[#F5DC93]',
+    border: 'border-amber-200 hover:border-amber-300',
+    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
+    badgeBorder: 'border-amber-200',
   },
   {
-    border: 'border-[#F6C1D4] hover:border-[#E58FAD]',
-    shadow: 'shadow-[0_14px_34px_rgba(225,140,175,0.17)]',
-    badgeBorder: 'border-[#F7C5D6]',
+    border: 'border-emerald-200 hover:border-emerald-300',
+    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
+    badgeBorder: 'border-emerald-200',
   },
   {
-    border: 'border-[#B5E5CF] hover:border-[#74CCA4]',
-    shadow: 'shadow-[0_14px_34px_rgba(110,195,155,0.17)]',
-    badgeBorder: 'border-[#B8E6D2]',
+    border: 'border-orange-200 hover:border-orange-300',
+    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
+    badgeBorder: 'border-orange-200',
   },
 ];
 
@@ -229,6 +230,18 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [reviewNotice, setReviewNotice] = useState('');
   const [syncNonce, setSyncNonce] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialIntent === 'ai_search') {
+      setActiveCategory(null);
+      setActiveSearchQuery('');
+      const timer = window.setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 160);
+      return () => window.clearTimeout(timer);
+    }
+  }, [initialIntent]);
 
   useEffect(() => {
     const onSync = (ev: Event) => {
@@ -444,13 +457,13 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     const theme = PASTEL_CARD_THEMES[cardIdx % PASTEL_CARD_THEMES.length];
 
     return (
-      <div key={product.id} className="relative">
+      <div key={product.id} className={`relative animate-pastel-enter stagger-${(cardIdx % 6) + 1}`}>
         <CatalogCardDecorations variant={cardIdx} />
 
         <article
-          className={`relative z-10 h-full flex flex-col justify-between bg-white rounded-[34px] border-2 transition-all duration-150 overflow-hidden ${
+          className={`relative z-10 h-full flex flex-col justify-between bg-white rounded-3xl border transition-all duration-200 overflow-hidden ${
             isSelected
-              ? 'border-[#1D63DC] ring-4 ring-[#1D63DC]/15 shadow-[0_16px_38px_rgba(29,99,220,0.18)]'
+              ? 'border-[#FCD34D] ring-4 ring-[#BAE6FD]/70 shadow-[0_18px_40px_rgba(56,189,248,0.22)]'
               : `${theme.border} ${theme.shadow}`
           }`}
         >
@@ -461,7 +474,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         />
         <div>
           <div className="p-2.5 sm:p-3 pb-0">
-            <div className="relative rounded-[26px] overflow-hidden border border-[#E6F1FC] bg-[#F6FAFF]">
+            <div className="relative rounded-2xl overflow-hidden border border-sky-100 bg-[#F0F9FF]">
               <ProductVisual
                 categorySlug={product.categorySlug}
                 photoUrl={product.primaryPhotoUrl}
@@ -469,7 +482,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 className="w-full aspect-[4/3]"
               />
               <span
-                className={`absolute top-2.5 left-2.5 z-10 w-10 h-10 rounded-full bg-white/95 border-2 ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
+                className={`absolute top-2.5 left-2.5 z-10 w-10 h-10 rounded-full bg-white/95 border ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
               >
                 <CategoryIconBadge slug={product.categorySlug} className="w-5 h-5" />
               </span>
@@ -478,7 +491,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
           <div className="px-5 pt-4 pb-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#4B617A] truncate">
+              <p className="text-xs font-semibold text-[#475569] truncate">
                 <span>{product.brand}</span>
                 {product.sizeVolume ? (
                   <>
@@ -490,7 +503,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 ) : null}
               </p>
               {effectiveTier && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#1D3557] shrink-0">
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0369A1] shrink-0">
                   <TierBadgeIcon tier={effectiveTier} className="w-3.5 h-3.5" />
                   {effectiveTier}
                 </span>
@@ -498,11 +511,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             </div>
 
             <div>
-              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#162742] leading-snug">
+              <h3 className="font-display text-lg sm:text-xl 2xl:text-[22px] font-extrabold text-[#1E293B] leading-snug">
                 {product.name}
               </h3>
               {(product.variant || product.ageRecommendation) && (
-                <p className="text-xs text-[#4C627A] mt-0.5 truncate">
+                <p className="text-xs text-[#475569] mt-0.5 truncate">
                   {[product.variant, product.ageRecommendation].filter(Boolean).join(' · ')}
                 </p>
               )}
@@ -515,23 +528,23 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
                       {formatRupiah(product.originalPrice)}
                     </span>
-                    <span className="text-[11px] font-bold text-rose-700">{discountLabel}</span>
+                    <span className="text-[11px] font-bold text-rose-600">{discountLabel}</span>
                   </div>
                 )}
-                <p className="font-mono text-xl font-bold text-[#0F4C81] tabular-nums leading-none">
+                <p className="font-mono text-xl 2xl:text-2xl font-bold text-[#0369A1] tabular-nums leading-none">
                   {formatRupiah(product.storePrice)}
                 </p>
               </div>
               <span
                 className={`text-xs font-bold shrink-0 ${
-                  outOfStock ? 'text-red-700' : 'text-emerald-700'
+                  outOfStock ? 'text-rose-600' : 'text-emerald-700'
                 }`}
               >
                 {outOfStock ? 'Stok Habis' : `Stok ${product.stockQty}`}
               </span>
             </div>
 
-            <p className="text-sm text-[#3E5066] line-clamp-2 leading-relaxed pt-1">
+            <p className="text-sm text-[#475569] line-clamp-2 leading-relaxed pt-1">
               {product.description ||
                 product.benefits ||
                 'Informasi lengkap & komposisi tersedia di detail produk.'}
@@ -539,11 +552,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
           </div>
         </div>
 
-        <div className="px-5 pb-5 pt-3 flex flex-col gap-2.5 border-t border-[#EEF5FC] bg-[#FAFDFE]">
+        <div className="px-4 sm:px-5 pb-5 pt-3 flex flex-col gap-2.5 border-t border-sky-100 bg-[#F8FAFC]">
           <button
             type="button"
             onClick={() => handleOpenDetail(product)}
-            className="w-full min-h-[44px] px-4 py-2 rounded-full bg-white border-2 border-[#D4E7FA] hover:bg-[#F2F8FF] text-[#1D3557] font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full min-h-[44px] px-3 sm:px-4 py-2 rounded-full bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-xs sm:text-sm leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
           >
             Lihat Informasi &amp; Komposisi
           </button>
@@ -552,18 +565,18 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             type="button"
             disabled={maxReached || outOfStock}
             onClick={() => onToggleSelectProduct(product)}
-            className={`w-full min-h-[44px] px-4 py-2 rounded-full font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`w-full min-h-[44px] px-3 sm:px-4 py-2 rounded-full font-bold text-xs sm:text-sm leading-tight text-center flex items-center justify-center gap-1.5 transition-all cursor-pointer btn-pastel-spring ${
               isSelected
-                ? 'bg-[#1D63DC] text-white hover:bg-[#1754BE]'
+                ? 'bg-[#FEF3C7] text-[#78350F] border border-[#FCD34D] hover:bg-[#FDE68A]'
                 : outOfStock || maxReached
-                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                  : 'bg-[#EBF4FF] text-[#1D63DC] border-2 border-[#BFE0FA] hover:bg-[#DCEAFE]'
+                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                  : 'bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD] hover:bg-[#BAE6FD]/60'
             }`}
           >
             {isSelected ? (
               <>
                 <Check className="w-4 h-4 shrink-0" />
-                Dipilih untuk Dibandingkan
+                <span>Dipilih untuk Dibandingkan</span>
               </>
             ) : outOfStock ? (
               'Stok Habis'
@@ -578,10 +591,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             type="button"
             disabled={outOfStock}
             onClick={() => onBuyProduct(product)}
-            className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] hover:from-[#226CEB] hover:to-[#1754BE] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-500 text-white font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shadow-[0_6px_16px_rgba(29,99,220,0.25)] disabled:shadow-none"
+            className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 border border-[#7DD3FC] disabled:border-slate-200 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_8px_20px_rgba(56,189,248,0.22)] disabled:shadow-none btn-pastel-spring"
           >
             <ShoppingBag className="w-4 h-4 shrink-0" />
-            {outOfStock ? 'Stok Habis' : 'Beli'}
+            <span>{outOfStock ? 'Stok Habis' : 'Beli'}</span>
           </button>
         </div>
         </article>
@@ -600,20 +613,24 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     .filter((group) => group.items.length > 0);
 
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-8 pb-28 space-y-6 overflow-x-clip">
-      {/* Structured Pastel Header & Search Bar */}
-      <div className="relative bg-white/94 backdrop-blur-md rounded-[30px] border-2 border-[#CBE4FA] p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_10px_28px_rgba(120,170,220,0.14)]">
+    <main
+      className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-8 space-y-6 overflow-x-clip ${
+        selectedProducts.length > 0 ? 'pb-44 sm:pb-36' : 'pb-10'
+      }`}
+    >
+      {/* Soft Baby Pastel Header & Search Bar */}
+      <div className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
         <TrialInfoBadge
           enabled={trialBadgeEnabled}
           featureKey="catalog_search"
           positionClass="top-2.5 right-2.5"
         />
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={activeCategory || activeSearchQuery ? handleBackToCategories : onBackHome}
             aria-label={activeCategory || activeSearchQuery ? 'Semua Kategori' : 'Halaman Utama'}
-            className="min-h-[46px] px-4 py-2 rounded-full bg-[#EBF4FF] hover:bg-[#DCEAFE] border-2 border-[#BFE0FA] text-[#1D63DC] font-display font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[44px] sm:min-h-[46px] px-3.5 sm:px-4 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring"
           >
             {activeCategory || activeSearchQuery ? (
               <>
@@ -628,21 +645,21 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             )}
           </button>
 
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {activeCategory && (
-              <span className="w-10 h-10 rounded-full bg-[#EAF4FF] border-2 border-[#BFE0FA] flex items-center justify-center shrink-0">
+              <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#E0F2FE] border border-[#BAE6FD] flex items-center justify-center shrink-0">
                 <CategoryIconBadge slug={activeCategory} className="w-5 h-5" />
               </span>
             )}
             <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-2xl font-extrabold text-[#162742] truncate">
+              <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B] truncate">
                 {activeSearchQuery
                   ? `Hasil Pencarian: "${activeSearchQuery}"`
                   : activeCategory
                     ? CATEGORY_MAP[activeCategory]?.name
                     : 'Katalog Produk Bayi & Ibu'}
               </h1>
-              <p className="text-xs sm:text-sm text-[#4B617A] truncate">
+              <p className="text-xs sm:text-sm text-[#475569] truncate">
                 {store.name} ·{' '}
                 {activeCategory
                   ? selectedBrand !== 'ALL'
@@ -654,22 +671,23 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 flex-1 sm:w-80">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#1D63DC] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 shrink-0 min-w-0">
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 flex-1 w-full sm:w-72 xl:w-80 2xl:w-96 min-w-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Cari susu, popok, botol, merek..."
                 aria-label="Cari produk bayi"
-                className="w-full min-h-[46px] pl-10 pr-4 py-2 rounded-full bg-white border-2 border-[#B7D7F6] text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1D63DC] focus:outline-none"
+                className="w-full min-h-[46px] pl-10 pr-3 sm:pr-4 py-2 rounded-full bg-[#F8FAFC] border border-sky-200 text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
               />
             </div>
             <button
               type="submit"
-              className="min-h-[46px] px-5 py-2 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] hover:from-[#226CEB] hover:to-[#1754BE] text-white text-sm font-display font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_4px_12px_rgba(29,99,220,0.24)]"
+              className="min-h-[46px] px-4 sm:px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] text-[#1E293B] text-sm font-display font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(56,189,248,0.22)] btn-pastel-spring"
             >
               Cari
             </button>
@@ -679,7 +697,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             <button
               type="button"
               onClick={onOpenCheckout}
-              className="min-h-[46px] px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-display font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[46px] px-4 py-2 rounded-full bg-gradient-to-r from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border border-[#6EE7B7] text-[#064E3B] text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs btn-pastel-spring"
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
               Rincian Belanja ({cartCount})
@@ -689,32 +707,34 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
           <button
             type="button"
             onClick={onOpenRating}
-            className="min-h-[46px] px-5 py-2 rounded-full bg-gradient-to-b from-[#FFE89E] via-[#FFDC7A] to-[#FFC95B] hover:brightness-[1.03] border border-[#F3BD52] text-[#1D2D44] text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_4px_12px_rgba(245,180,65,0.26)]"
+            className="min-h-[46px] px-5 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(251,191,36,0.22)] btn-pastel-spring"
           >
-            <Star className="w-4 h-4 text-amber-600 fill-amber-500" />
+            <Star className="w-4 h-4 text-[#B45309] fill-[#F59E0B]" />
             Beri Penilaian
           </button>
         </div>
       </div>
 
-      {/* Contextual pastel helper strip when opened via Beranda's 3 main buttons */}
+      {/* Contextual helper strip when opened via Beranda or Bottom Nav */}
       {initialIntent && (
         <div
-          className={`rounded-3xl border-2 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm ${
+          className={`rounded-3xl border px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm shadow-xs animate-pastel-enter ${
             initialIntent === 'compare'
-              ? 'bg-[#EAF4FF] border-[#BBDDFB] text-[#173A63]'
-              : initialIntent === 'recommend'
-                ? 'bg-[#FFF9DC] border-[#F4DB93] text-[#4C3A12]'
-                : 'bg-[#FFEDF3] border-[#F6C5D6] text-[#5B2138]'
+              ? 'bg-[#E0F2FE]/90 border-[#BAE6FD] text-[#0C4A6E]'
+              : initialIntent === 'recommend' || initialIntent === 'ai_search'
+                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#78350F]'
+                : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
           }`}
         >
-          <p className="font-medium leading-snug">
+          <p className="font-semibold leading-snug">
             {initialIntent === 'compare' &&
               'Mode Bandingkan Produk: Pilih kategori di bawah, lalu centang 2–3 produk untuk dibandingkan otomatis oleh AI.'}
             {initialIntent === 'recommend' &&
               'Mode Rekomendasi AI: Buka kategori produk untuk melihat pilihan Gold (Ekonomis), Platinum, hingga Premium, lalu jalankan perbandingan AI.'}
             {initialIntent === 'info' &&
               'Mode Informasi Lengkap: Pilih kategori atau cari produk, lalu ketuk tombol "Informasi & Komposisi" untuk melihat detail bahan dan anjuran usia.'}
+            {initialIntent === 'ai_search' &&
+              'Mode Pencarian AI: Ketik nama produk, keluhan/kebutuhan bayi, atau merek di kolom pencarian di atas untuk menemukan produk paling tepat.'}
           </p>
           {onClearIntent && (
             <button
@@ -729,7 +749,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         </div>
       )}
 
-      {/* B.1 STRUCTURED CATEGORY GRID WITH BABY-THEMED PASTEL CARDS & SMOOTH 2-SECOND ROTATION */}
+      {/* B.1 STRUCTURED CATEGORY GRID WITH SOFT PASTEL CARDS & SMOOTH 2-SECOND ROTATION */}
       {!activeCategory && !activeSearchQuery && (
         <section aria-label="Daftar Kategori Produk" className="space-y-4">
           {showcaseLoading && visibleCategories.length === 0 ? (
@@ -737,23 +757,23 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               {[1, 2, 3, 4].map((n) => (
                 <div
                   key={n}
-                  className="bg-white rounded-[34px] border-2 border-[#CBE4FA] h-[340px] animate-pulse"
+                  className="bg-white/90 rounded-3xl border border-sky-200 h-[340px] animate-pulse"
                 />
               ))}
             </div>
           ) : visibleCategories.length === 0 ? (
-            <div className="bg-white rounded-[34px] border-2 border-[#CBE4FA] p-10 text-center shadow-[0_14px_34px_rgba(115,170,225,0.16)] space-y-3">
-              <p className="font-display text-xl font-extrabold text-[#162742]">
+            <div className="bg-white/95 rounded-3xl border border-sky-200 p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-3 animate-pastel-enter">
+              <p className="font-display text-xl font-extrabold text-[#1E293B]">
                 Belum Ada Kategori Produk Tersedia
               </p>
-              <p className="text-sm text-[#4B617A] max-w-md mx-auto">
+              <p className="text-sm text-[#475569] max-w-md mx-auto">
                 Saat ini belum ada produk dengan stok tersedia di katalog toko. Silakan kembali ke
                 Beranda atau hubungi pegawai toko.
               </p>
               <button
                 type="button"
                 onClick={onBackHome}
-                className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] text-white font-display font-bold text-sm cursor-pointer shadow-[0_6px_16px_rgba(29,99,220,0.28)]"
+                className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
               >
                 Kembali ke Beranda
               </button>
@@ -766,7 +786,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 const theme = PASTEL_CARD_THEMES[idx % PASTEL_CARD_THEMES.length];
 
                 return (
-                  <div key={cat.slug} className="relative">
+                  <div key={cat.slug} className={`relative animate-pastel-enter stagger-${(idx % 6) + 1}`}>
                     <CatalogCardDecorations variant={idx} />
                     <TrialInfoBadge
                       enabled={trialBadgeEnabled}
@@ -777,10 +797,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectCategory(cat.slug)}
-                      className={`group relative z-10 w-full h-full text-left bg-white rounded-[34px] border-2 ${theme.border} ${theme.shadow} overflow-hidden transition-all duration-150 hover:-translate-y-0.5 cursor-pointer flex flex-col`}
+                      className={`group relative z-10 w-full h-full text-left bg-white rounded-3xl border ${theme.border} ${theme.shadow} overflow-hidden transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col`}
                     >
                       <div className="p-2.5 sm:p-3 pb-0 w-full">
-                        <div className="relative w-full aspect-[4/3] rounded-[26px] bg-[#F4F8FD] border border-[#E6F1FC] overflow-hidden">
+                        <div className="relative w-full aspect-[4/3] rounded-2xl bg-[#F0F9FF] border border-sky-100 overflow-hidden">
                           <RotatingCategoryVisual
                             categorySlug={cat.slug}
                             fallbackUrl={cat.imageUrl || ''}
@@ -788,7 +808,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                             alt={cat.name}
                           />
                           <span
-                            className={`absolute top-3 left-3 z-10 w-11 h-11 rounded-full bg-white/95 border-2 ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
+                            className={`absolute top-3 left-3 z-10 w-11 h-11 rounded-full bg-white/95 border ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
                           >
                             <CategoryIconBadge slug={cat.slug} className="w-5 h-5" />
                           </span>
@@ -797,17 +817,17 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
                       <div className="px-5 pt-4 pb-5 flex-1 flex flex-col justify-between gap-4 w-full">
                         <div>
-                          <h2 className="font-display text-xl sm:text-[22px] font-extrabold text-[#162742] group-hover:text-[#1D63DC] transition-colors leading-tight">
+                          <h2 className="font-display text-xl sm:text-[22px] font-extrabold text-[#1E293B] group-hover:text-[#0369A1] transition-colors leading-tight">
                             {cat.name}
                           </h2>
-                          <p className="text-sm text-[#3E5066] mt-1 leading-snug">{cat.subtitle}</p>
+                          <p className="text-sm text-[#475569] mt-1 leading-snug">{cat.subtitle}</p>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#EEF5FC]">
-                          <span className="text-sm font-bold text-[#1E2E44] tabular-nums">
+                        <div className="flex items-center justify-between gap-2 pt-3 border-t border-sky-100">
+                          <span className="text-sm font-bold text-[#0369A1] tabular-nums">
                             {catCount > 0 ? `${catCount} Produk` : 'Lihat Katalog'}
                           </span>
-                          <span className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] group-hover:from-[#226CEB] group-hover:to-[#1754BE] text-white font-display font-extrabold text-sm inline-flex items-center gap-1.5 shadow-[0_6px_16px_rgba(29,99,220,0.28)] group-hover:translate-x-0.5 transition-all whitespace-nowrap shrink-0">
+                          <span className="min-h-[42px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-[#7DD3FC] group-hover:brightness-[1.03] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-xs group-hover:translate-x-0.5 transition-all whitespace-nowrap shrink-0">
                             Buka Kategori →
                           </span>
                         </div>
@@ -826,17 +846,17 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         <section className="space-y-6">
           {/* Brand Listing for the opened Category */}
           {activeCategory && products.length > 0 && (
-            <div className="bg-white/95 rounded-[30px] border-2 border-[#BFE0FA] p-4 sm:p-5 space-y-3 shadow-[0_10px_28px_rgba(120,170,220,0.14)]">
+            <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3 shadow-[0_12px_32px_rgba(148,163,184,0.16)] animate-pastel-enter">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#162742]">
+                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
                     Daftar Brand di {CATEGORY_MAP[activeCategory]?.name}
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#4B617A]">
+                  <p className="text-xs sm:text-sm text-[#475569]">
                     Ketuk nama brand di bawah untuk melihat produk dari merek pilihan Anda.
                   </p>
                 </div>
-                <span className="text-xs font-bold text-[#1D63DC] shrink-0 tabular-nums">
+                <span className="text-xs font-bold text-[#0369A1] shrink-0 tabular-nums">
                   {brandsInCategory.length} Brand · {products.length} Produk
                 </span>
               </div>
@@ -845,14 +865,14 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedBrand('ALL')}
-                  className={`min-h-[44px] px-4 py-2 rounded-full border-2 font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[44px] px-4 py-2 rounded-full border font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
                     selectedBrand === 'ALL'
-                      ? 'bg-[#1D63DC] border-[#1D63DC] text-white shadow-[0_4px_12px_rgba(29,99,220,0.28)]'
-                      : 'bg-[#F4F9FF] border-[#CBE4FA] text-[#1D3557] hover:border-[#6EA8F5]'
+                      ? 'bg-[#BAE6FD] border-[#38BDF8] text-[#1E293B] shadow-xs'
+                      : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B] hover:border-[#38BDF8]'
                   }`}
                 >
                   <span>Semua Brand</span>
-                  <span className="text-xs opacity-85 font-sans tabular-nums">
+                  <span className="text-xs opacity-80 font-sans tabular-nums">
                     ({products.length})
                   </span>
                 </button>
@@ -864,10 +884,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                       key={b.key}
                       type="button"
                       onClick={() => setSelectedBrand(isActive ? 'ALL' : b.label)}
-                      className={`min-h-[44px] px-4 py-2 rounded-full border-2 font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[44px] px-4 py-2 rounded-full border font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
                         isActive
-                          ? 'bg-[#1D63DC] border-[#1D63DC] text-white shadow-[0_4px_12px_rgba(29,99,220,0.28)]'
-                          : 'bg-white border-[#CBE4FA] text-[#162742] hover:bg-[#F2F8FF] hover:border-[#6EA8F5]'
+                          ? 'bg-[#BAE6FD] border-[#38BDF8] text-[#1E293B] shadow-xs'
+                          : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50 hover:border-[#38BDF8]'
                       }`}
                     >
                       <span>{b.label}</span>
@@ -883,18 +903,18 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
           {/* Tier Filter Bar & Competitor Price Grouping Info */}
           {activeCategory && products.length > 0 && (
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-[28px] border-2 border-[#D4E7FA] p-4 shadow-xs">
-              <div className="flex items-start gap-2.5 text-sm text-slate-700">
-                <Info className="w-5 h-5 text-[#1D63DC] shrink-0 mt-0.5" />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white/95 rounded-3xl border border-sky-200 p-4 shadow-[0_12px_32px_rgba(148,163,184,0.14)] animate-pastel-enter">
+              <div className="flex items-start gap-2.5 text-sm text-[#475569]">
+                <Info className="w-5 h-5 text-[#0284C7] shrink-0 mt-0.5" />
                 <p>
-                  <strong className="font-semibold text-slate-900">Kelompok Harga AI:</strong>{' '}
+                  <strong className="font-bold text-[#1E293B]">Kelompok Harga AI:</strong>{' '}
                   Pengelompokan <strong>Gold</strong>, <strong>Platinum</strong>, dan{' '}
                   <strong>Premium</strong> membantu Anda membandingkan kelas harga produk secara
                   cepat sesuai anggaran keluarga.
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 p-1 bg-[#F0F7FF] rounded-full border border-[#D4E7FA] shrink-0 self-start lg:self-auto">
+              <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#F0F9FF] rounded-2xl sm:rounded-full border border-sky-200 max-w-full self-start lg:self-auto">
                 {(
                   [
                     { key: 'ALL', label: 'Semua' },
@@ -907,10 +927,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     key={tab.key}
                     type="button"
                     onClick={() => setTierFilter(tab.key)}
-                    className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                       tierFilter === tab.key
-                        ? 'bg-white text-[#162742] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white border border-sky-300 text-[#1E293B] shadow-xs'
+                        : 'text-[#475569] hover:text-[#1E293B]'
                     }`}
                   >
                     {tab.key !== 'ALL' && (
@@ -928,26 +948,26 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               {[1, 2, 3].map((n) => (
                 <div
                   key={n}
-                  className="bg-white rounded-[34px] border-2 border-[#CBE4FA] h-[420px] animate-pulse"
+                  className="bg-white/90 rounded-3xl border border-sky-200 h-[420px] animate-pulse"
                 />
               ))}
             </div>
           ) : errorMsg ? (
-            <div className="bg-red-50 border-2 border-red-200 rounded-3xl p-6 text-red-800 text-sm">
+            <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-rose-800 text-sm">
               {errorMsg}
             </div>
           ) : products.length === 0 ? (
-            <div className="bg-white rounded-[34px] border-2 border-[#CBE4FA] p-10 text-center shadow-xs">
-              <p className="font-display text-xl font-extrabold text-[#162742] mb-2">
+            <div className="bg-white/95 rounded-3xl border border-sky-200 p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+              <p className="font-display text-xl font-extrabold text-[#1E293B] mb-2">
                 Produk tidak ditemukan
               </p>
-              <p className="text-sm text-[#4B617A] mb-6">
+              <p className="text-sm text-[#475569] mb-6">
                 Coba gunakan kata kunci lain atau pilih salah satu kategori produk yang tersedia.
               </p>
               <button
                 type="button"
                 onClick={handleBackToCategories}
-                className="min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-b from-[#2F7AF8] to-[#1D63DC] text-white font-display font-bold text-sm cursor-pointer shadow-[0_6px_16px_rgba(29,99,220,0.28)]"
+                className="min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
               >
                 Lihat Semua Kategori
               </button>
@@ -957,8 +977,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               {products.map((product, idx) => renderProductCard(product, idx))}
             </div>
           ) : groupedByTier.length === 0 ? (
-            <div className="bg-white rounded-[34px] border-2 border-[#CBE4FA] p-8 text-center shadow-xs space-y-4">
-              <p className="font-display text-lg font-extrabold text-[#162742]">
+            <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-4">
+              <p className="font-display text-lg font-extrabold text-[#1E293B]">
                 Tidak ada produk pada filter ini
               </p>
               <button
@@ -967,7 +987,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   setSelectedBrand('ALL');
                   setTierFilter('ALL');
                 }}
-                className="min-h-[44px] px-5 py-2 rounded-full bg-[#EBF4FF] border-2 border-[#BFE0FA] text-[#1D63DC] font-display font-bold text-sm cursor-pointer"
+                className="min-h-[44px] px-5 py-2 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-sm cursor-pointer btn-pastel-spring"
               >
                 Tampilkan Semua Produk Kategori Ini
               </button>
@@ -979,7 +999,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 return (
                   <div key={tier} className="space-y-5">
                     <div
-                      className={`rounded-3xl border-2 ${meta.border} ${meta.headerBg} px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2`}
+                      className={`rounded-3xl border ${meta.border} ${meta.headerBg} px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-[0_10px_28px_rgba(148,163,184,0.14)]`}
                     >
                       <h2
                         className={`font-display text-base sm:text-lg font-extrabold flex items-center gap-2 ${meta.accentText}`}
@@ -987,7 +1007,9 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                         <TierBadgeIcon tier={tier} className="w-5 h-5" />
                         {meta.shortLabel}
                       </h2>
-                      <span className="text-xs sm:text-sm text-slate-600">{meta.subtitle}</span>
+                      <span className="text-xs sm:text-sm text-[#475569] font-medium">
+                        {meta.subtitle}
+                      </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-6 sm:gap-7">
                       {items.map((product, idx) => renderProductCard(product, idx))}
@@ -1003,7 +1025,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       {/* PRODUCT DETAIL MODAL */}
       {detailProduct && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="detail-modal-title"
@@ -1013,25 +1035,25 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             }
           }}
         >
-          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto border border-slate-200 shadow-xl">
-            <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.3)] animate-pastel-enter">
+            <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-6 py-3.5 sm:py-4 border-b border-sky-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
                   onClick={() => setDetailProduct(null)}
                   aria-label="Kembali ke daftar produk"
-                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 text-[#1D63DC] font-semibold text-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  className="min-h-[42px] px-3.5 py-2 rounded-full bg-white/85 hover:bg-white border border-sky-200 text-[#1E293B] font-bold text-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>Kembali</span>
                 </button>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-500 truncate">
+                  <p className="text-xs font-semibold text-[#475569] truncate">
                     {detailProduct.brand} · {CATEGORY_MAP[detailProduct.categorySlug]?.name}
                   </p>
                   <h2
                     id="detail-modal-title"
-                    className="font-display text-base sm:text-xl font-bold text-slate-900 truncate"
+                    className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] truncate"
                   >
                     {detailProduct.name}
                   </h2>
@@ -1041,19 +1063,20 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 type="button"
                 onClick={() => setDetailProduct(null)}
                 aria-label="Tutup detail produk"
-                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer shrink-0"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-start">
+            <div className="p-4 sm:p-6 space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 items-start">
                 <div className="sm:col-span-5">
                   <ProductVisual
                     categorySlug={detailProduct.categorySlug}
                     photoUrl={detailProduct.primaryPhotoUrl}
                     alt={detailProduct.name}
+                    fit="contain"
                     className="w-full aspect-square rounded-2xl border border-slate-200"
                   />
                 </div>
@@ -1085,7 +1108,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     </span>
                   </div>
 
-                  <dl className="grid grid-cols-2 gap-3 text-sm pt-2 border-t border-slate-100">
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-2 border-t border-slate-100">
                     <div>
                       <dt className="text-slate-500 text-xs">Varian</dt>
                       <dd className="font-medium text-slate-900">
@@ -1237,7 +1260,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <button
                       type="submit"
                       disabled={reviewSubmitting}
-                      className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#1D63DC] hover:bg-[#1754BE] disabled:bg-slate-300 text-white text-xs font-bold transition-colors cursor-pointer"
+                      className="min-h-[38px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] disabled:bg-slate-200 disabled:border-slate-200 text-[#1E293B] text-xs font-bold transition-all cursor-pointer btn-pastel-spring"
                     >
                       {reviewSubmitting ? 'Menyimpan...' : 'Kirim Ulasan'}
                     </button>
@@ -1274,7 +1297,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   </span>
                 </p>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
                     disabled={
@@ -1285,7 +1308,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                       onToggleSelectProduct(detailProduct);
                       setDetailProduct(null);
                     }}
-                    className="min-h-[48px] px-5 py-3 rounded-xl bg-[#EBF3FE] hover:bg-[#DCEAFE] border border-sky-200 disabled:bg-slate-200 disabled:text-slate-500 text-[#1D63DC] font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                    className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:bg-slate-200 disabled:text-slate-500 text-[#0369A1] font-bold text-sm text-center transition-all cursor-pointer btn-pastel-spring"
                   >
                     {detailProduct.stockQty <= 0
                       ? 'Stok Habis'
@@ -1302,7 +1325,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                       setDetailProduct(null);
                       onBuyProduct(target);
                     }}
-                    className="min-h-[48px] px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                    className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
                   >
                     <ShoppingBag className="w-4 h-4 shrink-0" />
                     {detailProduct.stockQty <= 0 ? 'Stok Habis' : 'Beli Sekarang'}
@@ -1314,29 +1337,29 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         </div>
       )}
 
-      {/* B.3 STICKY BOTTOM COMPARISON BAR */}
+      {/* B.3 STICKY BOTTOM COMPARISON BAR (Docked cleanly above Bottom Navigation Bar) */}
       {selectedProducts.length > 0 && (
-        <div className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg">
-          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 pr-10 flex items-center justify-between gap-3">
+        <div className="fixed inset-x-0 bottom-[calc(58px+env(safe-area-inset-bottom))] sm:bottom-16 z-30 bg-white/95 backdrop-blur-md border-t border-sky-200 text-[#1E293B] shadow-[0_-8px_24px_rgba(148,163,184,0.16)]">
+          <div className="relative max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-3 pr-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
             <TrialInfoBadge
               enabled={trialBadgeEnabled}
               featureKey="catalog_compare_bar"
               positionClass="top-2 right-2"
             />
             <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-900 truncate">
+              <p className="text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
                 {selectedProducts.length}/3 produk dipilih untuk dibandingkan
               </p>
-              <p className="text-xs text-slate-600 truncate">
+              <p className="text-[11px] sm:text-xs text-[#475569] truncate">
                 {selectedProducts.map((p) => p.name).join(' · ')}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={onResetSelection}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 text-[#1E293B] hover:bg-sky-100 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap btn-pastel-spring"
               >
                 Reset
               </button>
@@ -1344,7 +1367,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 type="button"
                 disabled={selectedProducts.length < 2}
                 onClick={onStartAIComparison}
-                className="min-h-[44px] px-4 sm:px-6 py-2 rounded-xl bg-[#1D63DC] hover:bg-[#1754BE] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[44px] px-4 sm:px-6 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(251,191,36,0.22)] btn-pastel-spring"
               >
                 <Sparkles className="w-4 h-4 shrink-0" />
                 {selectedProducts.length < 2 ? 'Pilih Min. 2 Produk' : 'BANDINGKAN DENGAN AI'}

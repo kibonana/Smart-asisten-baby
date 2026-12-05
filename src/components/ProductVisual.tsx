@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CATEGORY_MAP } from '../constants/categories';
 import type { CategorySlug } from '../types';
 
@@ -7,6 +7,7 @@ interface ProductVisualProps {
   photoUrl?: string;
   alt: string;
   className?: string;
+  fit?: 'cover' | 'contain';
 }
 
 function CategoryIllustrationSVG({ categorySlug }: { categorySlug: CategorySlug }) {
@@ -149,22 +150,29 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
   photoUrl,
   alt,
   className = '',
+  fit = 'cover',
 }) => {
   const [imgError, setImgError] = useState(false);
   const categoryImage = CATEGORY_MAP[categorySlug]?.imageUrl;
   const resolvedUrl = photoUrl?.trim() || categoryImage || '';
 
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedUrl]);
+
   if (resolvedUrl && !imgError) {
     return (
       <div
-        className={`relative overflow-hidden bg-[#F1F5F9] flex items-center justify-center ${className}`}
+        className={`relative overflow-hidden flex items-center justify-center ${
+          fit === 'contain' ? 'bg-white p-1.5 sm:p-2' : 'bg-[#F0F9FF]'
+        } ${className}`}
       >
         <img
           src={resolvedUrl}
           alt={alt}
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className="w-full h-full object-cover"
+          className={`w-full h-full ${fit === 'contain' ? 'object-contain' : 'object-cover'}`}
         />
       </div>
     );
@@ -172,7 +180,7 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
 
   return (
     <div
-      className={`relative overflow-hidden bg-gradient-to-br from-[#F0F7FD] to-[#E2EEF9] flex flex-col items-center justify-center p-4 ${className}`}
+      className={`relative overflow-hidden bg-gradient-to-br from-[#F0F9FF] via-[#F0FDF4] to-[#FFFBEB] flex flex-col items-center justify-center p-4 ${className}`}
     >
       <CategoryIllustrationSVG categorySlug={categorySlug} />
     </div>

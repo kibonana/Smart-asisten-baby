@@ -44,6 +44,25 @@ import type {
   StoreCategoryRecord,
   StorePublicInfo,
 } from '../types';
+import { isFirebaseConfigured } from './firebase';
+import {
+  createOrderInFirestore,
+  deleteProductInFirestore,
+  fetchStoreFromFirestore,
+  fetchStoreOrdersFromFirestore,
+  fetchStoreProductsFromFirestore,
+  fetchStoreReviewsFromFirestore,
+  isTrialStore,
+  markOrderPrintedInFirestore,
+  saveAppRatingInFirestore,
+  saveProductReviewInFirestore,
+  syncProductsBatchToFirestore,
+  syncStoreCredentialVerifierToFirestore,
+  updateProductInventoryInFirestore,
+  updateStoreBackgroundInFirestore,
+  upsertProductInFirestore,
+  upsertStoreInFirestore,
+} from './firestoreSync';
 
 const REPO_PREFIX = 'sba_repo_v1';
 const MAX_AI_RELEVANT_PRODUCTS = 8;
@@ -56,6 +75,22 @@ function assertValidStoreId(storeId: number): number {
     throw new Error('store_id tidak valid atau toko aktif belum dipilih.');
   }
   return numeric;
+}
+
+function isOnlineBrowser(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function isStoreSyncEligible(
+  storeId: number,
+  storeSnapshot?: StorePublicInfo | null
+): boolean {
+  if (!isFirebaseConfigured) return false;
+  if (storeId === 999901) return false;
+  if (storeSnapshot && storeSnapshot.id === storeId && isTrialStore(storeSnapshot)) {
+    return false;
+  }
+  return true;
 }
 
 function getProductsStorageKey(storeId: number): string {
@@ -389,12 +424,27 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
   ): Promise<ProductRecord[]> {
     const sid = assertValidStoreId(storeId);
     const includeInactive = options?.includeInactive ?? false;
+    const activeStore = this.getActiveStoreSnapshot();
+    const canRemote =
+      (options?.preferServer ?? true) &&
+      isOnlineBrowser() &&
+      isStoreSyncEligible(sid, activeStore);
+
+    if (canRemote) {
+      const remoteFirestore = await fetchStoreProductsFromFirestore(sid);
+      if (remoteFirestore.length > 0) {
+        const normalizedRemote = remoteFirestore.map((p) => normalizeProductEntity(p, sid));
+        await syncServerProductsToDevice(sid, normalizedRemote).catch(() => {});
+        safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedRemote);
+        buildStoreCategories(sid, normalizedRemote, false);
+        return includeInactive
+          ? normalizedRemote
+          : normalizedRemote.filter((p) => p.isActive !== false);
+      }
+    }
 
     const preferServer = options?.preferServer ?? true;
-    if (
-      preferServer &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false)
-    ) {
+    if (preferServer && isOnlineBrowser()) {
       try {
         const res = await fetch(`/api/products?storeId=${sid}`);
         if (res.ok) {
@@ -406,6 +456,9 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
             if (normalizedRemote.length > 0) {
               await syncServerProductsToDevice(sid, normalizedRemote).catch(() => {});
               safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedRemote);
+              if (isStoreSyncEligible(sid, activeStore)) {
+                void syncProductsBatchToFirestore(sid, normalizedRemote, activeStore).catch(() => {});
+              }
               return includeInactive
                 ? normalizedRemote
                 : normalizedRemote.filter((p) => p.isActive !== false);
@@ -447,10 +500,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
 
     const preferServer = options?.preferServer ?? true;
-    if (
-      preferServer &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false)
-    ) {
+    const activeStore = this.getActiveStoreSnapshot();
+    if (preferServer && isOnlineBrowser()) {
       try {
         const params = new URLSearchParams({
           storeId: String(sid),
@@ -460,14 +511,30 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         const res = await fetch(`/api/products?${params.toString()}`);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.products)) {
+          if (Array.isArray(data.products) && data.products.length > 0) {
             return (data.products as ProductRecord[]).map((p) =>
               normalizeProductEntity(p, sid)
             );
           }
         }
       } catch {
-        // Fall through to local repository
+        // Fall through to Firestore / local repository
+      }
+
+      if (isStoreSyncEligible(sid, activeStore)) {
+        const allRemote = await this.listProducts(sid, {
+          includeInactive: false,
+          preferServer: true,
+        });
+        const matchedCat = allRemote.filter((p) => p.categorySlug === categorySlug);
+        if (matchedCat.length > 0) {
+          if (options?.sessionId) {
+            await logDeviceActivity(sid, options.sessionId, 'browse_category', null, {
+              category: categorySlug,
+            });
+          }
+          return assignLocalCategoryTiers(matchedCat);
+        }
       }
     }
 
@@ -503,10 +570,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     if (!cleanQ) return [];
 
     const preferServer = options?.preferServer ?? true;
-    if (
-      preferServer &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false)
-    ) {
+    const activeStore = this.getActiveStoreSnapshot();
+    if (preferServer && isOnlineBrowser()) {
       try {
         const params = new URLSearchParams({
           storeId: String(sid),
@@ -516,14 +581,18 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         const res = await fetch(`/api/products?${params.toString()}`);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.products)) {
+          if (Array.isArray(data.products) && data.products.length > 0) {
             return (data.products as ProductRecord[]).map((p) =>
               normalizeProductEntity(p, sid)
             );
           }
         }
       } catch {
-        // Fall through to local search
+        // Fall through to Firestore / local search
+      }
+
+      if (isStoreSyncEligible(sid, activeStore)) {
+        await this.listProducts(sid, { includeInactive: false, preferServer: true });
       }
     }
 
@@ -567,6 +636,11 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
     buildStoreCategories(sid, normalizedAll, false);
+
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await upsertProductInFirestore(sid, normalized, activeStore);
+    }
     return normalized;
   }
 
@@ -582,6 +656,14 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
     buildStoreCategories(sid, normalizedAll, false);
+
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      if (localId !== normalizedReplacement.id) {
+        await deleteProductInFirestore(sid, localId);
+      }
+      await upsertProductInFirestore(sid, normalizedReplacement, activeStore);
+    }
     return normalizedReplacement;
   }
 
@@ -609,7 +691,13 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
     buildStoreCategories(sid, normalizedAll, false);
-    return normalizeProductEntity(updated, sid);
+
+    const normalizedUpdated = normalizeProductEntity(updated, sid);
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await updateProductInventoryInFirestore(sid, normalizedUpdated, activeStore);
+    }
+    return normalizedUpdated;
   }
 
   async deleteProduct(storeId: number, productId: number): Promise<boolean> {
@@ -620,6 +708,11 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
     buildStoreCategories(sid, normalizedAll, false);
+
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await deleteProductInFirestore(sid, productId);
+    }
     return true;
   }
 
@@ -671,7 +764,22 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
     const pid = Number(productId);
     if (!Number.isInteger(pid) || pid <= 0) return [];
-    return this.readAllReviewsForStore(sid).filter((r) => r.product_id === pid);
+    const localList = this.readAllReviewsForStore(sid);
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
+      const { productReviews } = await fetchStoreReviewsFromFirestore(sid);
+      if (productReviews.length > 0) {
+        const mergedMap = new Map<string, ProductReviewRecord>();
+        for (const r of localList) mergedMap.set(r.id, r);
+        for (const r of productReviews) mergedMap.set(r.id, r);
+        const mergedAll = Array.from(mergedMap.values()).sort((a, b) =>
+          String(b.created_at || '').localeCompare(String(a.created_at || ''))
+        );
+        safeWriteLocalStorageJson(getReviewsStorageKey(sid), mergedAll.slice(0, 500));
+        return mergedAll.filter((r) => r.product_id === pid);
+      }
+    }
+    return localList.filter((r) => r.product_id === pid);
   }
 
   async getProductReviewSummary(
@@ -724,6 +832,10 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const existing = this.readAllReviewsForStore(sid);
     const next = [record, ...existing].slice(0, 500);
     safeWriteLocalStorageJson(getReviewsStorageKey(sid), next);
+    const activeStore = this.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await saveProductReviewInFirestore(record, activeStore);
+    }
     return record;
   }
 
@@ -748,7 +860,12 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       const existing = this.readAllReviewsForStore(sid);
       safeWriteLocalStorageJson(getReviewsStorageKey(sid), [record, ...existing].slice(0, 500));
 
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const activeStore = this.getActiveStoreSnapshot();
+      if (isStoreSyncEligible(sid, activeStore)) {
+        await saveAppRatingInFirestore(input, activeStore);
+      }
+
+      if (isOnlineBrowser()) {
         try {
           await fetch('/api/ratings', {
             method: 'POST',
@@ -987,14 +1104,22 @@ export const dataRepository = {
     safeWriteLocalStorageJson(getOrdersStorageKey(sid), deduped);
 
     let syncedToServer = false;
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await createOrderInFirestore(sid, savedLocal, activeStore);
+      if (isOnlineBrowser()) {
+        syncedToServer = true;
+      }
+    }
+
+    if (isOnlineBrowser()) {
       try {
         const res = await fetch('/api/orders/record', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(savedLocal),
         });
-        syncedToServer = res.ok;
+        if (res.ok) syncedToServer = true;
       } catch {
         // Offline safe: local storage keeps the incoming order queued for staff
       }
@@ -1031,11 +1156,20 @@ export const dataRepository = {
     const idbOrders = await getDeviceSaleOrdersByStore(sid);
     for (const o of idbOrders) mergeOrder(o);
 
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if ((options?.preferServer ?? true) && isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
+      const fsOrders = await fetchStoreOrdersFromFirestore(sid);
+      for (const remote of fsOrders) {
+        mergeOrder(remote);
+        await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+      }
+    }
+
     const token = options?.staffToken;
     const canFetchServer =
       Boolean(token && token !== 'offline-staff' && token !== 'offline-owner') &&
       (options?.preferServer ?? true) &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false);
+      isOnlineBrowser();
 
     if (canFetchServer) {
       try {
@@ -1112,12 +1246,24 @@ export const dataRepository = {
       updated = printedRecord;
     }
 
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await markOrderPrintedInFirestore(
+        sid,
+        cleanReceipt,
+        cleanPrinter,
+        updated?.printedAt || printedAt,
+        updated || options.orderFallback,
+        activeStore
+      );
+    }
+
     const token = options.staffToken;
     if (
       token &&
       token !== 'offline-staff' &&
       token !== 'offline-owner' &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false)
+      isOnlineBrowser()
     ) {
       try {
         const res = await fetch(
@@ -1206,11 +1352,20 @@ export const dataRepository = {
     const startMs = startDate.getTime();
     const endMs = endDate.getTime();
 
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if ((options.preferServer ?? true) && isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
+      const fsOrders = await fetchStoreOrdersFromFirestore(sid);
+      for (const remote of fsOrders) {
+        mergeOrder(remote);
+        await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+      }
+    }
+
     const token = options.staffToken;
     const canFetchServer =
       Boolean(token && token !== 'offline-staff' && token !== 'offline-owner') &&
       (options.preferServer ?? true) &&
-      (typeof navigator === 'undefined' || navigator.onLine !== false);
+      isOnlineBrowser();
 
     if (canFetchServer) {
       try {
@@ -1235,7 +1390,10 @@ export const dataRepository = {
       }
     }
 
-    const filtered = Array.from(mergedMap.values())
+    const allOrders = Array.from(mergedMap.values());
+    safeWriteLocalStorageJson(getOrdersStorageKey(sid), allOrders.slice(0, 500));
+
+    const filtered = allOrders
       .filter((o) => {
         if (o.status !== 'printed') return false;
         const refMs = Date.parse(o.printedAt || o.createdAt);
@@ -1274,10 +1432,36 @@ export const dataRepository = {
     );
     return result;
   },
-  getCustomBackground: (storeId: number) => getDeviceCustomBackground(assertValidStoreId(storeId)),
-  saveCustomBackground: (storeId: number, dataUrl: string) =>
-    saveDeviceCustomBackground(assertValidStoreId(storeId), dataUrl),
-  clearCustomBackground: (storeId: number) => clearDeviceCustomBackground(assertValidStoreId(storeId)),
+  getCustomBackground: async (storeId: number) => {
+    const sid = assertValidStoreId(storeId);
+    const localBg = await getDeviceCustomBackground(sid);
+    if (localBg) return localBg;
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
+      const fsStore = await fetchStoreFromFirestore(sid);
+      if (fsStore?.customBackgroundUrl) {
+        await saveDeviceCustomBackground(sid, fsStore.customBackgroundUrl).catch(() => {});
+        return fsStore.customBackgroundUrl;
+      }
+    }
+    return '';
+  },
+  saveCustomBackground: async (storeId: number, dataUrl: string) => {
+    const sid = assertValidStoreId(storeId);
+    await saveDeviceCustomBackground(sid, dataUrl);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await updateStoreBackgroundInFirestore(sid, dataUrl, activeStore);
+    }
+  },
+  clearCustomBackground: async (storeId: number) => {
+    const sid = assertValidStoreId(storeId);
+    await clearDeviceCustomBackground(sid);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await updateStoreBackgroundInFirestore(sid, '', activeStore);
+    }
+  },
   clearTrialSession: async (trialStoreId?: number) => {
     await clearTrialDeviceSession(trialStoreId);
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -1308,11 +1492,33 @@ export const dataRepository = {
   computeDiscountedPricing: computeClientDiscountedPricing,
   updateStaffPassword: async (
     ownerToken: string,
-    newPassword: string
+    newPassword: string,
+    storeOverride?: StorePublicInfo | null
   ): Promise<{ store: StorePublicInfo; message: string }> => {
-    if (!ownerToken || ownerToken === 'offline-owner' || ownerToken === 'offline-staff') {
-      throw new Error('Ubah password pegawai toko membutuhkan koneksi server Owner.');
+    const candidateStore = storeOverride || activeAdapter.getActiveStoreSnapshot();
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Ubah password pegawai toko membutuhkan akses Menu Owner.');
     }
+
+    if (ownerToken === 'offline-owner') {
+      if (
+        !candidateStore ||
+        !isOnlineBrowser() ||
+        !isStoreSyncEligible(candidateStore.id, candidateStore)
+      ) {
+        throw new Error('Ubah password pegawai toko membutuhkan koneksi internet / server Owner.');
+      }
+      const normalized = normalizeStoreEntity(candidateStore);
+      await upsertStoreInFirestore(normalized);
+      await syncStoreCredentialVerifierToFirestore(normalized, 'staff', normalized.userId, newPassword);
+      await saveOfflineStoreVerifier(normalized, newPassword);
+      await refreshBoundStoreInfo(normalized);
+      return {
+        store: normalized,
+        message: 'Password login pegawai toko berhasil diperbarui & disinkronkan ke semua perangkat.',
+      };
+    }
+
     const res = await fetch('/api/owner/staff-password', {
       method: 'PUT',
       headers: {
@@ -1327,6 +1533,16 @@ export const dataRepository = {
     }
     const normalized = normalizeStoreEntity(data.store);
     await refreshBoundStoreInfo(normalized);
+    await saveOfflineStoreVerifier(normalized, newPassword).catch(() => {});
+    if (isStoreSyncEligible(normalized.id, normalized)) {
+      await upsertStoreInFirestore(normalized);
+      await syncStoreCredentialVerifierToFirestore(
+        normalized,
+        'staff',
+        normalized.userId,
+        newPassword
+      );
+    }
     return {
       store: normalized,
       message: data.message || 'Password login pegawai toko berhasil diperbarui.',

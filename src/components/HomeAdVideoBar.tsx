@@ -75,9 +75,9 @@ export const HomeAdVideoBar: React.FC<HomeAdVideoBarProps> = ({ videos, ariaLabe
   return (
     <div
       aria-label={ariaLabel}
-      className="w-full max-w-5xl 2xl:max-w-6xl mx-auto rounded-3xl overflow-hidden border border-sky-200/80 bg-slate-950 shadow-sm relative"
+      className="w-full max-w-5xl 2xl:max-w-7xl mx-auto rounded-3xl overflow-hidden border border-sky-200 bg-slate-950 shadow-[0_14px_36px_rgba(148,163,184,0.22)] relative animate-pastel-enter"
     >
-      <div className="relative w-full aspect-video bg-slate-950">
+      <div className="relative w-full aspect-video max-h-[75dvh] bg-slate-950 flex items-center justify-center">
         <video
           ref={videoRef}
           key={`${currentVideo.id}-${currentVideo.videoUrl}`}
@@ -86,7 +86,7 @@ export const HomeAdVideoBar: React.FC<HomeAdVideoBarProps> = ({ videos, ariaLabe
           playsInline
           loop={videos.length === 1}
           onEnded={videos.length > 1 ? handleEnded : undefined}
-          className="w-full h-full object-cover"
+          className="w-full h-full object-contain bg-black"
         />
 
         {videos.length > 1 && (

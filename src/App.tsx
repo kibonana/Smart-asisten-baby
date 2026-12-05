@@ -4,11 +4,16 @@ import {
   CheckCircle2,
   Clock,
   Home,
+  LayoutGrid,
   Loader2,
   Lock,
   LogOut,
+  Sparkles,
+  Star,
+  UserCog,
   WifiOff,
 } from 'lucide-react';
+import { AppUpdateModal } from './components/AppUpdateModal';
 import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ComparisonResultView } from './components/ComparisonResultView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
@@ -20,10 +25,10 @@ import {
   LoginBabyFaceIcon,
   NurseryBabyAvatar,
   PastelBagHeartIcon,
-  ScallopedCloudWave,
 } from './components/MockupIcons';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
+import { SalesPortalView } from './components/SalesPortalView';
 import { StaffPortalView } from './components/StaffPortalView';
 import {
   formatTrialCountdown,
@@ -31,11 +36,33 @@ import {
 } from './components/TrialInfoBadge';
 import { VideoAdInterstitialModal } from './components/VideoAdInterstitialModal';
 import { AnimatedBabyBackground } from './components/AnimatedBabyBackground';
+import {
+  CURRENT_APP_VERSION,
+  CURRENT_APP_VERSION_CODE,
+} from './config/appVersion';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
+import { isFirebaseConfigured } from './services/firebase';
 import {
+  fetchAppVersionInfoFromFirestore,
+  fetchStoreFromFirestore,
+  fetchStoreProductsFromFirestore,
+  isSafeApkDownloadUrl,
+  isTrialStore,
+  listStoresFromFirestore,
+  subscribeDeveloperAdsInFirestore,
+  subscribeStoreAdsInFirestore,
+  subscribeStoreInFirestore,
+  subscribeStoreOrdersInFirestore,
+  subscribeStoreProductsInFirestore,
+  type AppVersionInfoDoc,
+} from './services/firestoreSync';
+import {
+  clearDeviceCustomBackground,
   getHomeAdsForDevice,
   revokeDeviceMediaUrls,
+  saveDeviceCustomBackground,
+  upsertDeviceSaleOrder,
 } from './storage/deviceStoreDb';
 import { dispatchLocalStoreSync, subscribeToStoreEvents } from './utils/storeSync';
 import type {
@@ -44,6 +71,7 @@ import type {
   CustomerOrderInfo,
   HomeAdsPayload,
   ProductRecord,
+  SalesAccountRecord,
   SalesOrderRecord,
   StorePublicInfo,
 } from './types';
@@ -58,6 +86,7 @@ type AppView =
   | 'rating'
   | 'post_order_done'
   | 'staff'
+  | 'sales'
   | 'developer';
 
 function createSessionId(): string {
@@ -109,6 +138,7 @@ export default function App() {
     store: StorePublicInfo;
     token: string;
   } | null>(null);
+  const [loggedInSales, setLoggedInSales] = useState<SalesAccountRecord | null>(null);
   const [isTrialMode, setIsTrialMode] = useState(false);
   const [trialExpiresAt, setTrialExpiresAt] = useState<number | null>(null);
   const [trialRemainingSec, setTrialRemainingSec] = useState<number>(
@@ -139,6 +169,8 @@ export default function App() {
     pendingTarget?: 'catalog' | 'compare';
     pendingIntent?: BerandaFeatureIntent | null;
   } | null>(null);
+  const [availableAppUpdate, setAvailableAppUpdate] = useState<AppVersionInfoDoc | null>(null);
+  const [dismissedUpdateVersionCode, setDismissedUpdateVersionCode] = useState<number | null>(null);
 
   const syncStoreBackground = useCallback(
     async (storeId: number, preferServer = false) => {
@@ -187,13 +219,33 @@ export default function App() {
         setBarcodeBootLoading(true);
         setBarcodeBootError('');
         try {
-          const res = await fetch(`/api/stores/${barcodeStoreId}`);
-          const data = await res.json();
-          if (!res.ok || !data?.store) {
-            throw new Error(data?.error || 'Toko dari barcode ini tidak ditemukan.');
+          let resolvedBarcodeStore: StorePublicInfo | null = null;
+          let resolvedFirestoreBg = '';
+
+          try {
+            const res = await fetch(`/api/stores/${barcodeStoreId}`);
+            const data = await res.json();
+            if (res.ok && data?.store) {
+              resolvedBarcodeStore = data.store as StorePublicInfo;
+            }
+          } catch {
+            // Fall through to Firestore lookup
           }
-          const store = normalizeStoreEntity(data.store as StorePublicInfo);
-          if (store.isTrial) {
+
+          if (!resolvedBarcodeStore && isFirebaseConfigured) {
+            const fsResult = await fetchStoreFromFirestore(barcodeStoreId);
+            if (fsResult?.store) {
+              resolvedBarcodeStore = fsResult.store;
+              resolvedFirestoreBg = fsResult.customBackgroundUrl;
+            }
+          }
+
+          if (!resolvedBarcodeStore) {
+            throw new Error('Toko dari barcode ini tidak ditemukan.');
+          }
+
+          const store = normalizeStoreEntity(resolvedBarcodeStore);
+          if (isTrialStore(store)) {
             throw new Error('Fitur barcode Orderan Prioritas terkunci pada mode Trial Account.');
           }
           if (!cancelled) {
@@ -202,22 +254,36 @@ export default function App() {
 
           // Cache products locally too so consumer gets smooth browsing even if signal flickers
           try {
+            let syncedFromServer = false;
             const prodRes = await fetch(`/api/products?storeId=${store.id}`);
             if (prodRes.ok) {
               const prodData = await prodRes.json();
-              if (Array.isArray(prodData.products)) {
+              if (Array.isArray(prodData.products) && prodData.products.length > 0) {
                 await dataRepository.bindActiveStore(store, { seedFromServerIfEmpty: false });
                 await dataRepository.syncProductsSnapshot(
                   store.id,
                   prodData.products as ProductRecord[]
                 );
+                syncedFromServer = true;
+              }
+            }
+            if (!syncedFromServer && isFirebaseConfigured) {
+              const fsProducts = await fetchStoreProductsFromFirestore(store.id);
+              await dataRepository.bindActiveStore(store, { seedFromServerIfEmpty: false });
+              if (fsProducts.length > 0) {
+                await dataRepository.syncProductsSnapshot(store.id, fsProducts);
               }
             }
           } catch {
             // Keep working with whatever is cached or live fetch
           }
 
-          await syncStoreBackground(store.id, true);
+          if (resolvedFirestoreBg) {
+            await saveDeviceCustomBackground(store.id, resolvedFirestoreBg).catch(() => {});
+            if (!cancelled) setCustomBackgroundUrl(resolvedFirestoreBg);
+          } else {
+            await syncStoreBackground(store.id, true);
+          }
         } catch (err: any) {
           if (!cancelled) {
             // Offline fallback if same store was previously cached on this device
@@ -243,11 +309,12 @@ export default function App() {
       const meta = await dataRepository.getDeviceMeta().catch(() => null);
       if (cancelled) return;
       if (meta?.storeInfo) {
-        if (meta.storeInfo.isTrial) {
+        if (meta.storeInfo.isTrial || meta.storeInfo.id === 999901) {
           await dataRepository.clearTrialSession(meta.storeInfo.id).catch(() => {});
           return;
         }
         let resolvedStore = normalizeStoreEntity(meta.storeInfo);
+        let refreshedRemotely = false;
         try {
           const res = await fetch(`/api/stores/${meta.storeInfo.id}`);
           if (res.ok) {
@@ -255,10 +322,23 @@ export default function App() {
             if (data?.store) {
               resolvedStore = normalizeStoreEntity(data.store as StorePublicInfo);
               await dataRepository.refreshActiveStore(resolvedStore);
+              refreshedRemotely = true;
             }
           }
         } catch {
           // keep local device store info if offline
+        }
+        if (!refreshedRemotely && isFirebaseConfigured) {
+          const fsStore = await fetchStoreFromFirestore(meta.storeInfo.id);
+          if (fsStore?.store) {
+            resolvedStore = normalizeStoreEntity(fsStore.store);
+            await dataRepository.refreshActiveStore(resolvedStore);
+            if (fsStore.customBackgroundUrl) {
+              await saveDeviceCustomBackground(resolvedStore.id, fsStore.customBackgroundUrl).catch(
+                () => {}
+              );
+            }
+          }
         }
         if (cancelled) return;
         if (resolvedStore.isRegistered) {
@@ -336,27 +416,38 @@ export default function App() {
   }, [isBarcodeConsumerMode, selectedStore?.name]);
 
   const refreshActiveStoreFromServer = useCallback(async () => {
-    if (!selectedStore?.id) return;
+    if (!selectedStore?.id || isTrialStore(selectedStore)) return;
     try {
       const res = await fetch(`/api/stores/${selectedStore.id}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.store) {
-        const latest = normalizeStoreEntity(data.store as StorePublicInfo);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.store) {
+          const latest = normalizeStoreEntity(data.store as StorePublicInfo);
+          await dataRepository.refreshActiveStore(latest);
+          setSelectedStore(latest);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to Firestore lookup
+    }
+
+    if (isFirebaseConfigured) {
+      const fsStore = await fetchStoreFromFirestore(selectedStore.id);
+      if (fsStore?.store) {
+        const latest = normalizeStoreEntity(fsStore.store);
         await dataRepository.refreshActiveStore(latest);
         setSelectedStore(latest);
       }
-    } catch {
-      // Keep local device store info if offline
     }
-  }, [selectedStore?.id]);
+  }, [selectedStore]);
 
-  // Multi-device live SSE sync per active store_id
+  // Multi-device live SSE + Firestore real-time sync per active store_id (excluding Trial Account)
   useEffect(() => {
     const storeId = selectedStore?.id;
     if (!storeId) return;
 
-    const unsubscribe = subscribeToStoreEvents(storeId, (ev) => {
+    const unsubscribeSse = subscribeToStoreEvents(storeId, (ev) => {
       dispatchLocalStoreSync(ev.topic, ev.storeId, ev.detail);
       if (ev.topic === 'ads') {
         void loadHomeAds();
@@ -369,8 +460,116 @@ export default function App() {
       }
     });
 
-    return unsubscribe;
-  }, [selectedStore?.id, loadHomeAds, syncStoreBackground, refreshActiveStoreFromServer]);
+    if (!isFirebaseConfigured || isTrialStore(selectedStore)) {
+      return unsubscribeSse;
+    }
+
+    let lastRemoteBg: string | null = null;
+    const unsubStore = subscribeStoreInFirestore(storeId, ({ store, customBackgroundUrl: remoteBg }) => {
+      const normalized = normalizeStoreEntity(store);
+      void dataRepository.refreshActiveStore(normalized);
+      setSelectedStore((prev) => {
+        if (!prev || prev.id !== normalized.id) return normalized;
+        if (
+          prev.name === normalized.name &&
+          prev.userId === normalized.userId &&
+          prev.ownerUserId === normalized.ownerUserId &&
+          prev.isActive === normalized.isActive &&
+          prev.isSubscriptionValid === normalized.isSubscriptionValid &&
+          prev.subscriptionEndAt === normalized.subscriptionEndAt &&
+          prev.adMode === normalized.adMode &&
+          prev.adPlan === normalized.adPlan &&
+          prev.adEndAt === normalized.adEndAt &&
+          prev.isAdPackageValid === normalized.isAdPackageValid
+        ) {
+          return prev;
+        }
+        return normalized;
+      });
+
+      if (remoteBg) {
+        lastRemoteBg = remoteBg;
+        void saveDeviceCustomBackground(storeId, remoteBg).catch(() => {});
+        setCustomBackgroundUrl(remoteBg);
+      } else if (lastRemoteBg && !remoteBg) {
+        lastRemoteBg = '';
+        void clearDeviceCustomBackground(storeId).catch(() => {});
+        setCustomBackgroundUrl('');
+      }
+      dispatchLocalStoreSync('store', storeId);
+    });
+
+    let hadRemoteProducts = false;
+    const unsubProducts = subscribeStoreProductsInFirestore(storeId, (remoteProducts) => {
+      if (remoteProducts.length > 0 || hadRemoteProducts) {
+        hadRemoteProducts = true;
+        void dataRepository
+          .syncProductsSnapshot(storeId, remoteProducts)
+          .then(() => {
+            dispatchLocalStoreSync('products', storeId);
+          })
+          .catch(() => {});
+      }
+    });
+
+    const unsubOrders = subscribeStoreOrdersInFirestore(storeId, (remoteOrders) => {
+      if (remoteOrders.length === 0) return;
+      void Promise.all(
+        remoteOrders.map((order) =>
+          upsertDeviceSaleOrder({ ...order, storeId, store_id: storeId }).catch(() => null)
+        )
+      ).then(() => {
+        dispatchLocalStoreSync('orders', storeId);
+      });
+    });
+
+    const unsubStoreAds = subscribeStoreAdsInFirestore(storeId, () => {
+      void loadHomeAds();
+      dispatchLocalStoreSync('ads', storeId);
+    });
+
+    const unsubDevAds = subscribeDeveloperAdsInFirestore(() => {
+      void loadHomeAds();
+      dispatchLocalStoreSync('ads', storeId);
+    });
+
+    return () => {
+      unsubscribeSse();
+      unsubStore();
+      unsubProducts();
+      unsubOrders();
+      unsubStoreAds();
+      unsubDevAds();
+    };
+  }, [
+    selectedStore?.id,
+    selectedStore?.isTrial,
+    loadHomeAds,
+    syncStoreBackground,
+    refreshActiveStoreFromServer,
+  ]);
+
+  const checkAppUpdateFromFirestore = useCallback(async () => {
+    if (!isFirebaseConfigured || !isOnline) return;
+    try {
+      const remoteVersion = await fetchAppVersionInfoFromFirestore();
+      if (!remoteVersion) return;
+      if (
+        remoteVersion.version_code > CURRENT_APP_VERSION_CODE &&
+        isSafeApkDownloadUrl(remoteVersion.apk_download_url)
+      ) {
+        setAvailableAppUpdate(remoteVersion);
+      } else {
+        setAvailableAppUpdate(null);
+      }
+    } catch {
+      // Ignore offline/transient check errors so app startup continues smoothly
+    }
+  }, [isOnline]);
+
+  useEffect(() => {
+    void checkAppUpdateFromFirestore();
+  }, [checkAppUpdateFromFirestore]);
 
   const handleToggleSelectProduct = (product: ProductRecord) => {
     setSelectedProducts((prev) => {
@@ -557,6 +756,7 @@ export default function App() {
       setInitialDevToken(null);
       setInitialOwnerAuth(null);
       setInitialTrialAuth(null);
+      setLoggedInSales(null);
       setCustomBackgroundUrl('');
       setHomeAds(EMPTY_HOME_ADS);
       if (noticeMsg) {
@@ -586,9 +786,9 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, [isTrialMode, trialExpiresAt, handleEndTrialSession]);
 
-  // Ensure Developer view can never be accessed while Trial Mode is active
+  // Ensure Developer and Sales views can never be accessed while Trial Mode is active
   useEffect(() => {
-    if (isTrialMode && view === 'developer') {
+    if (isTrialMode && (view === 'developer' || view === 'sales')) {
       setView('landing');
     }
   }, [isTrialMode, view]);
@@ -604,108 +804,59 @@ export default function App() {
     setInitialDevToken(null);
     setInitialOwnerAuth(null);
     setInitialTrialAuth(null);
+    setLoggedInSales(null);
     setView('login');
   };
 
+  const showBottomNav =
+    view !== 'login' &&
+    view !== 'sales' &&
+    view !== 'developer' &&
+    view !== 'post_order_wait' &&
+    view !== 'post_order_done' &&
+    !(isBarcodeConsumerMode && (barcodeBootLoading || Boolean(barcodeBootError)));
+
   return (
-    <div className="relative min-h-screen flex flex-col text-slate-900">
+    <div className="relative min-h-screen flex flex-col text-[#1E293B] overflow-x-clip">
       {customBackgroundUrl ? (
         <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
           <img src={customBackgroundUrl} alt="" className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px]" />
+          <div className="absolute inset-0 bg-white/65 backdrop-blur-[1px]" />
         </div>
       ) : (
         <AnimatedBabyBackground />
       )}
 
-      {/* Top Navigation Bar (Hidden on startup login screen) */}
-      {view !== 'login' && (
-        <header className="sticky top-0 z-30 bg-gradient-to-r from-[#DCEEFF]/95 via-[#EAF5FF]/95 to-[#E1F1FF]/95 backdrop-blur-md border-b border-[#CBE4FA] shadow-[0_2px_14px_rgba(110,165,220,0.12)]">
-          <div className="w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
+      {/* Slim Pastel Top Bar (Hidden on startup login screen and dedicated Sales portal) */}
+      {view !== 'login' && view !== 'sales' && (
+        <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-sky-200/70 shadow-[0_6px_22px_rgba(148,163,184,0.14)] text-[#1E293B]">
+          <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-12 sm:h-15 2xl:h-18 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
               onClick={() => {
                 setIsPostOrderRatingFlow(false);
                 setView('landing');
               }}
-              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer shrink-0 min-w-0"
+              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-0 flex-1 md:flex-none"
             >
-              <LoginBabyFaceIcon className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-xs" />
+              <LoginBabyFaceIcon className="w-7 h-7 sm:w-9 sm:h-9 2xl:w-11 2xl:h-11 shrink-0" />
               <div className="min-w-0">
-                <span className="block font-display text-[16px] sm:text-xl font-extrabold tracking-tight text-[#16365D] whitespace-nowrap leading-tight">
-                  {isBarcodeConsumerMode && selectedStore?.name
-                    ? selectedStore.name
-                    : 'Smart Baby Assistant'}
+                <span className="block font-display text-[14px] sm:text-xl 2xl:text-2xl font-extrabold tracking-tight text-[#1E293B] truncate max-w-[160px] sm:max-w-[280px] md:max-w-none leading-tight">
+                  {isBarcodeConsumerMode && selectedStore?.name ? (
+                    selectedStore.name
+                  ) : (
+                    <>
+                      Smart Baby <span className="text-[#0284C7]">Assistant</span>
+                    </>
+                  )}
                 </span>
                 {isBarcodeConsumerMode && selectedStore?.name && (
-                  <span className="block text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap">
+                  <span className="block text-[10px] sm:text-xs font-semibold text-[#475569] truncate">
                     Smart Baby Assistant
                   </span>
                 )}
               </div>
             </button>
-
-            <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-sm font-semibold text-[#364D68] h-full">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPostOrderRatingFlow(false);
-                  setView('landing');
-                }}
-                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'landing' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
-                }`}
-              >
-                <span>Beranda</span>
-                {view === 'landing' && (
-                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCatalogIntent(null);
-                  handleGuardConsumerNav('catalog');
-                }}
-                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'catalog' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
-                }`}
-              >
-                <span>Katalog</span>
-                {view === 'catalog' && (
-                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleGuardConsumerNav('rating')}
-                className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  view === 'rating' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
-                }`}
-              >
-                <span>Penilaian</span>
-                {view === 'rating' && (
-                  <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-                )}
-              </button>
-              {!isBarcodeConsumerMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPostOrderRatingFlow(false);
-                    setView('staff');
-                  }}
-                  className={`relative h-full inline-flex items-center px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    view === 'staff' ? 'text-[#153254] font-extrabold' : 'hover:text-[#153254]'
-                  }`}
-                >
-                  <span>Pegawai</span>
-                  {view === 'staff' && (
-                    <ScallopedCloudWave className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-                  )}
-                </button>
-              )}
-            </nav>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               {isTrialMode && (
@@ -713,9 +864,9 @@ export default function App() {
                   role="timer"
                   aria-live="off"
                   title="Sisa waktu sesi Trial Account"
-                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#EDF4FF] border border-[#BBD6FA] text-[#153254] text-xs font-mono font-bold tabular-nums shrink-0"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFFBEB] border border-amber-200 text-[#1E293B] text-xs 2xl:text-sm font-mono font-bold tabular-nums shrink-0"
                 >
-                  <Clock className="w-3.5 h-3.5 text-[#1D63DC]" />
+                  <Clock className="w-3.5 h-3.5 text-amber-600" />
                   <span>Trial {formatTrialCountdown(trialRemainingSec)}</span>
                 </div>
               )}
@@ -730,10 +881,13 @@ export default function App() {
                   setCatalogIntent(null);
                   handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog');
                 }}
-                className="min-h-[40px] px-3 sm:px-4 py-1.5 rounded-full bg-gradient-to-b from-[#FFE89E] via-[#FFDC7A] to-[#FFC95B] hover:brightness-[1.03] active:scale-[0.98] border border-[#F3BD52] shadow-[0_4px_12px_rgba(245,180,65,0.30),inset_0_1.5px_0_rgba(255,255,255,0.7)] text-[#1D2D44] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] 2xl:min-h-[46px] px-2.5 sm:px-4 2xl:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] hover:brightness-[1.03] border border-amber-300/80 shadow-[0_4px_14px_rgba(253,230,138,0.42)] text-[#1E293B] text-[11px] sm:text-sm 2xl:text-base font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <PastelBagHeartIcon className="w-5 h-5 shrink-0" />
-                <span>{view === 'catalog' ? 'Beri Penilaian' : 'Belanja Sekarang'}</span>
+                <PastelBagHeartIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                <span>{view === 'catalog' ? 'Penilaian' : 'Belanja'}</span>
+                <span className="hidden sm:inline">
+                  {view === 'catalog' ? 'Toko' : 'Sekarang'}
+                </span>
               </button>
 
               {!isBarcodeConsumerMode && (
@@ -742,15 +896,15 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setView('developer')}
-                      className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full ${
+                      className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] 2xl:min-h-[42px] text-xs 2xl:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 sm:px-3 py-1.5 rounded-full border ${
                         view === 'developer'
-                          ? 'text-[#153254] bg-sky-100'
-                          : 'text-slate-500 hover:text-slate-900 hover:bg-sky-50'
+                          ? 'text-[#0369A1] bg-[#E0F2FE] border-sky-300'
+                          : 'text-[#475569] bg-sky-50/70 border-sky-200/70 hover:text-[#1E293B] hover:bg-sky-100/80'
                       }`}
                       title="Akses Pengembang (Terkunci)"
                       aria-label="Akses Pengembang"
                     >
-                      <Lock className="w-3.5 h-3.5" />
+                      <Lock className="w-3.5 h-3.5 2xl:w-4 2xl:h-4" />
                       <span className="hidden lg:inline">Pengembang</span>
                     </button>
                   )}
@@ -758,11 +912,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleLogoutToLogin}
-                    className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs font-semibold text-slate-500 hover:text-red-700 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 py-1.5 rounded-full"
+                    className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] 2xl:min-h-[42px] text-xs 2xl:text-sm font-bold text-[#475569] bg-rose-50/70 border border-rose-200/70 hover:text-rose-700 hover:bg-rose-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 sm:px-3 py-1.5 rounded-full"
                     title="Keluar ke Menu Login"
                     aria-label="Keluar ke Menu Login"
                   >
-                    <LogOut className="w-3.5 h-3.5" />
+                    <LogOut className="w-3.5 h-3.5 2xl:w-4 2xl:h-4" />
                     <span className="hidden lg:inline">Keluar</span>
                   </button>
                 </>
@@ -771,86 +925,23 @@ export default function App() {
           </div>
 
           {isTrialMode && (
-            <div className="sm:hidden flex items-center justify-center gap-1.5 px-3 py-1 bg-[#EDF4FF]/95 border-t border-[#CBE4FA] text-[11px] font-bold text-[#153254]">
-              <Clock className="w-3 h-3 text-[#1D63DC]" />
+            <div className="sm:hidden flex items-center justify-center gap-1.5 px-3 py-1 bg-[#FFFBEB] border-t border-amber-200 text-[11px] font-bold text-[#1E293B]">
+              <Clock className="w-3 h-3 text-amber-600" />
               <span>Mode Trial Account · Sisa Waktu:</span>
-              <span className="font-mono tabular-nums text-[#1D63DC]">
+              <span className="font-mono tabular-nums text-amber-800">
                 {formatTrialCountdown(trialRemainingSec)}
               </span>
             </div>
           )}
-
-          {/* Mobile Quick Navigation Strip (Matches mockup sub-header with scalloped cloud active crest) */}
-          <div className="flex md:hidden items-stretch justify-around border-t border-sky-100/80 bg-white/95 px-2 text-[13px] font-semibold text-[#2E4259]">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPostOrderRatingFlow(false);
-                setView('landing');
-              }}
-              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
-                view === 'landing' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
-              }`}
-            >
-              <span>Beranda</span>
-              {view === 'landing' && (
-                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCatalogIntent(null);
-                handleGuardConsumerNav('catalog');
-              }}
-              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
-                view === 'catalog' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
-              }`}
-            >
-              <span>Katalog</span>
-              {view === 'catalog' && (
-                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleGuardConsumerNav('rating')}
-              className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
-                view === 'rating' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
-              }`}
-            >
-              <span>Penilaian</span>
-              {view === 'rating' && (
-                <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-              )}
-            </button>
-            {!isBarcodeConsumerMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPostOrderRatingFlow(false);
-                  setView('staff');
-                }}
-                className={`relative flex-1 min-h-[44px] flex items-center justify-center cursor-pointer transition-colors ${
-                  view === 'staff' ? 'text-[#132B47] font-extrabold' : 'hover:text-[#132B47]'
-                }`}
-              >
-                <span>Pegawai</span>
-                {view === 'staff' && (
-                  <ScallopedCloudWave className="absolute bottom-0 left-1/2 -translate-x-1/2 w-20 h-3 pointer-events-none" />
-                )}
-              </button>
-            )}
-          </div>
         </header>
       )}
 
       {!isOnline && (
         <div
           role="status"
-          className="relative z-20 bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-medium text-amber-900 flex items-center justify-center gap-2"
+          className="relative z-20 bg-[#FEF3C7] border-b border-amber-300 px-4 py-2 text-center text-xs font-bold text-[#1E293B] flex items-center justify-center gap-2"
         >
-          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
           <span>
             Mode Offline: Data katalog &amp; iklan lokal perangkat tetap dapat dibuka. Sambungkan
             internet untuk memakai analisis AI.
@@ -858,7 +949,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="relative z-10 flex-1">
+      <div className={`relative z-10 flex-1 ${showBottomNav ? 'pb-20 sm:pb-24' : ''}`}>
         {view === 'login' && !isBarcodeConsumerMode && (
           <InitialLoginView
             isOnline={isOnline}
@@ -866,6 +957,7 @@ export default function App() {
             onClearSessionNotice={() => setLoginNotice('')}
             onStoreLoginSuccess={(store, role, token) => {
               const normalizedStore = normalizeStoreEntity(store);
+              setLoggedInSales(null);
               setSelectedStore(normalizedStore);
               setSelectedProducts([]);
               setCartItems([]);
@@ -902,28 +994,45 @@ export default function App() {
               setIsTrialMode(false);
               setTrialExpiresAt(null);
               setInitialTrialAuth(null);
+              setLoggedInSales(null);
               setInitialDevToken(token);
               setInitialOwnerAuth(null);
               setView('developer');
+            }}
+            onSalesLoginSuccess={(sales) => {
+              setIsTrialMode(false);
+              setTrialExpiresAt(null);
+              setInitialTrialAuth(null);
+              setInitialDevToken(null);
+              setInitialOwnerAuth(null);
+              setSelectedStore(null);
+              setSelectedProducts([]);
+              setCartItems([]);
+              setCustomerOrderInfo(null);
+              setLoginNotice('');
+              setLoggedInSales(sales);
+              setView('sales');
             }}
           />
         )}
 
         {isBarcodeConsumerMode && barcodeBootLoading && (
           <main className="max-w-md mx-auto px-4 py-16 text-center space-y-3">
-            <Loader2 className="w-8 h-8 text-[#1D63DC] animate-spin mx-auto" />
-            <p className="text-sm font-medium text-slate-700">Membuka katalog toko...</p>
+            <div className="bg-white/90 rounded-3xl border border-sky-200 p-6 shadow-[0_14px_36px_rgba(148,163,184,0.18)] space-y-3">
+              <Loader2 className="w-8 h-8 text-[#0284C7] animate-spin mx-auto" />
+              <p className="text-sm font-bold text-[#1E293B]">Membuka katalog toko...</p>
+            </div>
           </main>
         )}
 
         {isBarcodeConsumerMode && !barcodeBootLoading && barcodeBootError && (
           <main className="max-w-md mx-auto px-4 py-16">
-            <div className="bg-white rounded-3xl border border-red-200 p-6 text-center space-y-3 shadow-sm">
-              <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
-              <h1 className="font-display text-lg font-bold text-slate-900">
+            <div className="bg-white rounded-3xl border border-rose-200 p-6 text-center space-y-3 shadow-[0_18px_45px_rgba(148,163,184,0.2)]">
+              <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
+              <h1 className="font-display text-lg font-bold text-[#1E293B]">
                 Toko Tidak Dapat Dibuka
               </h1>
-              <p className="text-sm text-slate-600">{barcodeBootError}</p>
+              <p className="text-sm text-[#475569]">{barcodeBootError}</p>
             </div>
           </main>
         )}
@@ -1004,38 +1113,36 @@ export default function App() {
         )}
 
         {view === 'post_order_wait' && selectedStore && (
-          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-            <section className="rounded-[34px] bg-white/95 border-2 border-[#CBE4FA] p-3 shadow-[0_16px_42px_rgba(120,170,220,0.22)]">
-              <div className="rounded-[26px] border-2 border-dashed border-[#B7D7F2] bg-gradient-to-b from-[#F4FAFF] via-white to-[#FFF7F3] px-6 py-10 sm:px-10 sm:py-12 text-center space-y-6">
-                <NurseryBabyAvatar className="w-20 h-20 mx-auto drop-shadow-xs" />
+          <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-16 2xl:py-20">
+            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-11 2xl:p-14 shadow-[0_20px_50px_rgba(148,163,184,0.22)] text-center space-y-6">
+              <NurseryBabyAvatar className="w-16 h-16 sm:w-20 sm:h-20 2xl:w-24 2xl:h-24 mx-auto" />
 
-                <div className="space-y-2">
-                  <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    Orderan Berhasil Dikirim ke {selectedStore.name}
-                  </p>
-                  <h1
-                    className="font-display text-xl sm:text-2xl font-extrabold text-[#16365D] leading-snug max-w-lg mx-auto"
-                    style={{ textWrap: 'balance' }}
-                  >
-                    Sambil menunggu orderan kamu di siapkan, bantu rating aplikasi ini yuk.
-                  </h1>
-                </div>
+              <div className="space-y-2.5">
+                <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-bold max-w-full break-words">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Orderan Berhasil Dikirim ke {selectedStore.name}</span>
+                </p>
+                <h1
+                  className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B] leading-snug max-w-lg 2xl:max-w-xl mx-auto"
+                  style={{ textWrap: 'balance' }}
+                >
+                  Sambil menunggu orderan kamu di siapkan, bantu rating aplikasi ini yuk.
+                </h1>
+              </div>
 
-                <div className="flex flex-col items-center gap-2">
-                  <div
-                    role="timer"
-                    aria-live="polite"
-                    className="w-24 h-24 rounded-full bg-gradient-to-b from-[#FFE89E] via-[#FFDC7A] to-[#FFC95B] border-2 border-[#F3BD52] shadow-[0_10px_24px_rgba(245,180,65,0.32)] flex items-center justify-center"
-                  >
-                    <span className="font-display text-4xl font-black text-[#1D2D44] tabular-nums">
-                      {postOrderWaitSec}
-                    </span>
-                  </div>
-                  <p className="text-xs font-semibold text-slate-500">
-                    Menuju halaman rating dalam {postOrderWaitSec} detik...
-                  </p>
+              <div className="flex flex-col items-center gap-2.5">
+                <div
+                  role="timer"
+                  aria-live="polite"
+                  className="w-20 h-20 sm:w-24 sm:h-24 2xl:w-28 2xl:h-28 rounded-full bg-gradient-to-b from-[#FEF08A] via-[#FDE68A] to-[#FDE047] border border-amber-300 shadow-[0_12px_28px_rgba(253,230,138,0.55)] flex items-center justify-center"
+                >
+                  <span className="font-display text-3xl sm:text-4xl 2xl:text-5xl font-black text-[#1E293B] tabular-nums">
+                    {postOrderWaitSec}
+                  </span>
                 </div>
+                <p className="text-xs sm:text-sm text-[#475569] font-semibold">
+                  Menuju halaman rating dalam {postOrderWaitSec} detik...
+                </p>
               </div>
             </section>
           </main>
@@ -1067,34 +1174,32 @@ export default function App() {
         )}
 
         {view === 'post_order_done' && selectedStore && (
-          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-            <section className="rounded-[34px] bg-white/95 border-2 border-[#BFE4D3] p-3 shadow-[0_16px_42px_rgba(64,155,120,0.18)]">
-              <div className="rounded-[26px] border-2 border-dashed border-[#A7DEC3] bg-gradient-to-b from-[#F2FCF7] via-white to-[#F7FBFF] px-6 py-10 sm:px-10 sm:py-12 text-center space-y-6">
-                <div className="w-20 h-20 rounded-full bg-gradient-to-b from-[#DDF8EB] to-[#C2F0DA] border-2 border-[#98DFBE] flex items-center justify-center mx-auto shadow-xs">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-700" />
-                </div>
-
-                <div className="space-y-3">
-                  <h1
-                    className="font-display text-2xl sm:text-3xl font-extrabold text-[#16365D] leading-snug max-w-lg mx-auto"
-                    style={{ textWrap: 'balance' }}
-                  >
-                    Jika orderan sudah siap, nanti akan di infokan oleh kasir.
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-500 tabular-nums">
-                    Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleResetKioskSession}
-                  className="min-h-[48px] px-7 py-3 rounded-full bg-gradient-to-b from-[#5FA0F3] to-[#2F78E6] hover:brightness-[1.03] text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(47,120,230,0.28)]"
-                >
-                  <Home className="w-4 h-4 shrink-0" />
-                  <span>Kembali ke Beranda</span>
-                </button>
+          <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-16 2xl:py-20">
+            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-11 2xl:p-14 shadow-[0_20px_50px_rgba(148,163,184,0.22)] text-center space-y-6">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 2xl:w-24 2xl:h-24 rounded-full bg-gradient-to-b from-[#E0F2FE] to-[#A7F3D0] border border-sky-200 flex items-center justify-center mx-auto shadow-xs">
+                <CheckCircle2 className="w-8 h-8 sm:w-10 sm:h-10 2xl:w-12 2xl:h-12 text-[#059669]" />
               </div>
+
+              <div className="space-y-3">
+                <h1
+                  className="font-display text-xl sm:text-3xl 2xl:text-4xl font-extrabold text-[#1E293B] leading-snug max-w-lg 2xl:max-w-xl mx-auto"
+                  style={{ textWrap: 'balance' }}
+                >
+                  Jika orderan sudah siap, nanti akan di infokan oleh kasir.
+                </h1>
+                <p className="text-xs sm:text-sm 2xl:text-base text-[#475569] tabular-nums">
+                  Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetKioskSession}
+                className="btn-pastel-spring min-h-[48px] 2xl:min-h-[54px] px-7 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-display font-extrabold text-sm 2xl:text-base inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_10px_24px_rgba(125,211,252,0.3)]"
+              >
+                <Home className="w-4 h-4 shrink-0" />
+                <span>Kembali ke Beranda</span>
+              </button>
             </section>
           </main>
         )}
@@ -1104,7 +1209,7 @@ export default function App() {
           selectedStore.isSubscriptionValid &&
           (view === 'catalog' || view === 'compare' || view === 'checkout' || view === 'rating') && (
             <div
-              className={`w-full max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 mt-2 ${
+              className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 mt-2 ${
                 view === 'catalog' && selectedProducts.length > 0 ? 'pb-28' : 'pb-8'
               }`}
             >
@@ -1174,15 +1279,22 @@ export default function App() {
               await refreshActiveStoreFromServer();
               if (!newlyRegisteredStore && (!selectedStore || !selectedStore.isRegistered)) {
                 try {
+                  let active: StorePublicInfo | undefined;
                   const res = await fetch('/api/stores');
                   if (res.ok) {
                     const data = await res.json();
                     const list = (data?.stores || []) as StorePublicInfo[];
-                    const active = list.find((s) => s.isRegistered && s.isSubscriptionValid);
-                    if (active) {
-                      const bound = await dataRepository.bindActiveStore(active, { seedFromServerIfEmpty: true });
-                      setSelectedStore(bound);
-                    }
+                    active = list.find((s) => s.isRegistered && s.isSubscriptionValid);
+                  }
+                  if (!active && isFirebaseConfigured) {
+                    const fsStores = await listStoresFromFirestore();
+                    active = fsStores.find((s) => s.isRegistered && s.isSubscriptionValid);
+                  }
+                  if (active) {
+                    const bound = await dataRepository.bindActiveStore(active, {
+                      seedFromServerIfEmpty: true,
+                    });
+                    setSelectedStore(bound);
                   }
                 } catch {
                   // ignore offline error
@@ -1190,9 +1302,118 @@ export default function App() {
               }
             }}
             onAdsChanged={loadHomeAds}
+            onAppVersionUpdated={() => {
+              setDismissedUpdateVersionCode(null);
+              void checkAppUpdateFromFirestore();
+            }}
+          />
+        )}
+
+        {view === 'sales' && loggedInSales && !isBarcodeConsumerMode && !isTrialMode && (
+          <SalesPortalView
+            salesAccount={loggedInSales}
+            isOnline={isOnline}
+            onLogoutSales={() => {
+              setLoggedInSales(null);
+              setView('login');
+            }}
           />
         )}
       </div>
+
+      {/* Bottom Navigation Bar (Accessible across mobile, tablet, desktop & Smart TV) */}
+      {showBottomNav && (
+        <nav
+          aria-label="Navigasi Utama"
+          className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-sky-200/80 shadow-[0_-8px_28px_rgba(148,163,184,0.16)] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div
+            className={`max-w-3xl mx-auto px-1.5 sm:px-4 h-[58px] sm:h-16 grid ${
+              isBarcodeConsumerMode ? 'grid-cols-4' : 'grid-cols-5'
+            } items-center gap-1`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setIsPostOrderRatingFlow(false);
+                setView('landing');
+              }}
+              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                view === 'landing'
+                  ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs'
+                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold'
+              }`}
+            >
+              <Home className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Beranda</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCatalogIntent(null);
+                handleGuardConsumerNav('catalog');
+              }}
+              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                (view === 'catalog' && catalogIntent !== 'ai_search') ||
+                view === 'compare' ||
+                view === 'checkout'
+                  ? 'bg-[#D1FAE5] text-[#047857] font-extrabold shadow-xs'
+                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-emerald-50/70 font-semibold'
+              }`}
+            >
+              <LayoutGrid className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Katalog</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openConsumerMenuWithAd('catalog', 'ai_search')}
+              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                view === 'catalog' && catalogIntent === 'ai_search'
+                  ? 'bg-[#FEF3C7] text-[#92400E] font-extrabold shadow-xs'
+                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-amber-50/70 font-semibold'
+              }`}
+            >
+              <Sparkles className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+                Pencarian AI
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleGuardConsumerNav('rating')}
+              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                view === 'rating'
+                  ? 'bg-[#FFEDD5] text-[#C2410C] font-extrabold shadow-xs'
+                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-orange-50/70 font-semibold'
+              }`}
+            >
+              <Star className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Penilaian</span>
+            </button>
+
+            {!isBarcodeConsumerMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPostOrderRatingFlow(false);
+                  setView('staff');
+                }}
+                className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+                  view === 'staff'
+                    ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs'
+                    : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold'
+                }`}
+              >
+                <UserCog className="w-5 h-5 shrink-0" />
+                <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Pegawai</span>
+              </button>
+            )}
+          </div>
+        </nav>
+      )}
 
       {adInterstitial?.open && (
         <VideoAdInterstitialModal
@@ -1203,6 +1424,20 @@ export default function App() {
           onComplete={handleAdInterstitialComplete}
         />
       )}
+
+      {availableAppUpdate &&
+        (availableAppUpdate.force_update ||
+          dismissedUpdateVersionCode !== availableAppUpdate.version_code) && (
+          <AppUpdateModal
+            open={true}
+            versionInfo={availableAppUpdate}
+            currentVersion={CURRENT_APP_VERSION}
+            currentVersionCode={CURRENT_APP_VERSION_CODE}
+            onDismissLater={() =>
+              setDismissedUpdateVersionCode(availableAppUpdate.version_code)
+            }
+          />
+        )}
     </div>
   );
 }
