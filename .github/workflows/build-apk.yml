@@ -50,10 +50,24 @@ jobs:
           fi
 
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0"
 
           if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
-            npx cap init "Smart Baby Assistant" "com.smartbaby.assistant" --web-dir="dist"
+            cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.smartbaby.assistant",
+            "appName": "Smart Baby Assistant",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
           fi
 
           if [ ! -d "android" ]; then
@@ -61,6 +75,15 @@ jobs:
           fi
 
           printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
+
+          cat << 'EOF' > android/gradle.properties
+          org.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8
+          org.gradle.daemon=false
+          org.gradle.parallel=false
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
           npx cap sync android
 
       - name: Build Debug APK
@@ -68,7 +91,7 @@ jobs:
           set -e
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon --console=plain
 
       - name: Upload APK artifact
         if: always()
