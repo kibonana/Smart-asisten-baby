@@ -24,21 +24,30 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install dependencies
         run: npm install
 
       - name: Build web app
         run: npm run build
 
-      - name: Sync Capacitor Android
+      - name: Prepare Android SDK & Capacitor
         run: |
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
+            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+            unzip -qo /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
           if [ ! -d "android" ]; then
             npx cap init "Smart Baby Assistant" "com.smartbaby.assistant" --web-dir=dist || true
             npx cap add android
           fi
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           npx cap sync android
 
       - name: Build Debug APK
@@ -52,4 +61,3 @@ jobs:
         with:
           name: SmartBabyAssistant-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
-               
