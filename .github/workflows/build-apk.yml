@@ -17,7 +17,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -26,7 +25,14 @@ jobs:
           java-version: "17"
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: |
+          set -e
+          if [ -f "package-lock.json" ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Build web app
         run: npm run build
@@ -50,13 +56,11 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-          WEB_DIR="dist"
-          if [ ! -d "dist" ] && [ -d "build" ]; then
-            WEB_DIR="build"
+          if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
+            npx cap init "Smart Baby Assistant" "com.smartbaby.assistant" --web-dir="dist"
           fi
 
           if [ ! -d "android" ]; then
-            npx cap init "Smart Baby Assistant" "com.smartbaby.assistant" --web-dir="$WEB_DIR" || true
             npx cap add android
           fi
 
