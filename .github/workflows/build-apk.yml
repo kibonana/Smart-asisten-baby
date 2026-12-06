@@ -26,9 +26,6 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
-          build-tools: "34.0.0"
 
       - name: Install dependencies & Capacitor
         run: |
@@ -44,11 +41,33 @@ jobs:
             cp -r build dist
           fi
 
-      - name: Init & sync Capacitor Android
+      - name: Prepare SDK packages & Capacitor Android
         run: |
           set -e
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0"
+
           if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
-            npx cap init "Smart Baby Assistant" "com.smartbaby.assistant" --web-dir="dist"
+            cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.smartbaby.assistant",
+            "appName": "Smart Baby Assistant",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https",
+              "cleartext": true
+            }
+          }
+          EOF
           fi
 
           if [ ! -d "android" ]; then
@@ -73,9 +92,17 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --console=plain --stacktrace
 
+      - name: Collect APK output
+        run: |
+          set -e
+          mkdir -p apk-output
+          find android -type f -name "*.apk" -exec cp {} apk-output/ \;
+          ls -lh apk-output/
+
       - name: Upload APK artifact
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: SmartBabyAssistant-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: apk-output/*.apk
+          if-no-files-found: ignore
