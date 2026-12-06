@@ -27,33 +27,15 @@ jobs:
       - name: Install dependencies & Capacitor
         run: |
           set -e
-          npm install --legacy-peer-deps --no-audit --no-fund || (
-            rm -rf node_modules package-lock.json
-            npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
-          )
+          npm install --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Build web app
         run: |
-          npm run build || true
+          set -e
+          npm run build
           if [ ! -d "dist" ] && [ -d "build" ]; then
             cp -r build dist
-          fi
-          if [ ! -d "dist" ]; then
-            mkdir -p dist
-            cat << 'EOF' > dist/index.html
-          <!doctype html>
-          <html>
-            <head>
-              <meta charset="UTF-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>Smart Baby Assistant</title>
-            </head>
-            <body>
-              <div id="root">Smart Baby Assistant</div>
-            </body>
-          </html>
-          EOF
           fi
 
       - name: Prepare Android SDK & Capacitor
@@ -76,9 +58,7 @@ jobs:
           sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-34" \
-            "platforms;android-35" \
-            "build-tools;34.0.0" \
-            "build-tools;35.0.0"
+            "build-tools;34.0.0"
 
           if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
             cat << 'EOF' > capacitor.config.json
@@ -101,8 +81,9 @@ jobs:
           printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
 
           cat << 'EOF' > android/gradle.properties
-          org.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8
           org.gradle.daemon=false
+          org.gradle.parallel=false
           android.useAndroidX=true
           android.enableJetifier=true
           EOF
@@ -114,7 +95,11 @@ jobs:
           set -e
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --console=plain --stacktrace
+          ./gradlew assembleDebug --no-daemon --console=plain || {
+            echo "=== RINGKASAN ERROR GRADLE ==="
+            ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | grep -E "FAILURE:|Execution failed|Caused by:|error:|> Task .* FAILED" | tail -n 25
+            exit 1
+          }
 
       - name: Collect APK output
         run: |
