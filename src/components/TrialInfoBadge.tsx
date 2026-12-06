@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { HelpCircle, Sparkles, X } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 
 export const TRIAL_SESSION_DURATION_MS = 15 * 60 * 1000;
 
@@ -235,16 +236,92 @@ interface TrialInfoBadgeProps {
   positionClass?: string;
 }
 
+const GUIDE_TO_I18N_KEY: Partial<Record<TrialFeatureKey, string>> = {
+  consumer_shop: 'landing_consumer',
+  priority_order: 'landing_priority_order',
+  staff_portal: 'landing_staff',
+  catalog_search: 'catalog_search',
+  catalog_categories: 'catalog_categories',
+  catalog_compare_bar: 'catalog_compare_bar',
+  compare_priority: 'compare_tiers',
+  compare_result: 'compare_buy_now',
+  rating_card: 'rating_smileys',
+  staff_printer: 'staff_printer_bar',
+  staff_products: 'staff_tab_products',
+  staff_inventory: 'staff_tab_inventory',
+  staff_incoming_orders: 'staff_tab_orders',
+  staff_order_history: 'staff_tab_history',
+  staff_owner: 'staff_tab_owner_dash',
+  staff_ads: 'staff_tab_ads',
+  staff_background: 'staff_tab_customize',
+  staff_ai_helper: 'staff_ai_helper',
+  staff_backup: 'staff_backup',
+};
+
+const TRIAL_UI_LABELS = {
+  id: {
+    guidePrefix: 'Panduan:',
+    guideAria: 'Panduan fitur',
+    headerBadge: 'Panduan Fitur · Mode Trial',
+    closeAria: 'Tutup panduan fitur',
+    funcTitle: 'Fungsi Fitur',
+    howTitle: 'Cara Memakai',
+    okBtn: 'Mengerti',
+  },
+  zh: {
+    guidePrefix: '功能说明：',
+    guideAria: '功能指南',
+    headerBadge: '功能指南 · 试用模式',
+    closeAria: '关闭功能指南',
+    funcTitle: '功能说明',
+    howTitle: '使用方式',
+    okBtn: '我知道了',
+  },
+  en: {
+    guidePrefix: 'Guide:',
+    guideAria: 'Feature guide',
+    headerBadge: 'Feature Guide · Trial Mode',
+    closeAria: 'Close feature guide',
+    funcTitle: 'How It Helps',
+    howTitle: 'How to Use',
+    okBtn: 'Got It',
+  },
+  pt: {
+    guidePrefix: 'Guia:',
+    guideAria: 'Guia da funcionalidade',
+    headerBadge: 'Guia · Modo Trial',
+    closeAria: 'Fechar guia',
+    funcTitle: 'Para Que Serve',
+    howTitle: 'Como Utilizar',
+    okBtn: 'Entendi',
+  },
+  ms: {
+    guidePrefix: 'Panduan:',
+    guideAria: 'Panduan ciri',
+    headerBadge: 'Panduan Ciri · Mod Percubaan',
+    closeAria: 'Tutup panduan ciri',
+    funcTitle: 'Fungsi Ciri',
+    howTitle: 'Cara Guna',
+    okBtn: 'Faham',
+  },
+} as const;
+
 export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
   enabled = false,
   featureKey,
   positionClass = 'top-2 right-2',
 }) => {
+  const { language, getTrialGuide } = useI18n();
   const [open, setOpen] = useState(false);
 
   if (!enabled) return null;
 
-  const guide = TRIAL_FEATURE_GUIDES[featureKey];
+  const baseGuide = TRIAL_FEATURE_GUIDES[featureKey];
+  const mappedKey = GUIDE_TO_I18N_KEY[featureKey] || featureKey;
+  const localizedGuide = language !== 'id' ? getTrialGuide(mappedKey) : null;
+  const ui = TRIAL_UI_LABELS[language] || TRIAL_UI_LABELS.id;
+  const displayTitle = localizedGuide?.title || baseGuide.title;
+  const displayFungsi = localizedGuide?.description || baseGuide.fungsi;
 
   return (
     <>
@@ -255,8 +332,8 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
           e.stopPropagation();
           setOpen(true);
         }}
-        title={`Panduan: ${guide.title}`}
-        aria-label={`Panduan fitur ${guide.title}`}
+        title={`${ui.guidePrefix} ${displayTitle}`}
+        aria-label={`${ui.guideAria} ${displayTitle}`}
         className={`absolute ${positionClass} z-30 w-6 h-6 rounded-full bg-white hover:bg-[#E0F2FE] border-2 border-[#7DD3FC] text-[#0369A1] shadow-[0_3px_10px_rgba(125,211,252,0.4)] flex items-center justify-center text-[11px] font-display font-black leading-none cursor-pointer transition-transform hover:scale-110 active:scale-95`}
       >
         i
@@ -287,13 +364,13 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-[#0369A1]">
-                    Panduan Fitur · Mode Trial
+                    {ui.headerBadge}
                   </p>
                   <h3
                     id={`trial-guide-title-${featureKey}`}
                     className="font-display text-base font-extrabold text-[#1E293B] truncate"
                   >
-                    {guide.title}
+                    {displayTitle}
                   </h3>
                 </div>
               </div>
@@ -304,7 +381,7 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                   e.stopPropagation();
                   setOpen(false);
                 }}
-                aria-label="Tutup panduan fitur"
+                aria-label={ui.closeAria}
                 className="w-9 h-9 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
               >
                 <X className="w-4 h-4" />
@@ -315,15 +392,17 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
               <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-3.5 space-y-1">
                 <p className="text-xs font-extrabold text-[#0369A1] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
-                  Fungsi Fitur
+                  {ui.funcTitle}
                 </p>
-                <p className="text-[#475569] leading-relaxed text-[13px]">{guide.fungsi}</p>
+                <p className="text-[#475569] leading-relaxed text-[13px]">{displayFungsi}</p>
               </div>
 
-              <div className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 space-y-1">
-                <p className="text-xs font-extrabold text-[#92400E]">Cara Memakai</p>
-                <p className="text-[#475569] leading-relaxed text-[13px]">{guide.caraPakai}</p>
-              </div>
+              {language === 'id' && (
+                <div className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 space-y-1">
+                  <p className="text-xs font-extrabold text-[#92400E]">{ui.howTitle}</p>
+                  <p className="text-[#475569] leading-relaxed text-[13px]">{baseGuide.caraPakai}</p>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -334,7 +413,7 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                 }}
                 className="w-full min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-display font-bold text-sm cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.3)] btn-pastel-spring"
               >
-                Mengerti
+                {ui.okBtn}
               </button>
             </div>
           </div>

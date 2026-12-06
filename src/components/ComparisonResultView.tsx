@@ -12,11 +12,239 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { formatRupiah, QUICK_PRIORITIES } from '../constants/categories';
+import { useI18n } from '../i18n/I18nContext';
+import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
 import type { AIComparisonResult, ProductRecord, StorePublicInfo } from '../types';
 import { PriorityIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
 import { TrialInfoBadge } from './TrialInfoBadge';
+
+const COMPARE_COPY: Record<
+  AppLanguage,
+  {
+    defaultHeadline: string;
+    standardSize: string;
+    offlineErr: string;
+    minTwoErr: string;
+    aiHttpErr: string;
+    aiIncompleteErr: string;
+    aiTimeoutErr: string;
+    aiFailErr: string;
+    backToCatalog: string;
+    title: string;
+    subtitle: string;
+    rateBtn: string;
+    removeFromCompare: string;
+    priorityTitle: string;
+    prioritySubtitle: string;
+    customNeedPlaceholder: string;
+    analyzingBtn: string;
+    recommendBtn: string;
+    loadingTitle: string;
+    loadingSubtitle: string;
+    retryBtn: string;
+    mainRecBadge: string;
+    outOfStock: string;
+    buyRecommended: string;
+    healthNoticeTitle: string;
+    healthNoticeFallback: string;
+    keyDiffTitle: string;
+    aiPriceTitle: string;
+    breakdownTitle: string;
+    compSpecsTitle: string;
+    prosTitle: string;
+    consTitle: string;
+    suitabilityTitle: string;
+    missingInfoTitle: string;
+  }
+> = {
+  id: {
+    defaultHeadline: 'Hasil Perbandingan Produk',
+    standardSize: 'Standar',
+    offlineErr: 'Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.',
+    minTwoErr: 'Pilih minimal 2 produk aktif dengan stok tersedia pada toko ini untuk dibandingkan oleh AI.',
+    aiHttpErr: 'Layanan Cloudflare Workers AI gagal merespons (HTTP {{status}}). Silakan coba lagi.',
+    aiIncompleteErr: 'Respons perbandingan AI tidak lengkap. Silakan coba lagi.',
+    aiTimeoutErr: 'Permintaan ke layanan Cloudflare Workers AI melebihi batas waktu. Silakan coba lagi.',
+    aiFailErr: 'Gagal menjalankan analisis AI.',
+    backToCatalog: 'Kembali ke Katalog',
+    title: 'Hasil Rekomendasi & Perbandingan AI',
+    subtitle: 'Membandingkan {{count}} produk pilihan berdasarkan data terverifikasi toko',
+    rateBtn: 'Selesai & Beri Penilaian',
+    removeFromCompare: 'Hapus dari perbandingan',
+    priorityTitle: 'Apa yang paling penting untuk Anda?',
+    prioritySubtitle: 'Pilih prioritas atau tulis kondisi bayi agar AI memberikan rekomendasi paling cocok.',
+    customNeedPlaceholder: 'Contoh: Bayi usia 3 bulan sering kembung, atau kulit mudah ruam...',
+    analyzingBtn: 'Menganalisis...',
+    recommendBtn: 'Rekomendasikan untuk Saya →',
+    loadingTitle: 'AI sedang membandingkan produk secara objektif...',
+    loadingSubtitle: 'Membaca komposisi, ukuran, harga toko, manfaat, dan kecocokan dengan kebutuhan Anda.',
+    retryBtn: 'Coba Lagi',
+    mainRecBadge: 'Rekomendasi Utama',
+    outOfStock: 'Stok Habis',
+    buyRecommended: 'Beli Produk Rekomendasi',
+    healthNoticeTitle: 'Konsultasi Tenaga Kesehatan',
+    healthNoticeFallback:
+      'Untuk kondisi alergi, penyakit, keluhan pencernaan, atau pemilihan susu bayi berdasarkan kondisi medis, silakan berkonsultasi terlebih dahulu dengan dokter anak atau tenaga kesehatan.',
+    keyDiffTitle: 'Perbandingan Singkat & Perbedaan Utama',
+    aiPriceTitle: 'Kesimpulan AI & Harga/Ukuran',
+    breakdownTitle: 'Rincian Perbandingan per Produk',
+    compSpecsTitle: 'Komposisi / Spesifikasi',
+    prosTitle: 'Manfaat & Keunggulan',
+    consTitle: 'Kekurangan / Keterbatasan',
+    suitabilityTitle: 'Kecocokan Kebutuhan',
+    missingInfoTitle: 'Catatan Ketersediaan Informasi',
+  },
+  zh: {
+    defaultHeadline: '产品对比结果',
+    standardSize: '标准',
+    offlineErr: '设备当前处于离线状态。请检查网络连接后再试。',
+    minTwoErr: '请至少选择 2 件本店有现货的在售商品进行 AI 对比。',
+    aiHttpErr: 'AI 服务响应失败 (HTTP {{status}})。请重试。',
+    aiIncompleteErr: 'AI 对比响应不完整，请重试。',
+    aiTimeoutErr: 'AI 服务请求超时，请重试。',
+    aiFailErr: '运行 AI 分析失败。',
+    backToCatalog: '返回目录',
+    title: 'AI 智能推荐与对比结果',
+    subtitle: '基于门店已验证数据对比您选择的 {{count}} 件商品',
+    rateBtn: '完成并评分',
+    removeFromCompare: '移出对比',
+    priorityTitle: '您最看重哪些方面？',
+    prioritySubtitle: '选择优先需求或填写宝宝情况，让 AI 为您提供最合适的推荐。',
+    customNeedPlaceholder: '例如：3个月宝宝容易胀气，或皮肤易发红疹...',
+    analyzingBtn: '分析中...',
+    recommendBtn: '为我推荐 →',
+    loadingTitle: 'AI 正在客观对比产品...',
+    loadingSubtitle: '正在分析成分、规格、门店价格、功效与宝宝需求匹配度。',
+    retryBtn: '重试',
+    mainRecBadge: '首选推荐',
+    outOfStock: '已售罄',
+    buyRecommended: '购买推荐商品',
+    healthNoticeTitle: '医疗健康咨询提示',
+    healthNoticeFallback:
+      '如宝宝存在过敏、疾病、消化不适或特殊医疗状况，选购配方奶粉或用品前请先咨询儿科医生或专业医护人员。',
+    keyDiffTitle: '简明对比与主要差异',
+    aiPriceTitle: 'AI 总结与价格/规格',
+    breakdownTitle: '各产品详细对比',
+    compSpecsTitle: '成分 / 规格',
+    prosTitle: '功效与优势',
+    consTitle: '不足 / 局限性',
+    suitabilityTitle: '需求匹配度',
+    missingInfoTitle: '信息完整度说明',
+  },
+  en: {
+    defaultHeadline: 'Product Comparison Results',
+    standardSize: 'Standard',
+    offlineErr: 'Device is currently offline. Check your internet connection and try again.',
+    minTwoErr: 'Select at least 2 active in-stock products from this store for AI comparison.',
+    aiHttpErr: 'AI service failed to respond (HTTP {{status}}). Please try again.',
+    aiIncompleteErr: 'Incomplete AI comparison response. Please try again.',
+    aiTimeoutErr: 'AI service request timed out. Please try again.',
+    aiFailErr: 'Failed to run AI analysis.',
+    backToCatalog: 'Back to Catalog',
+    title: 'AI Recommendation & Comparison',
+    subtitle: 'Comparing {{count}} selected products using store-verified data',
+    rateBtn: 'Finish & Rate App',
+    removeFromCompare: 'Remove from comparison',
+    priorityTitle: 'What matters most to you?',
+    prioritySubtitle: 'Choose priorities or describe your baby’s needs for a tailored AI recommendation.',
+    customNeedPlaceholder: 'Example: 3-month-old with frequent gas, or sensitive rash-prone skin...',
+    analyzingBtn: 'Analyzing...',
+    recommendBtn: 'Recommend for Me →',
+    loadingTitle: 'AI is objectively comparing your products...',
+    loadingSubtitle: 'Reviewing ingredients, size, store price, benefits, and fit for your needs.',
+    retryBtn: 'Try Again',
+    mainRecBadge: 'Top Recommendation',
+    outOfStock: 'Out of Stock',
+    buyRecommended: 'Buy Recommended Product',
+    healthNoticeTitle: 'Healthcare Consultation Notice',
+    healthNoticeFallback:
+      'For allergies, medical conditions, digestive complaints, or choosing infant formula for health reasons, please consult a pediatrician or healthcare professional first.',
+    keyDiffTitle: 'Quick Summary & Key Differences',
+    aiPriceTitle: 'AI Verdict & Price/Size',
+    breakdownTitle: 'Detailed Per-Product Breakdown',
+    compSpecsTitle: 'Ingredients / Specifications',
+    prosTitle: 'Benefits & Strengths',
+    consTitle: 'Drawbacks / Limitations',
+    suitabilityTitle: 'Needs Fit',
+    missingInfoTitle: 'Information Availability Notes',
+  },
+  pt: {
+    defaultHeadline: 'Resultado da Comparação',
+    standardSize: 'Padrão',
+    offlineErr: 'Dispositivo offline. Verifique sua conexão com a internet e tente novamente.',
+    minTwoErr: 'Selecione pelo menos 2 produtos ativos com estoque nesta loja para comparar com IA.',
+    aiHttpErr: 'Serviço de IA falhou ao responder (HTTP {{status}}). Tente novamente.',
+    aiIncompleteErr: 'Resposta da comparação IA incompleta. Tente novamente.',
+    aiTimeoutErr: 'Tempo limite excedido no serviço de IA. Tente novamente.',
+    aiFailErr: 'Falha ao executar análise de IA.',
+    backToCatalog: 'Voltar ao Catálogo',
+    title: 'Recomendação e Comparação por IA',
+    subtitle: 'Comparando {{count}} produtos selecionados com dados verificados da loja',
+    rateBtn: 'Concluir e Avaliar',
+    removeFromCompare: 'Remover da comparação',
+    priorityTitle: 'O que é mais importante para você?',
+    prioritySubtitle: 'Escolha prioridades ou descreva as necessidades do bebê para recomendação personalizada.',
+    customNeedPlaceholder: 'Ex.: Bebê de 3 meses com gases frequentes, ou pele sensível...',
+    analyzingBtn: 'Analisando...',
+    recommendBtn: 'Recomendar para Mim →',
+    loadingTitle: 'A IA está comparando os produtos objetivamente...',
+    loadingSubtitle: 'Analisando composição, tamanho, preço da loja, benefícios e adequação.',
+    retryBtn: 'Tentar Novamente',
+    mainRecBadge: 'Recomendação Principal',
+    outOfStock: 'Sem Estoque',
+    buyRecommended: 'Comprar Produto Recomendado',
+    healthNoticeTitle: 'Orientação de Profissional de Saúde',
+    healthNoticeFallback:
+      'Para alergias, doenças, queixas digestivas ou escolha de fórmula por motivos médicos, consulte primeiro um pediatra ou profissional de saúde.',
+    keyDiffTitle: 'Comparação Rápida e Principais Diferenças',
+    aiPriceTitle: 'Conclusão da IA e Preço/Tamanho',
+    breakdownTitle: 'Detalhamento por Produto',
+    compSpecsTitle: 'Composição / Especificações',
+    prosTitle: 'Benefícios e Pontos Fortes',
+    consTitle: 'Desvantagens / Limitações',
+    suitabilityTitle: 'Adequação às Necessidades',
+    missingInfoTitle: 'Notas de Disponibilidade de Dados',
+  },
+  ms: {
+    defaultHeadline: 'Keputusan Perbandingan Produk',
+    standardSize: 'Standard',
+    offlineErr: 'Peranti sedang luar talian. Semak sambungan internet anda dan cuba lagi.',
+    minTwoErr: 'Pilih sekurang-kurangnya 2 produk aktif dengan stok tersedia di kedai ini untuk perbandingan AI.',
+    aiHttpErr: 'Perkhidmatan AI gagal memberi respons (HTTP {{status}}). Sila cuba lagi.',
+    aiIncompleteErr: 'Respons perbandingan AI tidak lengkap. Sila cuba lagi.',
+    aiTimeoutErr: 'Permintaan ke perkhidmatan AI melebihi had masa. Sila cuba lagi.',
+    aiFailErr: 'Gagal menjalankan analisis AI.',
+    backToCatalog: 'Kembali ke Katalog',
+    title: 'Cadangan & Perbandingan AI',
+    subtitle: 'Membandingkan {{count}} produk pilihan berdasarkan data disahkan kedai',
+    rateBtn: 'Selesai & Beri Penilaian',
+    removeFromCompare: 'Buang daripada perbandingan',
+    priorityTitle: 'Apakah yang paling penting untuk anda?',
+    prioritySubtitle: 'Pilih keutamaan atau tulis keadaan bayi supaya AI memberi cadangan paling sesuai.',
+    customNeedPlaceholder: 'Contoh: Bayi usia 3 bulan kerap kembung, atau kulit mudah ruam...',
+    analyzingBtn: 'Menganalisis...',
+    recommendBtn: 'Cadangkan untuk Saya →',
+    loadingTitle: 'AI sedang membandingkan produk secara objektif...',
+    loadingSubtitle: 'Meneliti komposisi, saiz, harga kedai, manfaat dan kesesuaian keperluan anda.',
+    retryBtn: 'Cuba Lagi',
+    mainRecBadge: 'Cadangan Utama',
+    outOfStock: 'Stok Habis',
+    buyRecommended: 'Beli Produk Disyorkan',
+    healthNoticeTitle: 'Rundingan Pegawai Kesihatan',
+    healthNoticeFallback:
+      'Untuk alahan, penyakit, aduan pencernaan, atau pemilihan susu bayi atas faktor perubatan, sila rujuk doktor kanak-kanak atau pegawai kesihatan terlebih dahulu.',
+    keyDiffTitle: 'Perbandingan Ringkas & Perbezaan Utama',
+    aiPriceTitle: 'Kesimpulan AI & Harga/Saiz',
+    breakdownTitle: 'Perincian Perbandingan Setiap Produk',
+    compSpecsTitle: 'Komposisi / Spesifikasi',
+    prosTitle: 'Manfaat & Kelebihan',
+    consTitle: 'Kekurangan / Had',
+    suitabilityTitle: 'Kesesuaian Keperluan',
+    missingInfoTitle: 'Nota Ketersediaan Maklumat',
+  },
+};
 
 interface ComparisonResultViewProps {
   store: StorePublicInfo;
@@ -29,6 +257,32 @@ interface ComparisonResultViewProps {
   onOpenRating: () => void;
 }
 
+function normalizeComparisonResult(raw: any): AIComparisonResult {
+  const breakdownsRaw = Array.isArray(raw?.productBreakdowns) ? raw.productBreakdowns : [];
+  return {
+    summaryHeadline: String(raw?.summaryHeadline || 'Hasil Perbandingan Produk'),
+    recommendedProductId: Number(raw?.recommendedProductId) || 0,
+    recommendedProductName: String(raw?.recommendedProductName || ''),
+    recommendationReason: String(raw?.recommendationReason || ''),
+    keyDifferences: Array.isArray(raw?.keyDifferences) ? raw.keyDifferences.map(String) : [],
+    sizeAndPriceComparison: String(raw?.sizeAndPriceComparison || ''),
+    productBreakdowns: breakdownsRaw.map((b: any) => ({
+      productId: Number(b?.productId) || 0,
+      productName: String(b?.productName || ''),
+      brand: String(b?.brand || ''),
+      storePrice: Number(b?.storePrice) || 0,
+      sizeVolume: String(b?.sizeVolume || 'Standar'),
+      compositionOrSpecs: String(b?.compositionOrSpecs || ''),
+      pros: Array.isArray(b?.pros) ? b.pros.map(String) : [],
+      consOrLimitations: Array.isArray(b?.consOrLimitations) ? b.consOrLimitations.map(String) : [],
+      suitabilityScoreNote: String(b?.suitabilityScoreNote || ''),
+    })),
+    missingDataNotes: Array.isArray(raw?.missingDataNotes) ? raw.missingDataNotes.map(String) : [],
+    medicalConsultNotice: String(raw?.medicalConsultNotice || ''),
+    requiresHealthcareConsultation: Boolean(raw?.requiresHealthcareConsultation),
+  };
+}
+
 export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   store,
   sessionId,
@@ -39,6 +293,8 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   onBuyProduct,
   onOpenRating,
 }) => {
+  const { language, getPriorityLabel, tr } = useI18n();
+  const copy = COMPARE_COPY[language] || COMPARE_COPY.id;
   const trialBadgeEnabled = Boolean(isTrialMode || store.isTrial);
   const [selectedPriorities, setSelectedPriorities] = useState<string[]>([]);
   const [customNeed, setCustomNeed] = useState('');
@@ -51,7 +307,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
     if (selectedProducts.length < 2) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setResult(null);
-      setErrorMsg('Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.');
+      setErrorMsg(copy.offlineErr);
       return;
     }
     const compactInStockProducts = dataRepository.prepareComparisonProductsForAI(
@@ -60,9 +316,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
     );
     if (compactInStockProducts.length < 2) {
       setResult(null);
-      setErrorMsg(
-        'Pilih minimal 2 produk aktif dengan stok tersedia pada toko ini untuk dibandingkan oleh AI.'
-      );
+      setErrorMsg(copy.minTwoErr);
       return;
     }
 
@@ -93,14 +347,14 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       }
       if (!res.ok) {
         throw new Error(
-          data?.error ||
-            `Layanan Cloudflare Workers AI gagal merespons (HTTP ${res.status}). Silakan coba lagi.`
+          data?.error ? tr(data.error) : copy.aiHttpErr.replace('{{status}}', String(res.status))
         );
       }
       if (!data?.comparison) {
-        throw new Error('Respons perbandingan AI tidak lengkap. Silakan coba lagi.');
+        throw new Error(copy.aiIncompleteErr);
       }
-      setResult(data.comparison);
+      const normalizedComparison = normalizeComparisonResult(data.comparison);
+      setResult(normalizedComparison);
       if (sessionId) {
         dataRepository
           .logActivity(
@@ -119,8 +373,10 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
       setResult(null);
       const msg =
         err?.name === 'AbortError'
-          ? 'Permintaan ke layanan Cloudflare Workers AI melebihi batas waktu. Silakan coba lagi.'
-          : err?.message || 'Gagal menjalankan analisis AI.';
+          ? copy.aiTimeoutErr
+          : err?.message
+            ? tr(err.message)
+            : copy.aiFailErr;
       setErrorMsg(msg);
     } finally {
       window.clearTimeout(timeoutId);
@@ -155,14 +411,14 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             className="min-h-[46px] sm:min-h-[48px] px-4 py-2.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(148,163,184,0.16)] btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4" />
-            Kembali ke Katalog
+            {copy.backToCatalog}
           </button>
           <div className="min-w-0">
             <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B]">
-              Hasil Rekomendasi &amp; Perbandingan AI
+              {copy.title}
             </h1>
             <p className="text-xs sm:text-sm text-[#475569]">
-              Membandingkan {selectedProducts.length} produk pilihan berdasarkan data terverifikasi toko
+              {copy.subtitle.replace('{{count}}', String(selectedProducts.length))}
             </p>
           </div>
         </div>
@@ -173,7 +429,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           className="min-h-[46px] sm:min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(251,191,36,0.22)] btn-pastel-spring"
         >
           <Star className="w-4 h-4 text-[#B45309] fill-[#F59E0B]" />
-          Selesai &amp; Beri Penilaian
+          {copy.rateBtn}
         </button>
       </div>
 
@@ -210,7 +466,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                   onClick={() => onRemoveProduct(product)}
                   className="text-xs text-[#475569] hover:text-rose-600 mt-1 underline cursor-pointer"
                 >
-                  Hapus dari perbandingan
+                  {copy.removeFromCompare}
                 </button>
               )}
             </div>
@@ -227,11 +483,9 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
         />
         <div className="pr-8">
           <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-            Apa yang paling penting untuk Anda?
+            {copy.priorityTitle}
           </h2>
-          <p className="text-xs sm:text-sm text-[#475569]">
-            Pilih prioritas atau tulis kondisi bayi agar AI memberikan rekomendasi paling cocok.
-          </p>
+          <p className="text-xs sm:text-sm text-[#475569]">{copy.prioritySubtitle}</p>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
@@ -249,7 +503,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                 }`}
               >
                 <PriorityIcon id={chip.id} className="w-5 h-5" />
-                <span>{chip.label}</span>
+                <span>{getPriorityLabel(chip.id, chip.label)}</span>
               </button>
             );
           })}
@@ -260,7 +514,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             type="text"
             value={customNeed}
             onChange={(e) => setCustomNeed(e.target.value)}
-            placeholder="Contoh: Bayi usia 3 bulan sering kembung, atau kulit mudah ruam..."
+            placeholder={copy.customNeedPlaceholder}
             className="flex-1 min-h-[48px] px-5 py-2.5 rounded-full bg-[#F8FAFC] border border-sky-200 focus:border-[#38BDF8] focus:bg-white focus:outline-none text-sm text-[#1E293B] placeholder:text-slate-400"
           />
           <button
@@ -272,12 +526,12 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             {loading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Menganalisis...
+                {copy.analyzingBtn}
               </>
             ) : (
               <>
                 <RotateCcw className="w-4 h-4" />
-                Rekomendasikan untuk Saya →
+                {copy.recommendBtn}
               </>
             )}
           </button>
@@ -289,11 +543,9 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
         <section className="bg-white/95 rounded-3xl border border-sky-200 p-10 text-center space-y-3 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
           <Loader2 className="w-10 h-10 text-[#0284C7] animate-spin mx-auto" />
           <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-            AI sedang membandingkan produk secara objektif...
+            {copy.loadingTitle}
           </h3>
-          <p className="text-sm text-[#475569] max-w-md mx-auto">
-            Membaca komposisi, ukuran, harga toko, manfaat, dan kecocokan dengan kebutuhan Anda.
-          </p>
+          <p className="text-sm text-[#475569] max-w-md mx-auto">{copy.loadingSubtitle}</p>
         </section>
       )}
 
@@ -305,7 +557,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             onClick={() => runAIComparison()}
             className="min-h-[44px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer btn-pastel-spring"
           >
-            Coba Lagi
+            {copy.retryBtn}
           </button>
         </section>
       )}
@@ -331,7 +583,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             <div className="flex-1">
               <div className="inline-flex items-center gap-2 text-[#92400E] text-sm font-extrabold mb-2">
                 <Crown className="w-5 h-5 text-[#D97706] fill-[#FDE68A]" />
-                <span>Rekomendasi Utama</span>
+                <span>{copy.mainRecBadge}</span>
               </div>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#1E293B] mb-1.5">
                 {result.recommendedProductName}
@@ -349,7 +601,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                     className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center gap-2 transition-all cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
                   >
                     <ShoppingBag className="w-4 h-4 shrink-0" />
-                    {recommendedProduct.stockQty <= 0 ? 'Stok Habis' : 'Beli Produk Rekomendasi'}
+                    {recommendedProduct.stockQty <= 0 ? copy.outOfStock : copy.buyRecommended}
                   </button>
                 </div>
               )}
@@ -361,11 +613,8 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             <section className="bg-[#FFFBEB] rounded-3xl border border-[#FDE68A] p-5 flex items-start gap-3.5 shadow-xs">
               <Stethoscope className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
               <div className="text-sm text-[#78350F] leading-relaxed">
-                <p className="font-bold mb-1">Konsultasi Tenaga Kesehatan</p>
-                <p>
-                  {result.medicalConsultNotice ||
-                    'Untuk kondisi alergi, penyakit, keluhan pencernaan, atau pemilihan susu bayi berdasarkan kondisi medis, silakan berkonsultasi terlebih dahulu dengan dokter anak atau tenaga kesehatan.'}
-                </p>
+                <p className="font-bold mb-1">{copy.healthNoticeTitle}</p>
+                <p>{result.medicalConsultNotice || copy.healthNoticeFallback}</p>
               </div>
             </section>
           )}
@@ -374,7 +623,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-7 bg-white/95 rounded-3xl border border-sky-200 p-6 shadow-[0_14px_34px_rgba(148,163,184,0.15)]">
               <h3 className="font-display text-lg font-extrabold text-[#1E293B] mb-3">
-                Perbandingan Singkat &amp; Perbedaan Utama
+                {copy.keyDiffTitle}
               </h3>
               <ul className="space-y-2.5 text-sm text-[#475569]">
                 {result.keyDifferences.map((diff, idx) => (
@@ -389,7 +638,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             <div className="lg:col-span-5 bg-gradient-to-br from-[#F0F9FF] via-white to-[#ECFDF5] rounded-3xl border border-sky-200 p-6 shadow-[0_14px_34px_rgba(148,163,184,0.15)]">
               <h3 className="font-display text-lg font-extrabold text-[#0369A1] mb-2 flex items-center gap-2">
                 <Bot className="w-5 h-5 text-[#0284C7]" />
-                Kesimpulan AI &amp; Harga/Ukuran
+                {copy.aiPriceTitle}
               </h3>
               <p className="text-sm text-[#475569] leading-relaxed">
                 {result.sizeAndPriceComparison}
@@ -400,9 +649,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           {/* Structured Side-by-Side Comparison Breakdown */}
           <section className="bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
             <div className="px-6 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200 text-[#1E293B]">
-              <h3 className="font-display text-lg font-extrabold">
-                Rincian Perbandingan per Produk
-              </h3>
+              <h3 className="font-display text-lg font-extrabold">{copy.breakdownTitle}</h3>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-sky-100">
@@ -426,12 +673,12 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                     </div>
 
                     <div className="text-sm">
-                      <p className="font-semibold text-[#1E293B] mb-1">Komposisi / Spesifikasi</p>
+                      <p className="font-semibold text-[#1E293B] mb-1">{copy.compSpecsTitle}</p>
                       <p className="text-[#475569] leading-relaxed">{item.compositionOrSpecs}</p>
                     </div>
 
                     <div className="text-sm">
-                      <p className="font-semibold text-emerald-700 mb-1">Manfaat &amp; Keunggulan</p>
+                      <p className="font-semibold text-emerald-700 mb-1">{copy.prosTitle}</p>
                       <ul className="space-y-1 text-[#475569] list-disc pl-4">
                         {item.pros.map((pro, i) => (
                           <li key={i}>{pro}</li>
@@ -440,9 +687,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                     </div>
 
                     <div className="text-sm">
-                      <p className="font-semibold text-[#1E293B] mb-1">
-                        Kekurangan / Keterbatasan
-                      </p>
+                      <p className="font-semibold text-[#1E293B] mb-1">{copy.consTitle}</p>
                       <ul className="space-y-1 text-[#475569] list-disc pl-4">
                         {item.consOrLimitations.map((con, i) => (
                           <li key={i}>{con}</li>
@@ -451,7 +696,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
                     </div>
 
                     <div className="pt-3 border-t border-sky-100 text-sm">
-                      <p className="font-semibold text-[#1E293B] mb-1">Kecocokan Kebutuhan</p>
+                      <p className="font-semibold text-[#1E293B] mb-1">{copy.suitabilityTitle}</p>
                       <p className="text-[#475569]">{item.suitabilityScoreNote}</p>
                     </div>
                   </div>
@@ -465,9 +710,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-[#0284C7] shrink-0 mt-0.5" />
               <div className="text-sm text-[#475569]">
-                <p className="font-semibold text-[#1E293B] mb-1">
-                  Catatan Ketersediaan Informasi
-                </p>
+                <p className="font-semibold text-[#1E293B] mb-1">{copy.missingInfoTitle}</p>
                 <ul className="list-disc pl-4 space-y-0.5">
                   {result.missingDataNotes.map((note, idx) => (
                     <li key={idx}>{note}</li>

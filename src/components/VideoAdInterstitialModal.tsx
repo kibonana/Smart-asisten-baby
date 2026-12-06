@@ -1,6 +1,90 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { FastForward, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, FastForward, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type { AdVideoRecord } from '../types';
+
+const VIDEO_AD_LABELS = {
+  id: {
+    dialogAria: 'Tayangan Iklan Video',
+    loadFail: 'Video iklan tidak dapat dimuat di perangkat ini.',
+    continueShopping: 'Lanjut ke Halaman Belanja →',
+    adPrefix: 'Iklan ·',
+    sponsorAd: 'Iklan Sponsor',
+    unmuteAria: 'Aktifkan suara iklan',
+    muteAria: 'Bisukan suara iklan',
+    unmuteLabel: 'Aktifkan Suara',
+    soundOnLabel: 'Suara Aktif',
+    skipCountdown: (s: number) => `Skip ${s} dtk`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} dari ${total}`,
+    storeAdBar: 'Tayangan Iklan Toko',
+    tapSkipHint: 'Klik "Skip Iklan" untuk lanjut',
+    waitHint: (s: number) => `Mohon tunggu ${s} dtk`,
+  },
+  zh: {
+    dialogAria: '视频广告播放',
+    loadFail: '当前设备无法加载此广告视频。',
+    continueShopping: '继续前往购物页面 →',
+    adPrefix: '广告 ·',
+    sponsorAd: '赞助广告',
+    unmuteAria: '开启广告声音',
+    muteAria: '静音广告',
+    unmuteLabel: '开启声音',
+    soundOnLabel: '声音已开启',
+    skipCountdown: (s: number) => `${s}秒后跳过`,
+    playlistCount: (curr: number, total: number) => `第 ${curr}/${total} 个视频`,
+    storeAdBar: '门店推广视频',
+    tapSkipHint: '点击“跳过广告”继续购物',
+    waitHint: (s: number) => `请稍候 ${s} 秒`,
+  },
+  en: {
+    dialogAria: 'Video Advertisement',
+    loadFail: 'Unable to load this video ad on this device.',
+    continueShopping: 'Continue to Shopping →',
+    adPrefix: 'Ad ·',
+    sponsorAd: 'Sponsored Ad',
+    unmuteAria: 'Unmute ad audio',
+    muteAria: 'Mute ad audio',
+    unmuteLabel: 'Unmute',
+    soundOnLabel: 'Sound On',
+    skipCountdown: (s: number) => `Skip in ${s}s`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} of ${total}`,
+    storeAdBar: 'Store Video Ad',
+    tapSkipHint: 'Tap "Skip Ad" to continue',
+    waitHint: (s: number) => `Please wait ${s}s`,
+  },
+  pt: {
+    dialogAria: 'Anúncio em Vídeo',
+    loadFail: 'Não foi possível carregar o vídeo neste dispositivo.',
+    continueShopping: 'Continuar para as Compras →',
+    adPrefix: 'Anúncio ·',
+    sponsorAd: 'Anúncio Patrocinado',
+    unmuteAria: 'Ativar som do anúncio',
+    muteAria: 'Silenciar som do anúncio',
+    unmuteLabel: 'Ativar Som',
+    soundOnLabel: 'Som Ativo',
+    skipCountdown: (s: number) => `Saltar em ${s}s`,
+    playlistCount: (curr: number, total: number) => `Vídeo ${curr} de ${total}`,
+    storeAdBar: 'Anúncio da Loja',
+    tapSkipHint: 'Toque em "Saltar Anúncio" para continuar',
+    waitHint: (s: number) => `Aguarde ${s}s`,
+  },
+  ms: {
+    dialogAria: 'Tayangan Iklan Video',
+    loadFail: 'Iklan video tidak dapat dimuatkan pada peranti ini.',
+    continueShopping: 'Terus ke Halaman Belanja →',
+    adPrefix: 'Iklan ·',
+    sponsorAd: 'Iklan Tajaan',
+    unmuteAria: 'Aktifkan bunyi iklan',
+    muteAria: 'Bisukan bunyi iklan',
+    unmuteLabel: 'Aktifkan Bunyi',
+    soundOnLabel: 'Bunyi Aktif',
+    skipCountdown: (s: number) => `Langkau ${s} saat`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} daripada ${total}`,
+    storeAdBar: 'Tayangan Iklan Kedai',
+    tapSkipHint: 'Tekan "Langkau Iklan" untuk teruskan',
+    waitHint: (s: number) => `Sila tunggu ${s} saat`,
+  },
+} as const;
 
 interface VideoAdInterstitialModalProps {
   open: boolean;
@@ -17,24 +101,43 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   contextLabel = 'Sponsor Smart Baby Assistant',
   onComplete,
 }) => {
+  const { language, t } = useI18n();
+  const ui = VIDEO_AD_LABELS[language] || VIDEO_AD_LABELS.id;
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const completedRef = useRef(false);
+  const mutedRef = useRef(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState<number>(skipDelaySeconds);
   const [muted, setMuted] = useState(false);
   const [needsSoundTap, setNeedsSoundTap] = useState(false);
+  const [videoLoadFailed, setVideoLoadFailed] = useState(false);
   const [videoOrientation, setVideoOrientation] = useState<'portrait' | 'landscape' | 'square'>(
     'portrait',
   );
 
+  const handleSafeComplete = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    onComplete();
+  }, [onComplete]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      completedRef.current = false;
+      return;
+    }
+    completedRef.current = false;
+    mutedRef.current = false;
     setCurrentIndex(0);
     setSecondsLeft(skipDelaySeconds);
     setMuted(false);
     setNeedsSoundTap(false);
+    setVideoLoadFailed(false);
     setVideoOrientation('portrait');
   }, [open, skipDelaySeconds]);
 
+  // Countdown runs for skipDelaySeconds (e.g. 5..4..3..2..1..0) to unlock Skip button only.
+  // When secondsLeft reaches 0, video MUST keep playing until user taps Skip or video ends.
   useEffect(() => {
     if (!open || videos.length === 0) return;
     if (secondsLeft <= 0) return;
@@ -47,53 +150,78 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   }, [open, videos.length, secondsLeft]);
 
   const activeVideo =
-    videos.length > 0 ? videos[currentIndex % videos.length] : null;
+    videos.length > 0 && currentIndex < videos.length ? videos[currentIndex] : null;
+  const activeVideoId = activeVideo?.id ?? '';
+  const activeVideoUrl = activeVideo?.videoUrl ?? '';
+
+  const attemptPlayback = useCallback(async () => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !open || !activeVideoUrl || completedRef.current) return;
+
+    videoEl.setAttribute('playsinline', 'true');
+    videoEl.setAttribute('webkit-playsinline', 'true');
+    videoEl.muted = mutedRef.current;
+
+    try {
+      if (videoEl.paused && !videoEl.ended) {
+        await videoEl.play();
+      }
+    } catch {
+      if (!videoRef.current || completedRef.current) return;
+      mutedRef.current = true;
+      videoEl.muted = true;
+      setMuted(true);
+      setNeedsSoundTap(true);
+      try {
+        if (!videoEl.ended) {
+          await videoEl.play();
+        }
+      } catch {
+        // Wait for user interaction if browser blocks playback completely
+      }
+    }
+  }, [open, activeVideoUrl]);
 
   useEffect(() => {
-    if (!open || !activeVideo) return;
+    if (!open || !activeVideoId || !activeVideoUrl) return;
+    setVideoLoadFailed(false);
     setVideoOrientation('portrait');
-    const videoEl = videoRef.current;
-    if (!videoEl) return;
-
-    let cancelled = false;
-    videoEl.muted = muted;
-
-    const attemptPlay = async () => {
-      try {
-        await videoEl.play();
-      } catch {
-        if (cancelled) return;
-        videoEl.muted = true;
-        setMuted(true);
-        setNeedsSoundTap(true);
-        try {
-          await videoEl.play();
-        } catch {
-          // Wait for user interaction if browser blocks playback completely
-        }
-      }
-    };
-
-    attemptPlay();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, activeVideo?.id, activeVideo?.videoUrl]);
+    void attemptPlayback();
+  }, [open, activeVideoId, activeVideoUrl, attemptPlayback]);
 
   if (!open || !activeVideo) return null;
 
-  const canSkip = secondsLeft <= 0;
+  const canSkip = secondsLeft <= 0 || videoLoadFailed;
 
   const toggleSound = () => {
     const nextMuted = !muted;
+    mutedRef.current = nextMuted;
     setMuted(nextMuted);
     setNeedsSoundTap(false);
     if (videoRef.current) {
       videoRef.current.muted = nextMuted;
-      if (videoRef.current.paused) {
+      if (videoRef.current.paused && !videoRef.current.ended) {
         videoRef.current.play().catch(() => {});
       }
     }
+  };
+
+  const handleVideoEnded = () => {
+    if (currentIndex + 1 < videos.length) {
+      setCurrentIndex((prev) => prev + 1);
+      return;
+    }
+    // Only close automatically once the entire video / playlist has truly finished playing
+    handleSafeComplete();
+  };
+
+  const handleVideoError = () => {
+    if (currentIndex + 1 < videos.length) {
+      setCurrentIndex((prev) => prev + 1);
+      return;
+    }
+    // Never trap the user on an unplayable video URL
+    setVideoLoadFailed(true);
   };
 
   const stageSizeClass =
@@ -108,47 +236,70 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
       className="fixed inset-0 z-[120] bg-slate-950/95 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 2xl:p-8"
       role="dialog"
       aria-modal="true"
-      aria-label="Tayangan Iklan Video"
+      aria-label={ui.dialogAria}
     >
       {/* Adaptive stage frames portrait (9:16), square (1:1), and widescreen (16:9) video ads proportionally on every viewport */}
       <div
         className={`relative bg-black sm:border sm:border-white/15 overflow-hidden flex items-center justify-center shadow-[0_24px_70px_rgba(0,0,0,0.65)] ${stageSizeClass}`}
       >
-        <video
-          ref={videoRef}
-          key={`${activeVideo.id}-${currentIndex}`}
-          src={activeVideo.videoUrl}
-          autoPlay
-          playsInline
-          muted={muted}
-          loop={videos.length === 1}
-          onLoadedMetadata={(e) => {
-            const vid = e.currentTarget;
-            if (!vid.videoWidth || !vid.videoHeight) return;
-            const ratio = vid.videoWidth / vid.videoHeight;
-            if (ratio > 1.18) {
-              setVideoOrientation('landscape');
-            } else if (ratio < 0.85) {
-              setVideoOrientation('portrait');
-            } else {
-              setVideoOrientation('square');
-            }
-          }}
-          onEnded={() => {
-            if (videos.length > 1) {
-              setCurrentIndex((prev) => (prev + 1) % videos.length);
-            }
-          }}
-          className="w-full h-full object-contain bg-black"
-        />
+        {!videoLoadFailed ? (
+          <video
+            ref={videoRef}
+            key={`${activeVideo.id}-${currentIndex}`}
+            src={activeVideo.videoUrl}
+            autoPlay
+            playsInline
+            preload="auto"
+            muted={muted}
+            loop={false}
+            onCanPlay={() => {
+              if (videoRef.current?.paused && !videoRef.current.ended) {
+                void attemptPlayback();
+              }
+            }}
+            onPause={(e) => {
+              const vid = e.currentTarget;
+              if (open && !completedRef.current && !videoLoadFailed && !vid.ended) {
+                void attemptPlayback();
+              }
+            }}
+            onLoadedMetadata={(e) => {
+              const vid = e.currentTarget;
+              if (!vid.videoWidth || !vid.videoHeight) return;
+              const ratio = vid.videoWidth / vid.videoHeight;
+              if (ratio > 1.18) {
+                setVideoOrientation('landscape');
+              } else if (ratio < 0.85) {
+                setVideoOrientation('portrait');
+              } else {
+                setVideoOrientation('square');
+              }
+            }}
+            onEnded={handleVideoEnded}
+            onError={handleVideoError}
+            className="w-full h-full object-contain bg-black"
+          />
+        ) : (
+          <div className="p-6 text-center text-white space-y-3 max-w-sm">
+            <AlertCircle className="w-10 h-10 text-amber-300 mx-auto" />
+            <p className="text-sm font-semibold">{ui.loadFail}</p>
+            <button
+              type="button"
+              onClick={handleSafeComplete}
+              className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+            >
+              {ui.continueShopping}
+            </button>
+          </div>
+        )}
 
-        {/* Top overlay controls */}
-        <div className="absolute inset-x-0 top-0 p-2.5 sm:p-4 2xl:p-5 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex flex-wrap items-start justify-between gap-2">
+        {/* Top overlay controls — explicit z-30 so Skip button is always prominent & clickable */}
+        <div className="absolute inset-x-0 top-0 z-30 p-2.5 sm:p-4 2xl:p-5 bg-gradient-to-b from-black/85 via-black/45 to-transparent flex flex-wrap items-start justify-between gap-2 pointer-events-auto">
           <div className="min-w-0 max-w-full sm:max-w-[55%] space-y-1">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] 2xl:text-xs font-bold text-white border border-white/15 max-w-full">
               <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
               <span className="truncate">
-                {activeVideo.brandName ? `Iklan · ${activeVideo.brandName}` : 'Iklan Sponsor'}
+                {activeVideo.brandName ? `${ui.adPrefix} ${activeVideo.brandName}` : ui.sponsorAd}
               </span>
             </span>
             <p className="text-[11px] 2xl:text-xs text-white/80 font-medium pl-0.5 truncate">
@@ -160,44 +311,44 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
             <button
               type="button"
               onClick={toggleSound}
-              aria-label={muted ? 'Aktifkan suara iklan' : 'Bisukan suara iklan'}
-              className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/75 text-white border border-white/20 text-xs 2xl:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+              aria-label={muted ? ui.unmuteAria : ui.muteAria}
+              className="min-h-[44px] px-3 sm:px-3.5 py-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/25 text-xs 2xl:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
             >
-              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">
-                {needsSoundTap || muted ? 'Aktifkan Suara' : 'Suara Aktif'}
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              <span className={needsSoundTap ? 'inline' : 'hidden sm:inline'}>
+                {needsSoundTap || muted ? ui.unmuteLabel : ui.soundOnLabel}
               </span>
             </button>
 
             {canSkip ? (
               <button
                 type="button"
-                onClick={onComplete}
-                className="min-h-[38px] sm:min-h-[42px] px-3.5 sm:px-4 py-1.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.04] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm 2xl:text-base inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_18px_rgba(253,230,138,0.45)] btn-pastel-spring whitespace-nowrap"
+                onClick={handleSafeComplete}
+                className="min-h-[44px] px-4 sm:px-5 py-1.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.04] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm 2xl:text-base inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_18px_rgba(253,230,138,0.45)] btn-pastel-spring whitespace-nowrap"
               >
-                <span>Skip Iklan</span>
-                <FastForward className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('ad.skipNow')}</span>
+                <FastForward className="w-4 h-4 shrink-0" />
               </button>
             ) : (
               <div
                 aria-live="polite"
-                className="min-h-[38px] sm:min-h-[42px] px-3 sm:px-3.5 py-1.5 rounded-full bg-slate-900/80 border border-white/20 text-white/95 font-display font-bold text-xs 2xl:text-sm inline-flex items-center gap-1.5 tabular-nums backdrop-blur-md whitespace-nowrap"
+                className="min-h-[44px] px-3.5 sm:px-4 py-1.5 rounded-full bg-slate-900/85 border border-white/25 text-white/95 font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 tabular-nums backdrop-blur-md whitespace-nowrap"
               >
-                <span>Skip {secondsLeft} dtk</span>
+                <span>{ui.skipCountdown(secondsLeft)}</span>
               </div>
             )}
           </div>
         </div>
 
         {/* Bottom indicator */}
-        <div className="absolute inset-x-0 bottom-0 px-3 sm:px-4 py-2.5 sm:py-3.5 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex items-center justify-between gap-2 text-[11px] 2xl:text-xs text-white/85">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 sm:px-4 py-2.5 sm:py-3.5 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex items-center justify-between gap-2 text-[11px] 2xl:text-xs text-white/85">
           <span className="truncate">
             {videos.length > 1
-              ? `Video ${(currentIndex % videos.length) + 1} dari ${videos.length}`
-              : 'Tayangan Iklan Toko'}
+              ? ui.playlistCount((currentIndex % videos.length) + 1, videos.length)
+              : ui.storeAdBar}
           </span>
           <span className="font-mono text-[10px] 2xl:text-xs text-white/70 whitespace-nowrap">
-            {canSkip ? 'Klik "Skip Iklan" untuk lanjut' : `Mohon tunggu ${secondsLeft} dtk`}
+            {canSkip ? ui.tapSkipHint : ui.waitHint(secondsLeft)}
           </span>
         </div>
       </div>

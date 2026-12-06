@@ -227,7 +227,7 @@ service cloud.firestore {
         && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
         && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
-        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 65))
+        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 185))
         && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600))
         && (!data.keys().hasAny(['brandName']) || (data.brandName is string && data.brandName.size() <= 80))
         && (!data.keys().hasAny(['packageMonths']) || (data.packageMonths is int && data.packageMonths >= 1 && data.packageMonths <= 24))
@@ -252,7 +252,7 @@ service cloud.firestore {
         && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
         && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
-        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 65))
+        && (!data.keys().hasAny(['durationSeconds']) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 185))
         && (!data.keys().hasAny(['fileSizeBytes']) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600))
         && (!data.keys().hasAny(['brandName']) || (data.brandName is string && data.brandName.size() <= 80))
         && (!data.keys().hasAny(['packageMonths']) || (data.packageMonths is int && data.packageMonths >= 1 && data.packageMonths <= 24))

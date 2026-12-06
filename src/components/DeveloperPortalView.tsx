@@ -42,10 +42,11 @@ import {
   buildAdPlanOptions,
   buildSubscriptionPlanOptions,
   DEFAULT_PRICING_CONFIG,
-  formatDateId,
   formatRupiah,
   SUBSCRIPTION_PLANS,
 } from '../constants/categories';
+import { useI18n } from '../i18n/I18nContext';
+import { DEVELOPER_PORTAL_COPY } from '../i18n/dictionaries/developerPortal';
 import {
   exportDeveloperBackupJson,
   getDevMediaBlobsForRestore,
@@ -116,45 +117,12 @@ interface DeveloperPortalViewProps {
 
 type PostPlanStep = 'form' | 'plan' | 'ads_prompt' | 'ads_store_plan';
 
-const DEV_TAB_LABELS: Record<DevTab, string> = {
-  pelanggan: 'Pelanggan',
-  antrean: 'Antrean Pengajuan',
-  sales: 'Akun Sales',
-  berlangganan: 'Toko Berlangganan',
-  berhenti: 'Toko Berhenti Berlangganan',
-  iklan: 'Iklan Berbayar',
-  hapus: 'Hapus Konsumen',
-};
-
-function formatDateTimeId(iso?: string | null): string {
-  if (!iso) return '-';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return '-';
-  return dt.toLocaleString('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function formatAdStatus(store: StoreAdminRecord): string {
-  if (store.adMode === 'store' && store.isAdPackageValid) {
-    const planLabel =
-      AD_SUBSCRIPTION_PLANS.find((p) => p.id === store.adPlan)?.label || 'Aktif';
-    return `Iklan Toko (${planLabel}) s/d ${formatDateId(store.adEndAt)}`;
-  }
-  if (store.adMode === 'store' && !store.isAdPackageValid) {
-    return 'Paket Iklan Toko Habis';
-  }
-  if (store.adMode === 'developer') {
-    return 'Iklan Pengembang Aktif';
-  }
-  return 'Belum Diatur';
-}
-
-function formatFriendlyDevError(err: unknown, fallback: string): string {
+function formatFriendlyDevError(
+  err: unknown,
+  fallback: string,
+  permissionMsgFn: (path?: string) => string,
+  trFn: (raw: string) => string
+): string {
   if (!(err instanceof Error) || !err.message) return fallback;
   const raw = err.message.trim();
   if (raw.startsWith('{') && raw.endsWith('}')) {
@@ -162,15 +130,15 @@ function formatFriendlyDevError(err: unknown, fallback: string): string {
       const parsed = JSON.parse(raw) as { error?: string; path?: string };
       if (parsed?.error) {
         if (parsed.error.toLowerCase().includes('insufficient permissions')) {
-          return `Akses Firestore ditolak${parsed.path ? ` (${parsed.path})` : ''}. Pastikan aturan Firebase sudah aktif dan coba lagi.`;
+          return permissionMsgFn(parsed.path);
         }
-        return parsed.error;
+        return trFn(parsed.error);
       }
     } catch {
       // fall through
     }
   }
-  return raw;
+  return trFn(raw);
 }
 
 export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
@@ -181,6 +149,38 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   onAdsChanged,
   onAppVersionUpdated,
 }) => {
+  const {
+    language,
+    tr,
+    getPlanLabel,
+    getAdDurationLabel,
+    formatDateLocalized,
+    formatDateTimeLocalized,
+  } = useI18n();
+  const copy = DEVELOPER_PORTAL_COPY[language] || DEVELOPER_PORTAL_COPY.id;
+  const copyRef = React.useRef(copy);
+  copyRef.current = copy;
+  const trRef = React.useRef(tr);
+  trRef.current = tr;
+
+  const formatAdStatus = (store: StoreAdminRecord): string => {
+    if (store.adMode === 'store' && store.isAdPackageValid) {
+      const fallbackPlan =
+        AD_SUBSCRIPTION_PLANS.find((p) => p.id === store.adPlan)?.label || copy.cardActiveStatus;
+      const planLabel = store.adPlan
+        ? getPlanLabel(store.adPlan, fallbackPlan)
+        : copy.cardActiveStatus;
+      return copy.adStatusStoreActive(planLabel, formatDateLocalized(store.adEndAt));
+    }
+    if (store.adMode === 'store' && !store.isAdPackageValid) {
+      return copy.adStatusStoreExpired;
+    }
+    if (store.adMode === 'developer') {
+      return copy.adStatusDevActive;
+    }
+    return copy.adStatusUnset;
+  };
+
   // In-memory developer token only
   const [devToken, setDevToken] = useState<string | null>(initialDevToken);
   const [devPasswordInput, setDevPasswordInput] = useState('');
@@ -307,7 +307,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       }
     } catch (err: unknown) {
       setAppVerError(
-        err instanceof Error ? err.message : 'Gagal memuat pengaturan versi dari Firebase.'
+        err instanceof Error ? tr(err.message) : copy.errLoadVersion
       );
     } finally {
       setAppVerLoading(false);
@@ -329,16 +329,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setShowAppVersionModal(false);
       setNotice({
         type: 'ok',
-        text: `Pengaturan update APK v${saved.latest_version} (Build #${saved.version_code}) berhasil disimpan ke Firebase Firestore.`,
+        text: copy.okSaveApkVersion(saved.latest_version, saved.version_code),
       });
       await recordActivity(
         activeTab,
-        `Memperbarui konfigurasi update APK v${saved.latest_version} (#${saved.version_code})`
+        copy.actUpdateApk(saved.latest_version, saved.version_code)
       );
       onAppVersionUpdated?.();
     } catch (err: unknown) {
       setAppVerError(
-        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan update APK.'
+        err instanceof Error ? tr(err.message) : copy.errSaveApkVersion
       );
     } finally {
       setAppVerSaving(false);
@@ -363,7 +363,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 ? localSnap.state
                 : {
                     lastTab: localSnap.state?.lastTab || 'pelanggan',
-                    lastActivityText: 'Masuk panel Pengembang (Mode Offline)',
+                    lastActivityText: copyRef.current.actOfflineLogin,
                     lastUpdatedAt: new Date().toISOString(),
                   }
             );
@@ -376,11 +376,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         });
         if (res.status === 401) {
           setDevToken(null);
-          setAuthError('Sesi Pengembang telah berakhir. Silakan masuk kembali.');
+          setAuthError(copyRef.current.errSessionExpired);
           return;
         }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal menyinkronkan data pengembang.');
+        if (!res.ok) throw new Error(data.error || copyRef.current.errSyncDev);
 
         let serverStores = (data.stores || []) as StoreAdminRecord[];
         let serverVideos = (data.videos || []) as AdVideoRecord[];
@@ -463,7 +463,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             if (missingBackupRows.length > 0 || shouldRestoreMedia) {
               setNotice({
                 type: 'ok',
-                text: 'Data toko & iklan Pengembang otomatis dipulihkan dan disinkronkan dari perangkat Pengembang.',
+                text: copyRef.current.okAutoRestored,
               });
             }
           }
@@ -581,7 +581,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             setActiveTab(localSnap.state.lastTab);
           }
         } else {
-          setNotice({ type: 'err', text: err?.message || 'Gagal memuat data pengembang.' });
+          setNotice({
+            type: 'err',
+            text: err?.message ? trRef.current(err.message) : copyRef.current.errLoadDev,
+          });
         }
       } finally {
         setLoadingStores(false);
@@ -630,7 +633,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const handleSelectTab = (tab: DevTab) => {
     setActiveTab(tab);
     setRenewTarget(null);
-    recordActivity(tab, `Membuka menu ${DEV_TAB_LABELS[tab]}`);
+    recordActivity(tab, copy.actOpenedMenu(copy.tabs[tab]));
   };
 
   useEffect(() => {
@@ -679,7 +682,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setAuthError('');
     const cleanPass = devPasswordInput.trim();
     if (!cleanPass) {
-      setAuthError('Masukkan password pengembang.');
+      setAuthError(copy.errEnterDevPass);
       return;
     }
     setAuthLoading(true);
@@ -690,7 +693,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         body: JSON.stringify({ password: cleanPass }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Password pengembang salah.');
+      if (!res.ok) throw new Error(data.error || copy.errWrongDevPass);
       await saveOfflineDevVerifier(cleanPass).catch(() => {});
       setDevToken(data.token);
       setDevPasswordInput('');
@@ -705,7 +708,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           return;
         }
       }
-      setAuthError(err?.message || 'Gagal masuk.');
+      setAuthError(err?.message ? tr(err.message) : copy.errLoginFailed);
     } finally {
       setAuthLoading(false);
     }
@@ -728,10 +731,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       URL.revokeObjectURL(url);
       setNotice({
         type: 'ok',
-        text: 'File backup seluruh data Pengembang berhasil diunduh dari perangkat ini.',
+        text: copy.okBackupExported,
       });
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal membuat file backup Pengembang.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errBackupExport });
     } finally {
       setBackupBusy(false);
     }
@@ -792,10 +795,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       onAdsChanged?.();
       setNotice({
         type: 'ok',
-        text: `Berhasil memulihkan ${imported.storesCount} data toko dan ${imported.mediaCount} media iklan ke perangkat ini.`,
+        text: copy.okBackupRestored(imported.storesCount, imported.mediaCount),
       });
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal memulihkan file backup Pengembang.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errBackupRestore });
     } finally {
       setBackupBusy(false);
     }
@@ -832,7 +835,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mendaftarkan toko.');
+      if (!res.ok) throw new Error(data.error || copy.errRegStore);
 
       const enrichedStore: StoreAdminRecord = {
         ...(data.store as StoreAdminRecord),
@@ -861,13 +864,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setShowRegisterForm(false);
       setNotice({
         type: 'ok',
-        text: `Toko "${enrichedStore.name}" berhasil didaftarkan dan langsung aktif (Total: ${formatRupiah(
-          payload.finalTotalPrice
-        )}).`,
+        text: copy.okStoreRegistered(enrichedStore.name, formatRupiah(payload.finalTotalPrice)),
       });
       await recordActivity(
         'pelanggan',
-        `Mendaftarkan toko baru "${enrichedStore.name}" (${enrichedStore.userId})`
+        copy.actRegisteredStore(enrichedStore.name, enrichedStore.userId)
       );
       await loadStores(devToken);
       onStoresChanged(enrichedStore as StorePublicInfo);
@@ -875,7 +876,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         onAdsChanged?.();
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal mendaftarkan toko.';
+      const msg = err instanceof Error ? tr(err.message) : copy.errRegStore;
       setNotice({ type: 'err', text: msg });
       throw err;
     } finally {
@@ -911,11 +912,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setShowPricingModal(false);
       setNotice({
         type: 'ok',
-        text: 'Pengaturan harga Paket Toko, Paket Iklan, dan Promo Diskon berhasil disimpan dan langsung sinkron ke Sales.',
+        text: copy.okPricingSaved,
       });
-      await recordActivity(activeTab, 'Memperbarui harga paket toko, paket iklan & diskon');
+      await recordActivity(activeTab, copy.actPricingUpdated);
     } catch (err: unknown) {
-      setPricingError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan harga.');
+      setPricingError(err instanceof Error ? tr(err.message) : copy.errPricingSave);
     } finally {
       setPricingSaving(false);
     }
@@ -941,13 +942,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setShowCreateSalesForm(false);
       setNotice({
         type: 'ok',
-        text: `Akun Sales "${created.name}" (${created.userId}) untuk wilayah ${created.region} berhasil dibuat.`,
+        text: copy.okSalesCreated(created.name, created.userId, created.region),
       });
-      await recordActivity('sales', `Membuat akun Sales "${created.name}" (${created.userId})`);
+      await recordActivity('sales', copy.actSalesCreated(created.name, created.userId));
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: formatFriendlyDevError(err, 'Gagal membuat akun Sales.'),
+        text: formatFriendlyDevError(err, copy.errSalesCreate, copy.errFirestorePermission, tr),
       });
     } finally {
       setCreatingSales(false);
@@ -969,18 +970,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       );
       setNotice({
         type: 'ok',
-        text: nextActive
-          ? `Akun Sales "${sales.name}" diaktifkan kembali.`
-          : `Akun Sales "${sales.name}" dinonaktifkan.`,
+        text: nextActive ? copy.okSalesEnabled(sales.name) : copy.okSalesDisabled(sales.name),
       });
-      await recordActivity(
-        'sales',
-        `${nextActive ? 'Mengaktifkan' : 'Menonaktifkan'} akun Sales "${sales.name}"`
-      );
+      await recordActivity('sales', copy.actSalesToggled(nextActive, sales.name));
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: formatFriendlyDevError(err, 'Gagal mengubah status akun Sales.'),
+        text: formatFriendlyDevError(err, copy.errSalesStatus, copy.errFirestorePermission, tr),
       });
     } finally {
       setSalesActionBusyId(null);
@@ -1000,18 +996,15 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       );
       setNotice({
         type: 'ok',
-        text: `Password login Sales "${resetSalesTarget.name}" (${resetSalesTarget.userId}) berhasil diperbarui.`,
+        text: copy.okSalesPassUpdated(resetSalesTarget.name, resetSalesTarget.userId),
       });
-      await recordActivity(
-        'sales',
-        `Mengganti password akun Sales "${resetSalesTarget.name}"`
-      );
+      await recordActivity('sales', copy.actSalesPassUpdated(resetSalesTarget.name));
       setResetSalesTarget(null);
       setResetSalesPassword('');
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: formatFriendlyDevError(err, 'Gagal mengganti password Sales.'),
+        text: formatFriendlyDevError(err, copy.errSalesPassSave, copy.errFirestorePermission, tr),
       });
     } finally {
       setResettingSalesPass(false);
@@ -1063,17 +1056,17 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         discountValue: approveDiscountType === 'none' ? 0 : clampedDiscVal,
         finalTotalPrice: finalTotal,
         paymentNote: approvePaymentNote.trim(),
-        reviewedBy: 'Pengembang',
+        reviewedBy: copy.reviewedByLabel,
       });
 
       setApproveModalTarget(null);
       setNotice({
         type: 'ok',
-        text: `Pengajuan toko "${req.storeName}" dari Sales ${req.createdBySalesName} berhasil DISETUJUI & DIAKTIFKAN (Store ID #${approved.approvedStoreId}). Pemilik & Pegawai toko sudah dapat langsung login.`,
+        text: copy.okReqApproved(req.storeName, req.createdBySalesName, approved.approvedStoreId),
       });
       await recordActivity(
         'antrean',
-        `Menyetujui pendaftaran toko "${req.storeName}" (Sales: ${req.createdBySalesName}) -> Store ID #${approved.approvedStoreId}`
+        copy.actReqApproved(req.storeName, req.createdBySalesName, approved.approvedStoreId)
       );
       await loadStores(devToken);
       onStoresChanged(approved.store as StorePublicInfo);
@@ -1081,7 +1074,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyetujui pengajuan toko.',
+        text: err instanceof Error ? tr(err.message) : copy.errReqApprove,
       });
     } finally {
       setApprovingReqId(null);
@@ -1096,23 +1089,23 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     try {
       await rejectStoreRequestInFirestore(
         rejectModalTarget.id,
-        rejectReasonInput.trim() || 'Data pengajuan belum memenuhi persyaratan.',
-        'Pengembang'
+        rejectReasonInput.trim() || copy.defaultRejectReason,
+        copy.reviewedByLabel
       );
       setNotice({
         type: 'ok',
-        text: `Pengajuan toko "${rejectModalTarget.storeName}" ditandai Ditolak.`,
+        text: copy.okReqRejected(rejectModalTarget.storeName),
       });
       await recordActivity(
         'antrean',
-        `Menolak pengajuan toko "${rejectModalTarget.storeName}" (${rejectModalTarget.createdBySalesName})`
+        copy.actReqRejected(rejectModalTarget.storeName, rejectModalTarget.createdBySalesName)
       );
       setRejectModalTarget(null);
       setRejectReasonInput('');
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menolak pengajuan toko.',
+        text: err instanceof Error ? tr(err.message) : copy.errReqReject,
       });
     } finally {
       setRejectingReq(false);
@@ -1139,7 +1132,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         body: JSON.stringify({ mode, planId }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mengaktifkan paket iklan.');
+      if (!res.ok) throw new Error(data.error || copy.errAdActivate);
       if (isFirebaseConfigured && data.store) {
         await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
       }
@@ -1153,29 +1146,30 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       }
 
       if (mode === 'store') {
-        const planLabel =
-          AD_SUBSCRIPTION_PLANS.find((p) => p.id === planId)?.label || 'Aktif';
+        const fallbackPlan =
+          AD_SUBSCRIPTION_PLANS.find((p) => p.id === planId)?.label || copy.cardActiveStatus;
+        const planLabel = planId ? getPlanLabel(planId, fallbackPlan) : copy.cardActiveStatus;
         setNotice({
           type: 'ok',
-          text: `Paket Iklan Toko (${planLabel}) untuk "${data.store.name}" aktif! Menu Iklan Berbayar (10 Video + 10 Banner Gambar) otomatis muncul di portal Pegawai Toko tersebut.`,
+          text: copy.okAdStoreActive(planLabel, data.store.name),
         });
         await recordActivity(
           stayOnCurrentTab ? activeTab : 'iklan',
-          `Mengaktifkan paket Iklan Toko (${planLabel}) untuk "${data.store.name}"`
+          copy.actAdStoreActive(planLabel, data.store.name)
         );
       } else {
         setNotice({
           type: 'ok',
           text: stayOnCurrentTab
-            ? `Toko "${data.store.name}" aktif dan fitur Iklan Pengembang otomatis diaktifkan.`
-            : `Mode Iklan Pengembang diaktifkan untuk "${data.store.name}". Silakan unggah hingga 10 video & 10 banner gambar pengembang di bawah ini.`,
+            ? copy.okAdDevActiveStay(data.store.name)
+            : copy.okAdDevActiveGo(data.store.name),
         });
         if (!stayOnCurrentTab) {
           setActiveTab('iklan');
         }
         await recordActivity(
           stayOnCurrentTab ? activeTab : 'iklan',
-          `Mengaktifkan Iklan Pengembang untuk "${data.store.name}"`
+          copy.actAdDevActive(data.store.name)
         );
       }
 
@@ -1183,7 +1177,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       onStoresChanged();
       onAdsChanged?.();
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal mengatur iklan berbayar.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errAdConfig });
     } finally {
       setAdSaving(false);
     }
@@ -1204,15 +1198,15 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const handleProceedToRenewPlan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!renewName.trim() || !renewUserId.trim()) {
-      setNotice({ type: 'err', text: 'Nama toko dan User ID pegawai wajib diisi.' });
+      setNotice({ type: 'err', text: copy.errRenewRequired });
       return;
     }
     if (renewPassword.trim() && renewPassword.trim().length < 4) {
-      setNotice({ type: 'err', text: 'Password pegawai baru minimal 4 karakter.' });
+      setNotice({ type: 'err', text: copy.errRenewStaffPassMin });
       return;
     }
     if (renewOwnerPassword.trim() && renewOwnerPassword.trim().length < 4) {
-      setNotice({ type: 'err', text: 'Password Menu Owner baru minimal 4 karakter.' });
+      setNotice({ type: 'err', text: copy.errRenewOwnerPassMin });
       return;
     }
     if (
@@ -1221,7 +1215,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     ) {
       setNotice({
         type: 'err',
-        text: 'User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.',
+        text: copy.errRenewSameUid,
       });
       return;
     }
@@ -1250,7 +1244,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperpanjang berlangganan.');
+      if (!res.ok) throw new Error(data.error || copy.errRenewFailed);
       if (isFirebaseConfigured && data.store) {
         const renewedStore = data.store as StoreAdminRecord;
         await upsertStoreInFirestore(renewedStore).catch(() => {});
@@ -1275,13 +1269,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setRenewStep('ads_prompt');
       setNotice({
         type: 'ok',
-        text: `Langganan "${data.store.name}" berhasil diperpanjang! Pilih opsi Iklan Berbayar di bawah atau lewati.`,
+        text: copy.okRenewed(data.store.name),
       });
-      await recordActivity('berhenti', `Memperpanjang langganan toko "${data.store.name}"`);
+      await recordActivity('berhenti', copy.actRenewed(data.store.name));
       await loadStores(devToken);
       onStoresChanged(data.store as StorePublicInfo);
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal memperpanjang langganan.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errRenewShort });
     } finally {
       setRenewSubmitting(false);
     }
@@ -1318,7 +1312,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui toko.');
+      if (!res.ok) throw new Error(data.error || copy.errEditStore);
       if (isFirebaseConfigured && data.store) {
         const editedStore = data.store as StoreAdminRecord;
         await upsertStoreInFirestore(editedStore).catch(() => {});
@@ -1340,12 +1334,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         }
       }
       setEditTarget(null);
-      setNotice({ type: 'ok', text: `Data toko "${data.store.name}" berhasil diperbarui.` });
-      await recordActivity(activeTab, `Memperbarui data toko "${data.store.name}"`);
+      setNotice({ type: 'ok', text: copy.okEditStore(data.store.name) });
+      await recordActivity(activeTab, copy.actEditStore(data.store.name));
       await loadStores(devToken);
       onStoresChanged(data.store as StorePublicInfo);
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal memperbarui data toko.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errEditStoreData });
     } finally {
       setEditSaving(false);
     }
@@ -1363,26 +1357,26 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         body: JSON.stringify({ isActive: !store.isActive }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mengubah status toko.');
+      if (!res.ok) throw new Error(data.error || copy.errToggleStore);
       if (isFirebaseConfigured && data.store) {
         await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
       }
       setNotice({
         type: 'ok',
         text: data.store.isActive
-          ? `Toko "${data.store.name}" diaktifkan kembali.`
-          : `Toko "${data.store.name}" dinonaktifkan (tidak dapat diakses sampai diaktifkan).`,
+          ? copy.okStoreEnabled(data.store.name)
+          : copy.okStoreDisabled(data.store.name),
       });
       await recordActivity(
         'pelanggan',
         data.store.isActive
-          ? `Mengaktifkan kembali toko "${data.store.name}"`
-          : `Menonaktifkan sementara toko "${data.store.name}"`
+          ? copy.actStoreEnabled(data.store.name)
+          : copy.actStoreDisabled(data.store.name)
       );
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal mengubah status toko.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errToggleStore });
     }
   };
 
@@ -1394,19 +1388,19 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         headers: { Authorization: `Bearer ${devToken}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menghentikan paket langganan.');
+      if (!res.ok) throw new Error(data.error || copy.errStopSub);
       if (isFirebaseConfigured && data.store) {
         await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
       }
       setNotice({
         type: 'ok',
-        text: `Masa paket "${data.store.name}" dihentikan dan dipindahkan ke daftar Toko Berhenti Berlangganan.`,
+        text: copy.okSubStopped(data.store.name),
       });
-      await recordActivity('berlangganan', `Menghentikan paket langganan "${data.store.name}"`);
+      await recordActivity('berlangganan', copy.actSubStopped(data.store.name));
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal menghentikan langganan.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errStopSubShort });
     }
   };
 
@@ -1422,21 +1416,21 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         headers: { Authorization: `Bearer ${devToken}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menghapus toko.');
+      if (!res.ok) throw new Error(data.error || copy.errDeleteStore);
       if (isFirebaseConfigured) {
         await deleteStoreWithSubcollectionsFromFirestore(deletedStoreId).catch(() => {});
       }
       setNotice({
         type: 'ok',
-        text: `Seluruh data "${deletedStoreName}" telah dihapus permanen dari penyimpanan.`,
+        text: copy.okStoreDeleted(deletedStoreName),
       });
-      await recordActivity('hapus', `Menghapus permanen data toko "${deletedStoreName}"`);
+      await recordActivity('hapus', copy.actStoreDeleted(deletedStoreName));
       setDeleteTarget(null);
       await loadStores(devToken);
       onStoresChanged();
       onAdsChanged?.();
     } catch (err: any) {
-      setNotice({ type: 'err', text: err?.message || 'Gagal menghapus permanen.' });
+      setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errDeletePermanent });
     } finally {
       setDeleting(false);
     }
@@ -1456,11 +1450,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="rounded-3xl bg-[#E0F2FE]/70 border border-sky-200 p-4">
             <h4 className="font-display font-extrabold text-[#1E293B] text-base flex items-center gap-2">
               <Megaphone className="w-5 h-5 text-[#0284C7]" />
-              Menu Iklan Berbayar untuk &ldquo;{targetStore.name}&rdquo;
+              {copy.paidAdsMenuFor(targetStore.name)}
             </h4>
             <p className="text-xs sm:text-sm text-[#475569] mt-1">
-              Pilih jenis iklan video yang akan tampil di bagian atas &amp; bawah halaman utama
-              aplikasi (menggantikan gambar bayi):
+              {copy.paidAdsMenuDesc}
             </p>
           </div>
 
@@ -1472,16 +1465,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               className="text-left p-5 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white/95 hover:bg-[#F0F9FF] transition-all cursor-pointer space-y-2 shadow-[0_8px_22px_rgba(148,163,184,0.14)] btn-pastel-spring"
             >
               <div className="flex items-center justify-between">
-                <span className="font-display font-extrabold text-lg text-[#0284C7]">Iklan Toko</span>
+                <span className="font-display font-extrabold text-lg text-[#0284C7]">
+                  {copy.storeAdTitle}
+                </span>
                 <Store className="w-5 h-5 text-[#0284C7]" />
               </div>
               <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-                Pilih paket iklan toko (3, 6, atau 12 bulan). Setelah dipilih, menu{' '}
-                <strong>Iklan Berbayar</strong> (10 video + 10 banner gambar) otomatis muncul di
-                portal Pegawai Toko.
+                {copy.storeAdDesc}
               </p>
               <span className="inline-block text-xs font-bold text-[#0284C7] pt-1">
-                Pilih Paket Iklan Toko →
+                {copy.storeAdBtn}
               </span>
             </button>
 
@@ -1493,32 +1486,28 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             >
               <div className="flex items-center justify-between">
                 <span className="font-display font-extrabold text-lg text-[#1E293B]">
-                  Iklan Pengembang
+                  {copy.devAdTitle}
                 </span>
                 <Film className="w-5 h-5 text-emerald-700" />
               </div>
               <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-                Pengembang mengelola langsung hingga 10 video (maks. 60 dtk) &amp; 10 banner gambar
-                iklan yang tayang otomatis di beranda toko.
+                {copy.devAdDesc}
               </p>
               <span className="inline-block text-xs font-bold text-emerald-700 pt-1">
-                Buka Upload Iklan Pengembang →
+                {copy.devAdBtn}
               </span>
             </button>
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-[#475569]">
-              Jika dilewati, fitur <strong>Iklan Pengembang</strong> otomatis diaktifkan untuk toko
-              ini.
-            </p>
+            <p className="text-xs text-[#475569]">{copy.skipAdNote}</p>
             <button
               type="button"
               disabled={adSaving}
               onClick={onSkip}
               className="min-h-[42px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] text-[#1E293B] hover:bg-[#E0F2FE] text-xs font-bold cursor-pointer disabled:opacity-60 btn-pastel-spring"
             >
-              {adSaving ? 'Mengaktifkan...' : 'Lewati (Tanpa Paket Iklan)'}
+              {adSaving ? copy.activatingBtn : copy.skipAdBtn}
             </button>
           </div>
         </>
@@ -1535,7 +1524,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               >
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-display font-extrabold text-[#1E293B] text-lg">
-                    Iklan Toko · {plan.label}
+                    {copy.storeAdPlanPrefix} · {getPlanLabel(plan.id, plan.label)}
                   </span>
                   <CreditCard className="w-5 h-5 text-[#0284C7]" />
                 </div>
@@ -1544,7 +1533,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     {plan.priceLabel}
                   </p>
                   <p className="text-xs text-[#475569] mt-1">
-                    Aktifkan fitur 10 video di menu Pegawai Toko ({plan.months} bln)
+                    {copy.storeAdPlanSub(getAdDurationLabel(plan.months))}
                   </p>
                 </div>
               </button>
@@ -1556,7 +1545,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             onClick={() => setStep('ads_prompt')}
             className="text-sm font-bold text-[#0284C7] hover:underline cursor-pointer"
           >
-            ← Kembali ke Pilihan Iklan Toko / Pengembang
+            {copy.backToAdChoice}
           </button>
         </div>
       )}
@@ -1574,7 +1563,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             className="min-h-[48px] px-5 py-2.5 rounded-full bg-white/95 border border-sky-200 hover:bg-[#F0F9FF] text-[#1E293B] font-bold text-sm inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(148,163,184,0.18)] btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4 text-[#0284C7]" />
-            Kembali ke Beranda
+            {copy.backToHome}
           </button>
         </div>
 
@@ -1583,11 +1572,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <ShieldCheck className="w-7 h-7 text-[#0369A1]" />
           </div>
           <h1 className="font-display text-2xl font-extrabold text-[#1E293B] mb-1.5">
-            Akses Pengembang
+            {copy.gateTitle}
           </h1>
           <p className="text-sm text-[#475569] mb-6 leading-relaxed">
-            Area ini terkunci khusus Pemilik Aplikasi untuk mendaftarkan toko pelanggan, mengatur
-            paket langganan, iklan berbayar, serta mengelola akses seluruh toko.
+            {copy.gateSubtitle}
           </p>
 
           {authError && (
@@ -1599,7 +1587,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <form onSubmit={handleDevLogin} className="space-y-4">
             <div>
               <label className="block text-sm font-bold text-[#1E293B] mb-1.5">
-                Password Pengembang
+                {copy.gatePassLabel}
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2" />
@@ -1607,7 +1595,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   type="password"
                   value={devPasswordInput}
                   onChange={(e) => setDevPasswordInput(e.target.value)}
-                  placeholder="Masukkan password pengembang..."
+                  placeholder={copy.gatePassPlaceholder}
                   className="w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-[#1E293B] font-mono bg-[#F8FAFC] outline-none"
                   required
                 />
@@ -1619,7 +1607,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               disabled={authLoading}
               className="w-full min-h-[50px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-extrabold text-sm cursor-pointer disabled:opacity-60 shadow-[0_8px_18px_rgba(125,211,252,0.34)] btn-pastel-spring"
             >
-              {authLoading ? 'Memverifikasi...' : 'Buka Panel Pengembang'}
+              {authLoading ? copy.verifying : copy.openDevPanelBtn}
             </button>
           </form>
         </section>
@@ -1652,10 +1640,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <div>
           <h1 className="font-display text-xl font-extrabold text-[#1E293B] flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-[#0284C7]" />
-            Panel Pengembang &amp; Pemilik Aplikasi
+            {copy.panelTitle}
           </h1>
           <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-            Kelola database toko pelanggan, antrean pengajuan Sales, harga paket, iklan, dan akun.
+            {copy.panelSubtitle}
           </p>
         </div>
 
@@ -1664,20 +1652,20 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             type="button"
             onClick={openPricingModal}
             className="min-h-[44px] px-4 py-2 rounded-full border border-[#FCD34D] bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs btn-pastel-spring"
-            title="Atur harga Paket Toko, Paket Iklan Berbayar, dan promo diskon"
+            title={copy.btnPricingTitle}
           >
             <BadgePercent className="w-4 h-4 text-[#B45309]" />
-            Harga &amp; Diskon
+            {copy.btnPricingLabel}
           </button>
 
           <button
             type="button"
             onClick={openAppVersionModal}
             className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring"
-            title="Atur versi APK terbaru di Firebase Firestore (app_config/version_info)"
+            title={copy.btnApkTitle}
           >
             <Smartphone className="w-4 h-4 text-[#0284C7]" />
-            Update APK
+            {copy.btnApkLabel}
           </button>
 
           <button
@@ -1685,15 +1673,15 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             disabled={backupBusy}
             onClick={handleExportDevBackup}
             className="min-h-[44px] px-4 py-2 rounded-full border border-emerald-200 bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60 btn-pastel-spring"
-            title="Simpan cadangan seluruh data Pengembang ke file"
+            title={copy.btnBackupTitle}
           >
             <Download className="w-4 h-4 text-emerald-700" />
-            Backup Data
+            {copy.btnBackupLabel}
           </button>
 
           <label className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring">
             <Upload className="w-4 h-4 text-[#0284C7]" />
-            Pulihkan Backup
+            {copy.btnRestoreLabel}
             <input
               type="file"
               accept="application/json,.json"
@@ -1713,7 +1701,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-[#1E293B] text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4 text-[#0284C7]" />
-            Beranda
+            {copy.btnHomeLabel}
           </button>
           <button
             type="button"
@@ -1724,7 +1712,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             className="min-h-[44px] px-5 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
           >
             <LogOut className="w-4 h-4" />
-            Keluar Pengembang
+            {copy.btnLogoutDev}
           </button>
         </div>
       </div>
@@ -1737,22 +1725,24 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           </div>
           <div className="min-w-0">
             <p className="text-xs font-extrabold text-[#0369A1] flex flex-wrap items-center gap-2">
-              <span>Data Pengembang Tersimpan Otomatis di Perangkat Ini</span>
+              <span>{copy.deviceSyncTitle}</span>
               {devToken === 'offline-dev' && (
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold">
-                  Mode Offline
+                  {copy.offlineBadge}
                 </span>
               )}
             </p>
             <p className="text-xs sm:text-sm text-[#1E293B] mt-0.5 break-words">
-              <span className="font-bold">Aktivitas Terakhir:</span>{' '}
-              {lastActivity?.lastActivityText || `Membuka menu ${DEV_TAB_LABELS[activeTab]}`}
+              <span className="font-bold">{copy.lastActivityLabel}</span>{' '}
+              {lastActivity?.lastActivityText
+                ? tr(lastActivity.lastActivityText)
+                : copy.actOpenedMenu(copy.tabs[activeTab])}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-1.5 text-xs text-[#475569] font-mono shrink-0">
           <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
-          <span>{formatDateTimeId(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
+          <span>{formatDateTimeLocalized(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
         </div>
       </div>
 
@@ -1768,7 +1758,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <Store className="w-4 h-4" />
-          Pelanggan ({stores.length})
+          {copy.tabs.pelanggan} ({stores.length})
         </button>
 
         <button
@@ -1781,7 +1771,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <ClipboardCheck className="w-4 h-4" />
-          <span>Antrean Pengajuan</span>
+          <span>{copy.tabs.antrean}</span>
           {pendingRequests.length > 0 && (
             <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FCD34D] text-[#1E293B] text-xs font-extrabold tabular-nums">
               {pendingRequests.length}
@@ -1799,7 +1789,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <Users className="w-4 h-4" />
-          Akun Sales ({salesAccounts.length})
+          {copy.tabs.sales} ({salesAccounts.length})
         </button>
 
         <button
@@ -1812,7 +1802,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <CheckCircle2 className="w-4 h-4" />
-          Toko Berlangganan ({activeSubscribers.length})
+          {copy.tabs.berlangganan} ({activeSubscribers.length})
         </button>
 
         <button
@@ -1825,7 +1815,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <RefreshCw className="w-4 h-4" />
-          Toko Berhenti ({stoppedSubscribers.length})
+          {copy.tabs.berhenti} ({stoppedSubscribers.length})
         </button>
 
         <button
@@ -1838,7 +1828,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <Megaphone className="w-4 h-4" />
-          Iklan Berbayar
+          {copy.tabs.iklan}
         </button>
 
         <button
@@ -1851,7 +1841,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           }`}
         >
           <UserX className="w-4 h-4" />
-          Hapus Konsumen
+          {copy.tabs.hapus}
         </button>
       </div>
 
@@ -1880,11 +1870,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-                Database Toko Pelanggan
+                {copy.tabPelangganTitle}
               </h2>
               <p className="text-sm text-[#475569]">
-                Setiap toko memiliki nama toko, user ID pegawai, dan penyimpanan data yang
-                sepenuhnya terpisah.
+                {copy.tabPelangganSub}
               </p>
             </div>
             <button
@@ -1893,7 +1882,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               className="min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_18px_rgba(253,230,138,0.45)] btn-pastel-spring"
             >
               <Plus className="w-4 h-4" />
-              Register Toko
+              {copy.registerStoreBtn}
             </button>
           </div>
 
@@ -1913,26 +1902,26 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <table className="w-full min-w-[780px] text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-[#E0F2FE]/70 border-b border-sky-200 text-xs font-bold text-[#1E293B]">
-                    <th className="py-3 px-4">Nama Toko</th>
-                    <th className="py-3 px-4">User ID Pegawai &amp; Owner</th>
-                    <th className="py-3 px-4 text-right">Produk</th>
-                    <th className="py-3 px-4">Status Langganan</th>
-                    <th className="py-3 px-4">Status Iklan</th>
-                    <th className="py-3 px-4">Berakhir</th>
-                    <th className="py-3 px-4 text-right">Pengaturan</th>
+                    <th className="py-3 px-4">{copy.thStoreName}</th>
+                    <th className="py-3 px-4">{copy.thStaffOwnerId}</th>
+                    <th className="py-3 px-4 text-right">{copy.thProducts}</th>
+                    <th className="py-3 px-4">{copy.thSubStatus}</th>
+                    <th className="py-3 px-4">{copy.thAdStatus}</th>
+                    <th className="py-3 px-4">{copy.thExpires}</th>
+                    <th className="py-3 px-4 text-right">{copy.thSettings}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-sky-100">
                   {loadingStores ? (
                     <tr>
                       <td colSpan={7} className="py-8 text-center text-[#475569]">
-                        Memuat data toko...
+                        {copy.loadingStores}
                       </td>
                     </tr>
                   ) : stores.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-8 text-center text-[#475569]">
-                        Belum ada toko terdaftar. Klik &ldquo;Register Toko&rdquo; untuk memulai.
+                        {copy.noStoresYet}
                       </td>
                     </tr>
                   ) : (
@@ -1947,9 +1936,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 text-xs">
-                          <div className="font-mono text-[#1E293B]">Pegawai: {s.userId}</div>
+                          <div className="font-mono text-[#1E293B]">
+                            {copy.staffPrefix} {s.userId}
+                          </div>
                           <div className="font-mono text-[#0284C7] mt-0.5">
-                            Owner: {s.ownerUserId || '-'}
+                            {copy.ownerPrefix} {s.ownerUserId || '-'}
                           </div>
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-[#1E293B]">
@@ -1962,17 +1953,17 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                             }`}
                           >
                             {s.isSubscriptionValid
-                              ? 'Aktif Berlangganan'
+                              ? copy.statusSubActive
                               : !s.isActive
-                                ? 'Dinonaktifkan'
-                                : 'Paket Habis'}
+                                ? copy.statusDisabled
+                                : copy.statusSubExpired}
                           </span>
                         </td>
                         <td className="py-3 px-4 text-xs font-semibold text-[#475569]">
                           {formatAdStatus(s)}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-[#475569]">
-                          {formatDateId(s.subscriptionEndAt)}
+                          {formatDateLocalized(s.subscriptionEndAt)}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
@@ -1982,7 +1973,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                               className="min-h-[36px] px-3 py-1 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-xs font-bold text-[#1E293B] inline-flex items-center gap-1 cursor-pointer btn-pastel-spring"
                             >
                               <Edit3 className="w-3.5 h-3.5 text-[#0284C7]" />
-                              Edit
+                              {copy.btnEdit}
                             </button>
                             <button
                               type="button"
@@ -1996,12 +1987,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                               {s.isActive ? (
                                 <>
                                   <PauseCircle className="w-3.5 h-3.5" />
-                                  Nonaktifkan
+                                  {copy.btnDisable}
                                 </>
                               ) : (
                                 <>
                                   <PlayCircle className="w-3.5 h-3.5" />
-                                  Aktifkan
+                                  {copy.btnEnable}
                                 </>
                               )}
                             </button>
@@ -2023,20 +2014,17 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-                Antrean Pengajuan Toko dari Sales
+                {copy.tabAntreanTitle}
               </h2>
-              <p className="text-sm text-[#475569]">
-                Setiap pendaftaran yang dikirim Sales masuk ke antrean ini dengan status belum
-                aktif. Klik <strong>Accept</strong> untuk mengaktifkan akun toko ke database.
-              </p>
+              <p className="text-sm text-[#475569]">{copy.tabAntreanSub}</p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 bg-white/95 p-1.5 rounded-2xl sm:rounded-full border border-sky-200 shadow-xs max-w-full">
               {(
                 [
-                  { id: 'pending', label: `Menunggu (${pendingRequests.length})` },
-                  { id: 'approved', label: `Aktif (${approvedRequests.length})` },
-                  { id: 'rejected', label: `Ditolak (${rejectedRequests.length})` },
-                  { id: 'all', label: `Semua (${storeRequests.length})` },
+                  { id: 'pending', label: copy.filterPending(pendingRequests.length) },
+                  { id: 'approved', label: copy.filterApproved(approvedRequests.length) },
+                  { id: 'rejected', label: copy.filterRejected(rejectedRequests.length) },
+                  { id: 'all', label: copy.filterAll(storeRequests.length) },
                 ] as const
               ).map((tab) => (
                 <button
@@ -2057,19 +2045,19 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
           {visibleRequests.length === 0 ? (
             <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center text-sm text-[#475569] shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-              {requestFilter === 'pending'
-                ? 'Belum ada pengajuan toko baru yang menunggu persetujuan.'
-                : 'Belum ada data pengajuan toko pada kategori ini.'}
+              {requestFilter === 'pending' ? copy.emptyPendingReqs : copy.emptyFilterReqs}
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {visibleRequests.map((req) => {
-                const subPlanLabel =
+                const subPlanFallback =
                   SUBSCRIPTION_PLANS.find((p) => p.id === req.subscriptionPlan)?.label ||
                   req.subscriptionPlan;
-                const adPlanLabel = req.adPlan
+                const subPlanLabel = getPlanLabel(req.subscriptionPlan, subPlanFallback);
+                const adPlanFallback = req.adPlan
                   ? AD_SUBSCRIPTION_PLANS.find((p) => p.id === req.adPlan)?.label || req.adPlan
                   : '';
+                const adPlanLabel = req.adPlan ? getPlanLabel(req.adPlan, adPlanFallback) : '';
 
                 return (
                   <article
@@ -2093,16 +2081,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                               }`}
                             >
                               {req.status === 'pending'
-                                ? 'Menunggu Persetujuan'
+                                ? copy.badgePending
                                 : req.status === 'approved'
-                                  ? `Aktif / Disetujui${
-                                      req.approvedStoreId ? ` (#${req.approvedStoreId})` : ''
-                                    }`
-                                  : 'Ditolak'}
+                                  ? copy.badgeApproved(req.approvedStoreId)
+                                  : copy.badgeRejected}
                             </span>
                           </div>
                           <p className="text-xs text-[#475569] mt-1">
-                            Diajukan pada {formatDateTimeId(req.createdAt)}
+                            {copy.submittedAt(formatDateTimeLocalized(req.createdAt))}
                           </p>
                         </div>
                       </div>
@@ -2124,15 +2110,15 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       {/* Credentials & Packages */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-3 space-y-1">
-                          <p className="font-extrabold text-[#1E293B]">Kredensial Toko</p>
+                          <p className="font-extrabold text-[#1E293B]">{copy.storeCredsTitle}</p>
                           <p className="text-[#475569]">
-                            User ID Pegawai:{' '}
+                            {copy.staffUidLabel}{' '}
                             <span className="font-mono font-bold text-[#1E293B]">
                               {req.staffUserId}
                             </span>
                           </p>
                           <p className="text-[#475569]">
-                            User ID Owner:{' '}
+                            {copy.ownerUidLabel}{' '}
                             <span className="font-mono font-bold text-[#0284C7]">
                               {req.ownerUserId}
                             </span>
@@ -2140,31 +2126,32 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                         </div>
 
                         <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-3 space-y-1">
-                          <p className="font-extrabold text-[#1E293B]">Paket &amp; Biaya</p>
+                          <p className="font-extrabold text-[#1E293B]">{copy.pkgCostTitle}</p>
                           <p className="text-[#475569]">
-                            Toko: <strong className="text-[#1E293B]">{subPlanLabel}</strong> (
+                            {copy.storePkgLabel}{' '}
+                            <strong className="text-[#1E293B]">{subPlanLabel}</strong> (
                             {formatRupiah(req.subscriptionPrice)})
                           </p>
                           <p className="text-[#475569]">
-                            Iklan:{' '}
+                            {copy.adPkgLabel}{' '}
                             <strong className="text-[#0284C7]">
                               {req.adMode === 'store'
                                 ? `${adPlanLabel} (${formatRupiah(req.adPrice)})`
                                 : req.adMode === 'developer'
-                                  ? 'Iklan Pengembang'
-                                  : 'Tanpa Iklan'}
+                                  ? copy.devAdTitle
+                                  : copy.adNoneLabel}
                             </strong>
                           </p>
                           {req.discountType !== 'none' && req.discountValue > 0 && (
                             <p className="text-emerald-700 font-bold">
-                              Tambahan Diskon:{' '}
+                              {copy.extraDiscountLabel}{' '}
                               {req.discountType === 'percent'
                                 ? `${req.discountValue}%`
                                 : formatRupiah(req.discountValue)}
                             </p>
                           )}
                           <p className="font-mono text-sm font-black text-[#0369A1] pt-0.5">
-                            Total Akhir: {formatRupiah(req.finalTotalPrice)}
+                            {copy.finalTotalLabel} {formatRupiah(req.finalTotalPrice)}
                           </p>
                         </div>
                       </div>
@@ -2172,7 +2159,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       {(req.paymentNote || req.paymentProofUrl) && (
                         <div className="rounded-2xl bg-[#FEF9C3]/70 border border-amber-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="text-xs text-amber-950 space-y-0.5">
-                            <p className="font-extrabold">Catatan Pembayaran:</p>
+                            <p className="font-extrabold">{copy.paymentNoteTitle}</p>
                             <p>{req.paymentNote || '-'}</p>
                           </div>
                           {req.paymentProofUrl && (
@@ -2180,11 +2167,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                               type="button"
                               onClick={() => setProofPreviewUrl(req.paymentProofUrl)}
                               className="shrink-0 rounded-xl overflow-hidden border border-amber-300 hover:border-[#38BDF8] cursor-pointer btn-pastel-spring"
-                              title="Klik untuk perbesar bukti pembayaran"
+                              title={copy.paymentProofTitle}
                             >
                               <img
                                 src={req.paymentProofUrl}
-                                alt="Bukti pembayaran"
+                                alt={copy.paymentProofAlt}
                                 className="w-20 h-16 object-contain bg-white"
                               />
                             </button>
@@ -2194,7 +2181,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
                       {req.status === 'rejected' && req.rejectionReason && (
                         <div className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800">
-                          <strong>Alasan Penolakan:</strong> {req.rejectionReason}
+                          <strong>{copy.rejectionReasonLabel}</strong> {req.rejectionReason}
                         </div>
                       )}
                     </div>
@@ -2210,7 +2197,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                           className="min-h-[42px] px-4 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
                         >
                           <XCircle className="w-4 h-4" />
-                          Tolak
+                          {copy.btnReject}
                         </button>
                         <button
                           type="button"
@@ -2219,9 +2206,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                           className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-b from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border border-emerald-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60 btn-pastel-spring"
                         >
                           <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                          {approvingReqId === req.id
-                            ? 'Mengaktifkan...'
-                            : 'Accept & Aktifkan'}
+                          {approvingReqId === req.id ? copy.activatingBtn : copy.btnAcceptActivate}
                         </button>
                       </div>
                     )}
@@ -2239,12 +2224,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-                Manajemen Akun Sales
+                {copy.tabSalesTitle}
               </h2>
-              <p className="text-sm text-[#475569]">
-                Buat dan kelola User ID &amp; Password tim Sales. Sales hanya dapat mengajukan
-                pendaftaran toko baru dan memantau status pengajuannya sendiri.
-              </p>
+              <p className="text-sm text-[#475569]">{copy.tabSalesSub}</p>
             </div>
             <button
               type="button"
@@ -2252,7 +2234,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               className="min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_18px_rgba(253,230,138,0.45)] btn-pastel-spring"
             >
               <Plus className="w-4 h-4" />
-              {showCreateSalesForm ? 'Tutup Form Sales' : 'Buat Akun Sales Baru'}
+              {showCreateSalesForm ? copy.btnCloseSalesForm : copy.btnNewSalesAccount}
             </button>
           </div>
 
@@ -2262,59 +2244,59 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-pop"
             >
               <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                Buat Akun Sales Baru
+                {copy.formCreateSalesTitle}
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    User ID / Username Sales *
+                    {copy.salesUidInputLabel}
                   </label>
                   <input
                     type="text"
                     required
                     value={newSalesUserId}
                     onChange={(e) => setNewSalesUserId(e.target.value)}
-                    placeholder="Contoh: sales_andi"
+                    placeholder={copy.salesUidPlaceholder}
                     autoCapitalize="none"
                     className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Password Sales *
+                    {copy.salesPassInputLabel}
                   </label>
                   <input
                     type="text"
                     required
                     value={newSalesPassword}
                     onChange={(e) => setNewSalesPassword(e.target.value)}
-                    placeholder="Minimal 4 karakter"
+                    placeholder={copy.salesPassPlaceholder}
                     className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Nama Lengkap Sales *
+                    {copy.salesNameInputLabel}
                   </label>
                   <input
                     type="text"
                     required
                     value={newSalesName}
                     onChange={(e) => setNewSalesName(e.target.value)}
-                    placeholder="Contoh: Andi Pratama"
+                    placeholder={copy.salesNamePlaceholder}
                     className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Wilayah / Daerah Tugas *
+                    {copy.salesRegionInputLabel}
                   </label>
                   <input
                     type="text"
                     required
                     value={newSalesRegion}
                     onChange={(e) => setNewSalesRegion(e.target.value)}
-                    placeholder="Contoh: Jakarta Selatan"
+                    placeholder={copy.salesRegionPlaceholder}
                     className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
@@ -2325,14 +2307,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setShowCreateSalesForm(false)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={creatingSales}
                   className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {creatingSales ? 'Menyimpan...' : 'Simpan Akun Sales'}
+                  {creatingSales ? copy.btnSaving : copy.btnSaveSales}
                 </button>
               </div>
             </form>
@@ -2343,21 +2325,20 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <table className="w-full min-w-[780px] text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-[#E0F2FE]/70 border-b border-sky-200 text-xs font-bold text-[#1E293B]">
-                    <th className="py-3 px-4">Nama Sales</th>
-                    <th className="py-3 px-4">User ID</th>
-                    <th className="py-3 px-4">Wilayah Tugas</th>
-                    <th className="py-3 px-4 text-center">Toko Aktif</th>
-                    <th className="py-3 px-4 text-center">Menunggu</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Pengaturan</th>
+                    <th className="py-3 px-4">{copy.thSalesName}</th>
+                    <th className="py-3 px-4">{copy.thUserId}</th>
+                    <th className="py-3 px-4">{copy.thSalesRegion}</th>
+                    <th className="py-3 px-4 text-center">{copy.thActiveStores}</th>
+                    <th className="py-3 px-4 text-center">{copy.thPendingCount}</th>
+                    <th className="py-3 px-4">{copy.thStatus}</th>
+                    <th className="py-3 px-4 text-right">{copy.thSettings}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-sky-100">
                   {salesAccounts.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-8 text-center text-[#475569]">
-                        Belum ada akun Sales terdaftar. Klik &ldquo;Buat Akun Sales Baru&rdquo; untuk
-                        menambahkan.
+                        {copy.emptySalesAccounts}
                       </td>
                     </tr>
                   ) : (
@@ -2395,7 +2376,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                                   : 'bg-rose-100 text-rose-800 border border-rose-200'
                               }`}
                             >
-                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
+                              {acc.isActive ? copy.badgeSalesActive : copy.badgeSalesInactive}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-right">
@@ -2409,7 +2390,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                                 className="min-h-[36px] px-3 py-1 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-xs font-bold text-[#1E293B] inline-flex items-center gap-1 cursor-pointer btn-pastel-spring"
                               >
                                 <KeyRound className="w-3.5 h-3.5 text-[#0284C7]" />
-                                Ganti Password
+                                {copy.btnChangePassword}
                               </button>
                               <button
                                 type="button"
@@ -2424,12 +2405,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                                 {acc.isActive ? (
                                   <>
                                     <PauseCircle className="w-3.5 h-3.5" />
-                                    Nonaktifkan
+                                    {copy.btnDisable}
                                   </>
                                 ) : (
                                   <>
                                     <PlayCircle className="w-3.5 h-3.5" />
-                                    Aktifkan
+                                    {copy.btnEnable}
                                   </>
                                 )}
                               </button>
@@ -2451,17 +2432,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <section className="space-y-4">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              Toko yang Berlangganan
+              {copy.tabBerlanggananTitle}
             </h2>
-            <p className="text-sm text-[#475569]">
-              Daftar toko dengan paket aktif. Jika masa langganan habis atau dinonaktifkan, toko
-              otomatis berpindah ke menu Toko Berhenti Berlangganan.
-            </p>
+            <p className="text-sm text-[#475569]">{copy.tabBerlanggananSub}</p>
           </div>
 
           {activeSubscribers.length === 0 ? (
             <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center text-[#475569] text-sm shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-              Belum ada toko yang sedang berlangganan aktif.
+              {copy.emptyActiveSubscribers}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2477,26 +2455,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </h3>
                     <div className="mt-3 space-y-1 text-sm text-[#475569]">
                       <p>
-                        Paket:{' '}
+                        {copy.cardPackageLabel}{' '}
                         <span className="font-bold text-[#1E293B]">
-                          {SUBSCRIPTION_PLANS.find((p) => p.id === s.subscriptionPlan)?.label ||
-                            'Aktif'}
+                          {s.subscriptionPlan
+                            ? getPlanLabel(
+                                s.subscriptionPlan,
+                                SUBSCRIPTION_PLANS.find((p) => p.id === s.subscriptionPlan)
+                                  ?.label || copy.cardActiveStatus
+                              )
+                            : copy.cardActiveStatus}
                         </span>
                       </p>
                       <p>
-                        Berlaku hingga:{' '}
+                        {copy.cardValidUntil}{' '}
                         <span className="font-mono font-bold text-emerald-700">
-                          {formatDateId(s.subscriptionEndAt)}
+                          {formatDateLocalized(s.subscriptionEndAt)}
                         </span>
                       </p>
                       <p>
-                        Iklan Berbayar:{' '}
+                        {copy.cardPaidAdsLabel}{' '}
                         <span className="font-bold text-[#0284C7]">{formatAdStatus(s)}</span>
                       </p>
                       <p>
-                        Data Produk Tersimpan:{' '}
+                        {copy.cardSavedProducts}{' '}
                         <span className="font-mono font-bold text-[#1E293B]">
-                          {s.productCount} produk
+                          {copy.productsUnit(s.productCount)}
                         </span>
                       </p>
                     </div>
@@ -2508,21 +2491,21 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       onClick={() => openEditModal(s)}
                       className="min-h-[40px] px-3.5 py-1.5 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-xs font-bold text-[#1E293B] cursor-pointer btn-pastel-spring"
                     >
-                      Edit Nama / Password
+                      {copy.btnEditNamePass}
                     </button>
                     <button
                       type="button"
                       onClick={() => setAdConfigTarget(s)}
                       className="min-h-[40px] px-3.5 py-1.5 rounded-full border border-sky-200 bg-[#E0F2FE] hover:bg-[#BAE6FD] text-xs font-bold text-[#0369A1] cursor-pointer btn-pastel-spring"
                     >
-                      Atur Iklan Berbayar
+                      {copy.btnManagePaidAds}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleStopSubscription(s)}
                       className="min-h-[40px] px-3.5 py-1.5 rounded-full border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 cursor-pointer btn-pastel-spring"
                     >
-                      Hentikan Paket
+                      {copy.btnStopPackage}
                     </button>
                   </div>
                 </article>
@@ -2537,12 +2520,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <section className="space-y-5">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              Toko Berhenti Berlangganan
+              {copy.tabBerhentiTitle}
             </h2>
-            <p className="text-sm text-[#475569]">
-              Toko yang paketnya habis atau dinonaktifkan otomatis muncul di sini. Seluruh data
-              produk dan stok tetap utuh. Klik nama toko untuk langsung memperpanjang.
-            </p>
+            <p className="text-sm text-[#475569]">{copy.tabBerhentiSub}</p>
           </div>
 
           {renewTarget && (
@@ -2551,16 +2531,15 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 <div>
                   <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
                     {renewStep === 'form'
-                      ? `Perpanjang Langganan · ${renewTarget.name}`
+                      ? copy.renewTitleForm(renewTarget.name)
                       : renewStep === 'plan'
-                        ? 'Pilih Paket Perpanjangan Langganan'
+                        ? copy.renewTitlePlan
                         : renewStep === 'ads_prompt'
-                          ? 'Menu Iklan Berbayar'
-                          : 'Pilih Paket Iklan Toko'}
+                          ? copy.renewTitleAdsPrompt
+                          : copy.renewTitleAdsPlan}
                   </h3>
                   <p className="text-xs sm:text-sm text-[#475569]">
-                    Data register toko sudah terisi otomatis dari data sebelumnya. Seluruh{' '}
-                    {renewTarget.productCount} produk dan update pegawai tetap utuh.
+                    {copy.renewSubtitle(renewTarget.productCount)}
                   </p>
                 </div>
                 <button
@@ -2577,7 +2556,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        Nama Toko *
+                        {copy.renewStoreNameLabel}
                       </label>
                       <input
                         type="text"
@@ -2589,7 +2568,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        User ID Menu Pegawai Toko *
+                        {copy.renewStaffUidLabel}
                       </label>
                       <input
                         type="text"
@@ -2601,13 +2580,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        Password Pegawai Baru (Opsional)
+                        {copy.renewStaffPassLabel}
                       </label>
                       <input
                         type="text"
                         value={renewPassword}
                         onChange={(e) => setRenewPassword(e.target.value)}
-                        placeholder="Kosongkan agar pakai password lama"
+                        placeholder={copy.keepOldPassPlaceholder}
                         className="w-full min-h-[48px] px-4 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 bg-[#F8FAFC] text-[#1E293B] text-sm font-mono outline-none"
                       />
                     </div>
@@ -2616,25 +2595,25 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-2xl bg-[#E0F2FE]/55 border border-sky-200 p-4">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        User ID Menu Owner
+                        {copy.renewOwnerUidLabel}
                       </label>
                       <input
                         type="text"
                         value={renewOwnerUserId}
                         onChange={(e) => setRenewOwnerUserId(e.target.value)}
-                        placeholder="Contoh: owner_toko"
+                        placeholder={copy.ownerPlaceholder}
                         className="w-full min-h-[48px] px-4 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 bg-white text-[#1E293B] text-sm font-mono outline-none"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                        Password Menu Owner Baru (Opsional)
+                        {copy.renewOwnerPassLabel}
                       </label>
                       <input
                         type="text"
                         value={renewOwnerPassword}
                         onChange={(e) => setRenewOwnerPassword(e.target.value)}
-                        placeholder="Kosongkan agar pakai password lama"
+                        placeholder={copy.keepOldPassPlaceholder}
                         className="w-full min-h-[48px] px-4 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 bg-white text-[#1E293B] text-sm font-mono outline-none"
                       />
                     </div>
@@ -2646,13 +2625,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       onClick={() => setRenewTarget(null)}
                       className="min-h-[48px] px-5 py-2.5 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
                     >
-                      Batal
+                      {copy.btnCancel}
                     </button>
                     <button
                       type="submit"
                       className="min-h-[48px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold cursor-pointer shadow-xs btn-pastel-spring"
                     >
-                      Lanjutkan Berlangganan
+                      {copy.btnProceedRenew}
                     </button>
                   </div>
                 </form>
@@ -2671,7 +2650,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       >
                         <div className="flex items-center justify-between mb-2">
                           <span className="font-display font-extrabold text-[#1E293B] text-lg">
-                            {plan.label}
+                            {getPlanLabel(plan.id, plan.label)}
                           </span>
                           <CreditCard className="w-5 h-5 text-[#0284C7]" />
                         </div>
@@ -2680,7 +2659,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                             {plan.priceLabel}
                           </p>
                           <p className="text-xs text-[#475569] mt-1">
-                            Aktifkan kembali akun untuk {plan.months} bulan
+                            {copy.renewPlanActivateNote(getAdDurationLabel(plan.months))}
                           </p>
                         </div>
                       </button>
@@ -2691,7 +2670,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     onClick={() => setRenewStep('form')}
                     className="text-sm font-bold text-[#0284C7] hover:underline cursor-pointer"
                   >
-                    ← Kembali ke Data Toko
+                    {copy.backToStoreData}
                   </button>
                 </div>
               )}
@@ -2705,7 +2684,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
           {stoppedSubscribers.length === 0 ? (
             <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center text-[#475569] text-sm shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-              Tidak ada toko yang berhenti berlangganan saat ini.
+              {copy.emptyStoppedSubscribers}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2722,16 +2701,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       {s.name}
                     </h3>
                     <p className="text-xs font-bold text-rose-700 mt-2">
-                      {!s.isActive ? 'Akun Dinonaktifkan' : 'Masa Paket Habis'} ·{' '}
-                      {formatDateId(s.subscriptionEndAt)}
+                      {!s.isActive ? copy.stoppedCardDisabled : copy.stoppedCardExpired} ·{' '}
+                      {formatDateLocalized(s.subscriptionEndAt)}
                     </p>
                     <p className="text-xs text-[#475569] mt-1">
-                      Data tersimpan utuh: {s.productCount} produk
+                      {copy.stoppedSavedData(s.productCount)}
                     </p>
                   </div>
 
                   <span className="text-xs font-bold text-[#0284C7] pt-2 border-t border-sky-100">
-                    Klik untuk Perpanjang Langganan →
+                    {copy.clickToRenew}
                   </span>
                 </button>
               ))}
@@ -2745,8 +2724,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <section className="space-y-8">
           {/* 10 Video + 10 Banner Image Slot Manager for Developer Ads */}
           <VideoAdsManager
-            title="Iklan Pengembang (10 Video Maks. 60 Detik & 10 Banner Gambar)"
-            subtitle="Video (16:9 suara otomatis) tampil di atas dan bawah hero beranda, sedangkan gambar banner tampil di bagian paling bawah beranda bagi toko dengan mode Iklan Pengembang."
+            title={copy.devAdsManagerTitle}
+            subtitle={copy.devAdsManagerSubtitle}
             storageMode="server"
             developerLocalFallback={true}
             videoListEndpoint="/api/dev/ads/videos"
@@ -2758,7 +2737,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             authToken={devToken}
             onUnauthorized={() => setDevToken(null)}
             onAdsChanged={() => {
-              recordActivity('iklan', 'Memperbarui media Iklan Pengembang');
+              recordActivity('iklan', copy.actDevAdsUpdated);
               if (devToken) {
                 loadStores(devToken);
               }
@@ -2771,11 +2750,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
             <div className="px-6 py-4 border-b border-sky-100 bg-gradient-to-r from-[#E0F2FE]/60 via-[#ECFDF5]/60 to-[#FEF9C3]/50">
               <h2 className="font-display text-lg font-extrabold text-[#1E293B]">
-                Pengaturan Iklan Toko vs Iklan Pengembang per Toko
+                {copy.perStoreAdTitle}
               </h2>
               <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-                Aktifkan paket Iklan Toko (3/6/12 bulan) agar pegawai toko memiliki menu Iklan
-                Berbayar sendiri, atau gunakan Iklan Pengembang.
+                {copy.perStoreAdSub}
               </p>
             </div>
             <div className="divide-y divide-sky-100">
@@ -2787,7 +2765,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   <div>
                     <p className="font-display font-extrabold text-[#1E293B]">{s.name}</p>
                     <p className="text-xs text-[#475569]">
-                      User ID: <span className="font-mono">{s.userId}</span> · Status Iklan:{' '}
+                      User ID: <span className="font-mono">{s.userId}</span> · {copy.perStoreAdRowMeta}{' '}
                       <strong className="text-[#0284C7]">{formatAdStatus(s)}</strong>
                     </p>
                   </div>
@@ -2797,7 +2775,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     className="min-h-[42px] px-4 py-2 rounded-full bg-[#E0F2FE] border border-sky-200 hover:bg-[#BAE6FD] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 btn-pastel-spring"
                   >
                     <Megaphone className="w-4 h-4 text-[#0284C7]" />
-                    Pilih Paket Iklan
+                    {copy.btnChooseAdPackage}
                   </button>
                 </div>
               ))}
@@ -2812,12 +2790,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
             <div>
               <h2 className="font-display text-lg font-extrabold text-[#1E293B]">
-                Hapus Konsumen (Pelanggan Toko Terdaftar)
+                {copy.tabHapusTitle}
               </h2>
               <p className="text-sm text-[#475569]">
-                Cari nama toko atau User ID pelanggan terdaftar. Menghapus permanen akan menghapus
-                seluruh penyimpanan data toko tersebut (produk, stok, foto, video iklan, dan
-                laporan).
+                {copy.tabHapusSub}
               </p>
             </div>
 
@@ -2827,7 +2803,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 type="text"
                 value={deleteSearch}
                 onChange={(e) => setDeleteSearch(e.target.value)}
-                placeholder="Cari nama toko atau User ID..."
+                placeholder={copy.searchStorePlaceholder}
                 className="w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm bg-[#F8FAFC] text-[#1E293B] outline-none"
               />
             </div>
@@ -2835,7 +2811,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <div className="divide-y divide-sky-100 border-t border-sky-100">
               {matchingDeleteStores.length === 0 ? (
                 <p className="py-6 text-sm text-[#475569]">
-                  Tidak ada pelanggan terdaftar yang cocok dengan pencarian.
+                  {copy.emptyDeleteSearch}
                 </p>
               ) : (
                 matchingDeleteStores.map((s) => (
@@ -2846,7 +2822,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     <div>
                       <p className="font-display font-extrabold text-[#1E293B]">{s.name}</p>
                       <p className="text-xs text-[#475569] font-mono">
-                        User ID: {s.userId} · {s.productCount} produk tersimpan
+                        User ID: {s.userId} · {copy.savedProductsCount(s.productCount)}
                       </p>
                     </div>
                     <button
@@ -2855,7 +2831,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       className="min-h-[44px] px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 btn-pastel-spring"
                     >
                       <Trash2 className="w-4 h-4" />
-                      Hapus Permanen
+                      {copy.btnDeletePermanent}
                     </button>
                   </div>
                 ))
@@ -2876,10 +2852,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-6 py-4 flex items-center justify-between border-b border-sky-200">
               <div>
                 <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  Iklan Berbayar · {adConfigTarget.name}
+                  {copy.adModalTitle(adConfigTarget.name)}
                 </h3>
                 <p className="text-xs text-[#475569]">
-                  Pilih paket Iklan Toko atau alihkan ke Iklan Pengembang.
+                  {copy.adModalSub}
                 </p>
               </div>
               <button
@@ -2892,7 +2868,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             </div>
 
             <div className="p-6 space-y-4">
-              <p className="text-xs font-extrabold text-[#1E293B]">1. Paket Iklan Toko (Buka di Menu Pegawai)</p>
+              <p className="text-xs font-extrabold text-[#1E293B]">{copy.adModalSection1}</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {AD_SUBSCRIPTION_PLANS.map((plan) => (
                   <button
@@ -2902,12 +2878,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     onClick={() => handleAssignAdPlan(adConfigTarget, 'store', plan.id, 'modal')}
                     className="text-left p-4 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] cursor-pointer flex flex-col justify-between min-h-[116px] disabled:opacity-60 shadow-xs btn-pastel-spring"
                   >
-                    <span className="font-display font-extrabold text-[#1E293B]">{plan.label}</span>
+                    <span className="font-display font-extrabold text-[#1E293B]">
+                      {copy.storeAdPlanPrefix} {getAdDurationLabel(plan.months)}
+                    </span>
                     <div>
                       <p className="font-mono text-lg font-extrabold text-[#0284C7] tabular-nums">
                         {plan.priceLabel}
                       </p>
-                      <p className="text-[11px] text-[#475569] mt-0.5">Aktif {plan.months} bulan</p>
+                      <p className="text-[11px] text-[#475569] mt-0.5">
+                        {copy.adModalActiveMonths(getAdDurationLabel(plan.months))}
+                      </p>
                     </div>
                   </button>
                 ))}
@@ -2915,9 +2895,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
               <div className="pt-3 border-t border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <p className="text-xs font-extrabold text-[#1E293B]">2. Mode Iklan Pengembang</p>
+                  <p className="text-xs font-extrabold text-[#1E293B]">{copy.adModalSection2}</p>
                   <p className="text-xs text-[#475569]">
-                    Menampilkan 10 video promosi yang diunggah oleh Pengembang.
+                    {copy.adModalSection2Sub}
                   </p>
                 </div>
                 <button
@@ -2928,7 +2908,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   }
                   className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs font-extrabold cursor-pointer shrink-0 disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  Pakai Iklan Pengembang
+                  {copy.adModalUseDevAds}
                 </button>
               </div>
             </div>
@@ -2946,7 +2926,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)] animate-pastel-pop">
             <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 flex items-center justify-between gap-2 border-b border-sky-200">
               <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] truncate">
-                Ubah Data Toko · {editTarget.name}
+                {copy.editModalTitle(editTarget.name)}
               </h3>
               <button
                 type="button"
@@ -2960,7 +2940,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <form onSubmit={handleSaveEditStore} className="p-4 sm:p-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Nama Toko *
+                  {copy.renewStoreNameLabel}
                 </label>
                 <input
                   type="text"
@@ -2972,7 +2952,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  User ID Pegawai Toko *
+                  {copy.renewStaffUidLabel}
                 </label>
                 <input
                   type="text"
@@ -2984,7 +2964,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Atur Password Pegawai Baru (Opsional)
+                  {copy.editNewStaffPassLabel}
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -2992,29 +2972,29 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     type="text"
                     value={editNewPassword}
                     onChange={(e) => setEditNewPassword(e.target.value)}
-                    placeholder="Kosongkan jika tidak mengubah password"
+                    placeholder={copy.keepPassPlaceholder}
                     className="w-full min-h-[44px] pl-10 pr-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
               </div>
 
               <div className="pt-2 border-t border-sky-100 space-y-3">
-                <p className="text-xs font-extrabold text-[#0369A1]">Akses Menu Owner</p>
+                <p className="text-xs font-extrabold text-[#0369A1]">{copy.ownerMenuAccessTitle}</p>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    User ID Menu Owner
+                    {copy.renewOwnerUidLabel}
                   </label>
                   <input
                     type="text"
                     value={editOwnerUserId}
                     onChange={(e) => setEditOwnerUserId(e.target.value)}
-                    placeholder="Contoh: owner_toko"
+                    placeholder={copy.ownerPlaceholder}
                     className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Atur Password Owner Baru (Opsional)
+                    {copy.editNewOwnerPassLabel}
                   </label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -3022,7 +3002,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       type="text"
                       value={editNewOwnerPassword}
                       onChange={(e) => setEditNewOwnerPassword(e.target.value)}
-                      placeholder="Kosongkan jika tidak mengubah password"
+                      placeholder={copy.keepPassPlaceholder}
                       className="w-full min-h-[44px] pl-10 pr-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                     />
                   </div>
@@ -3035,14 +3015,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setEditTarget(null)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] text-[#1E293B] hover:bg-[#E0F2FE] text-sm font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={editSaving}
                   className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {editSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                  {editSaving ? copy.btnSaving : copy.btnSaveChanges}
                 </button>
               </div>
             </form>
@@ -3060,14 +3040,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-rose-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)] animate-pastel-pop">
             <div className="bg-rose-50 border-b border-rose-200 text-rose-900 px-5 sm:px-6 py-4">
               <h3 className="font-display text-base sm:text-lg font-extrabold text-rose-900">
-                Hapus Permanen Seluruh Data Toko?
+                {copy.deleteModalTitle}
               </h3>
             </div>
             <div className="p-4 sm:p-6 space-y-4">
               <p className="text-sm text-[#475569] leading-relaxed">
-                Anda akan menghapus permanen toko <strong className="text-[#1E293B]">{deleteTarget.name}</strong> (User ID:{' '}
-                {deleteTarget.userId}). Semua data produk, harga, stok, foto, video iklan, riwayat
-                pencarian, penilaian, dan laporan toko ini akan terhapus selamanya.
+                {copy.deleteModalDescPrefix} <strong className="text-[#1E293B]">{deleteTarget.name}</strong> (User ID:{' '}
+                {deleteTarget.userId}). {copy.deleteModalDescSuffix}
               </p>
               <div className="flex justify-end gap-3 pt-2">
                 <button
@@ -3075,7 +3054,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setDeleteTarget(null)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] text-[#1E293B] hover:bg-[#E0F2FE] text-sm font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="button"
@@ -3083,7 +3062,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={handleConfirmDeleteStore}
                   className="min-h-[44px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {deleting ? 'Menghapus...' : 'Ya, Hapus Permanen'}
+                  {deleting ? copy.btnDeleting : copy.btnConfirmDelete}
                 </button>
               </div>
             </div>
@@ -3103,11 +3082,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div>
                 <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] flex items-center gap-2">
                   <Smartphone className="w-5 h-5 text-[#0284C7] shrink-0" />
-                  <span>Pengaturan Update APK (Firebase)</span>
+                  <span>{copy.apkModalTitle}</span>
                 </h3>
                 <p className="text-xs text-[#475569] mt-0.5">
-                  Dokumen global <code className="font-mono">app_config/version_info</code> ·
-                  Versi build saat ini: v{CURRENT_APP_VERSION} (#{CURRENT_APP_VERSION_CODE})
+                  {copy.apkModalSub(CURRENT_APP_VERSION, CURRENT_APP_VERSION_CODE)}
                 </p>
               </div>
               <button
@@ -3122,7 +3100,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <form onSubmit={handleSaveAppVersionConfig} className="p-4 sm:p-6 space-y-4">
               {appVerLoading ? (
                 <div className="py-8 text-center text-sm text-[#475569]">
-                  Memuat konfigurasi versi dari Firebase...
+                  {copy.apkModalLoading}
                 </div>
               ) : (
                 <>
@@ -3135,7 +3113,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        latest_version (cth: 1.0.1)
+                        {copy.apkLatestVerLabel}
                       </label>
                       <input
                         type="text"
@@ -3148,7 +3126,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        version_code (integer, cth: 2)
+                        {copy.apkVerCodeLabel}
                       </label>
                       <input
                         type="number"
@@ -3165,7 +3143,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      apk_download_url (Link langsung .apk, cth: GitHub Releases)
+                      {copy.apkUrlLabel}
                     </label>
                     <input
                       type="url"
@@ -3179,13 +3157,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      release_notes (Catatan pembaruan)
+                      {copy.apkNotesLabel}
                     </label>
                     <textarea
                       rows={3}
                       value={appVerNotes}
                       onChange={(e) => setAppVerNotes(e.target.value)}
-                      placeholder="- Perbaikan sinkronisasi real-time&#10;- Peningkatan stabilitas printer Bluetooth"
+                      placeholder={copy.apkNotesPlaceholder}
                       className="w-full p-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm bg-[#F8FAFC] text-[#1E293B] outline-none"
                     />
                   </div>
@@ -3199,11 +3177,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                     />
                     <div>
                       <span className="block text-xs font-extrabold text-[#1E293B]">
-                        force_update (Update Wajib)
+                        {copy.apkForceLabel}
                       </span>
                       <span className="block text-[11px] text-[#475569] mt-0.5">
-                        Jika dicentang, tombol &quot;Nanti&quot; disembunyikan dan pengguna wajib
-                        mengunduh versi terbaru untuk melanjutkan.
+                        {copy.apkForceDesc}
                       </span>
                     </div>
                   </label>
@@ -3216,14 +3193,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setShowAppVersionModal(false)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] text-[#1E293B] hover:bg-[#E0F2FE] text-sm font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={appVerLoading || appVerSaving}
                   className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {appVerSaving ? 'Menyimpan...' : 'Simpan ke Firestore'}
+                  {appVerSaving ? copy.btnSaving : copy.btnSaveFirestore}
                 </button>
               </div>
             </form>
@@ -3243,10 +3220,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div>
                 <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] flex items-center gap-2">
                   <BadgePercent className="w-5 h-5 text-[#B45309] shrink-0" />
-                  <span>Atur Harga Paket Toko, Iklan &amp; Diskon</span>
+                  <span>{copy.pricingModalTitle}</span>
                 </h3>
                 <p className="text-xs text-[#475569] mt-0.5">
-                  Perubahan harga langsung tersinkron ke form Pengembang maupun Dashboard Sales.
+                  {copy.pricingModalSub}
                 </p>
               </div>
               <button
@@ -3268,17 +3245,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               {/* Store Subscription Plan Prices */}
               <div className="rounded-3xl bg-[#F8FAFC] border border-sky-200 p-4 space-y-3">
                 <h4 className="font-display text-sm font-extrabold text-[#1E293B]">
-                  1. Harga Paket Toko Terdaftar (Rp)
+                  {copy.pricingSection1}
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {(['3_months', '6_months', '12_months'] as const).map((pid) => (
                     <div key={pid}>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        {pid === '3_months'
-                          ? 'Paket 3 Bulan'
-                          : pid === '6_months'
-                            ? 'Paket 6 Bulan'
-                            : 'Paket 12 Bulan'}
+                        {getPlanLabel(pid)}
                       </label>
                       <input
                         type="number"
@@ -3301,7 +3274,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Diskon Promo Paket Toko
+                      {copy.pricingStoreDiscLabel}
                     </label>
                     <select
                       value={pricingDraft.storeDiscountType}
@@ -3313,14 +3286,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       }
                       className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
                     >
-                      <option value="none">Tanpa Diskon</option>
-                      <option value="percent">Diskon Persen (%)</option>
-                      <option value="nominal">Potongan Nominal (Rp)</option>
+                      <option value="none">{copy.discNone}</option>
+                      <option value="percent">{copy.discPercent}</option>
+                      <option value="nominal">{copy.discNominal}</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Nilai Diskon Paket Toko
+                      {copy.pricingStoreDiscValLabel}
                     </label>
                     <input
                       type="number"
@@ -3343,17 +3316,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               {/* Paid Ads Plan Prices */}
               <div className="rounded-3xl bg-[#E0F2FE]/45 border border-sky-200 p-4 space-y-3">
                 <h4 className="font-display text-sm font-extrabold text-[#1E293B]">
-                  2. Harga Paket Iklan Toko (Rp)
+                  {copy.pricingSection2}
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {(['3_months', '6_months', '12_months'] as const).map((pid) => (
                     <div key={pid}>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        {pid === '3_months'
-                          ? 'Iklan 3 Bulan'
-                          : pid === '6_months'
-                            ? 'Iklan 6 Bulan'
-                            : 'Iklan 12 Bulan'}
+                        {copy.storeAdPlanPrefix}{' '}
+                        {getAdDurationLabel(pid === '3_months' ? 3 : pid === '6_months' ? 6 : 12)}
                       </label>
                       <input
                         type="number"
@@ -3376,7 +3346,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Diskon Promo Paket Iklan
+                      {copy.pricingAdDiscLabel}
                     </label>
                     <select
                       value={pricingDraft.adDiscountType}
@@ -3388,14 +3358,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       }
                       className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
                     >
-                      <option value="none">Tanpa Diskon</option>
-                      <option value="percent">Diskon Persen (%)</option>
-                      <option value="nominal">Potongan Nominal (Rp)</option>
+                      <option value="none">{copy.discNone}</option>
+                      <option value="percent">{copy.discPercent}</option>
+                      <option value="nominal">{copy.discNominal}</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Nilai Diskon Paket Iklan
+                      {copy.pricingAdDiscValLabel}
                     </label>
                     <input
                       type="number"
@@ -3421,14 +3391,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setShowPricingModal(false)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={pricingSaving}
                   className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {pricingSaving ? 'Menyimpan...' : 'Simpan Harga & Diskon'}
+                  {pricingSaving ? copy.btnSaving : copy.btnSavePricing}
                 </button>
               </div>
             </form>
@@ -3446,7 +3416,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)] animate-pastel-pop">
             <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 flex items-center justify-between gap-2 border-b border-sky-200">
               <h3 className="font-display text-base sm:text-lg font-extrabold truncate">
-                Ganti Password Sales · {resetSalesTarget.name}
+                {copy.resetSalesModalTitle(resetSalesTarget.name)}
               </h3>
               <button
                 type="button"
@@ -3458,18 +3428,19 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             </div>
             <form onSubmit={handleSaveSalesPassword} className="p-4 sm:p-6 space-y-4">
               <p className="text-xs text-[#475569]">
-                User ID Sales: <strong className="font-mono text-[#1E293B]">{resetSalesTarget.userId}</strong>
+                {copy.resetSalesUidPrefix}{' '}
+                <strong className="font-mono text-[#1E293B]">{resetSalesTarget.userId}</strong>
               </p>
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Password Baru Sales *
+                  {copy.resetSalesNewPassLabel}
                 </label>
                 <input
                   type="text"
                   required
                   value={resetSalesPassword}
                   onChange={(e) => setResetSalesPassword(e.target.value)}
-                  placeholder="Minimal 4 karakter"
+                  placeholder={copy.salesPassPlaceholder}
                   className="w-full min-h-[44px] px-4 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 text-sm font-mono bg-[#F8FAFC] text-[#1E293B] outline-none"
                 />
               </div>
@@ -3479,14 +3450,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setResetSalesTarget(null)}
                   className="min-h-[42px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-sm font-bold text-[#1E293B] cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={resettingSalesPass}
                   className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {resettingSalesPass ? 'Menyimpan...' : 'Simpan Password'}
+                  {resettingSalesPass ? copy.btnSaving : copy.btnSavePassword}
                 </button>
               </div>
             </form>
@@ -3506,7 +3477,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div className="min-w-0">
                 <h3 className="font-display text-base sm:text-lg font-extrabold flex items-center gap-2 text-[#1E293B]">
                   <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
-                  <span className="truncate">Accept &amp; Aktifkan Toko · {approveModalTarget.storeName}</span>
+                  <span className="truncate">{copy.approveModalTitle(approveModalTarget.storeName)}</span>
                 </h3>
                 <p className="text-xs text-[#475569] mt-0.5 truncate">
                   Sales: {approveModalTarget.createdBySalesName} ({approveModalTarget.createdBySalesId})
@@ -3524,11 +3495,11 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <form onSubmit={handleConfirmApproveRequest} className="p-4 sm:p-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-[#F8FAFC] border border-sky-200 rounded-2xl p-3.5">
                 <div>
-                  <span className="text-[#475569]">User ID Pegawai:</span>{' '}
+                  <span className="text-[#475569]">{copy.staffUidLabel}</span>{' '}
                   <strong className="font-mono text-[#1E293B]">{approveModalTarget.staffUserId}</strong>
                 </div>
                 <div>
-                  <span className="text-[#475569]">User ID Owner:</span>{' '}
+                  <span className="text-[#475569]">{copy.ownerUidLabel}</span>{' '}
                   <strong className="font-mono text-[#0284C7]">{approveModalTarget.ownerUserId}</strong>
                 </div>
               </div>
@@ -3536,7 +3507,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Paket Langganan Toko
+                    {copy.approveSubPlanLabel}
                   </label>
                   <select
                     value={approveSubPlan}
@@ -3545,7 +3516,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   >
                     {dynamicStorePlans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.label} ({p.priceLabel})
+                        {getPlanLabel(p.id, p.label)} ({p.priceLabel})
                       </option>
                     ))}
                   </select>
@@ -3553,16 +3524,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Mode Iklan Berbayar
+                    {copy.approveAdModeLabel}
                   </label>
                   <select
                     value={approveAdMode}
                     onChange={(e) => setApproveAdMode(e.target.value as AdOwnerType)}
                     className="w-full min-h-[44px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
                   >
-                    <option value="store">Iklan Toko (Kelola Sendiri)</option>
-                    <option value="developer">Iklan Pengembang</option>
-                    <option value="none">Tanpa Paket Iklan</option>
+                    <option value="store">{copy.approveAdStoreOpt}</option>
+                    <option value="developer">{copy.approveAdDevOpt}</option>
+                    <option value="none">{copy.approveAdNoneOpt}</option>
                   </select>
                 </div>
               </div>
@@ -3570,7 +3541,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               {approveAdMode === 'store' && (
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Durasi Paket Iklan Toko
+                    {copy.approveAdDurLabel}
                   </label>
                   <select
                     value={approveAdPlan}
@@ -3579,7 +3550,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   >
                     {dynamicAdPlans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.label} ({p.priceLabel})
+                        {copy.storeAdPlanPrefix} {getAdDurationLabel(p.months)} ({p.priceLabel})
                       </option>
                     ))}
                   </select>
@@ -3589,21 +3560,21 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Tambahan Diskon
+                    {copy.approveExtraDiscLabel}
                   </label>
                   <select
                     value={approveDiscountType}
                     onChange={(e) => setApproveDiscountType(e.target.value as DiscountType)}
                     className="w-full min-h-[44px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
                   >
-                    <option value="none">Tanpa Diskon</option>
-                    <option value="percent">Diskon Persen (%)</option>
-                    <option value="nominal">Potongan Nominal (Rp)</option>
+                    <option value="none">{copy.discNone}</option>
+                    <option value="percent">{copy.discPercent}</option>
+                    <option value="nominal">{copy.discNominal}</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Nilai Diskon
+                    {copy.approveDiscValLabel}
                   </label>
                   <input
                     type="number"
@@ -3619,7 +3590,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Catatan Pembayaran
+                  {copy.approvePayNoteLabel}
                 </label>
                 <input
                   type="text"
@@ -3632,7 +3603,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               <div className="rounded-2xl bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border border-sky-200 p-3.5 flex items-center justify-between">
                 <span className="text-xs font-extrabold text-[#1E293B] inline-flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-[#0284C7]" />
-                  Total Akhir Disetujui
+                  {copy.approveTotalLabel}
                 </span>
                 <span className="font-mono text-lg font-black text-[#0369A1]">
                   {formatRupiah(
@@ -3654,14 +3625,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setApproveModalTarget(null)}
                   className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-sm font-bold text-[#1E293B] cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={Boolean(approvingReqId)}
                   className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-b from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border border-emerald-300 text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {approvingReqId ? 'Mengaktifkan Toko...' : 'Konfirmasi Accept & Aktifkan'}
+                  {approvingReqId ? copy.approvingStoreBtn : copy.btnConfirmAccept}
                 </button>
               </div>
             </form>
@@ -3679,20 +3650,20 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-rose-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)] animate-pastel-pop">
             <div className="bg-rose-50 border-b border-rose-200 text-rose-900 px-5 sm:px-6 py-4">
               <h3 className="font-display text-base sm:text-lg font-extrabold text-rose-900">
-                Tolak Pengajuan · {rejectModalTarget.storeName}
+                {copy.rejectModalTitle(rejectModalTarget.storeName)}
               </h3>
             </div>
             <form onSubmit={handleConfirmRejectRequest} className="p-4 sm:p-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Alasan Penolakan (Ditampilkan ke Sales)
+                  {copy.rejectReasonInputLabel}
                 </label>
                 <textarea
                   rows={3}
                   required
                   value={rejectReasonInput}
                   onChange={(e) => setRejectReasonInput(e.target.value)}
-                  placeholder="Contoh: Bukti pembayaran belum sesuai atau User ID perlu diperbaiki."
+                  placeholder={copy.rejectReasonPlaceholder}
                   className="w-full p-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] text-sm bg-[#F8FAFC] text-[#1E293B] outline-none"
                 />
               </div>
@@ -3702,14 +3673,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onClick={() => setRejectModalTarget(null)}
                   className="min-h-[42px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-sm font-bold text-[#1E293B] cursor-pointer btn-pastel-spring"
                 >
-                  Batal
+                  {copy.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={rejectingReq}
                   className="min-h-[42px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
                 >
-                  {rejectingReq ? 'Memproses...' : 'Tolak Pengajuan'}
+                  {rejectingReq ? copy.btnProcessing : copy.btnConfirmReject}
                 </button>
               </div>
             </form>
@@ -3738,7 +3709,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             </button>
             <img
               src={proofPreviewUrl}
-              alt="Bukti pembayaran"
+              alt={copy.paymentProofAlt}
               className="w-full max-h-[75vh] object-contain rounded-2xl"
             />
           </div>

@@ -28,6 +28,8 @@ import {
   verifyOfflineSalesLogin,
 } from '../storage/salesDeviceDb';
 import type { ProductRecord, SalesAccountRecord, StorePublicInfo } from '../types';
+import { useI18n } from '../i18n/I18nContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import {
   ABCBlocks3D,
   GlowingMilkBottleIcon,
@@ -216,6 +218,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   onDeveloperLoginSuccess,
   onSalesLoginSuccess,
 }) => {
+  const { t, tr } = useI18n();
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -246,7 +249,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
 
     const cleanUserId = rawUserId.trim();
     if (!cleanUserId || !rawPassword) {
-      setErrorMsg('User ID dan password wajib diisi.');
+      setErrorMsg(t('login.errMissingCreds'));
       return;
     }
 
@@ -513,7 +516,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
           'Gagal masuk dalam mode offline. Periksa User ID & Password Anda.'
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'User ID atau password tidak sesuai.');
+      setErrorMsg(tr(err?.message || 'User ID atau password tidak sesuai.'));
     } finally {
       setLoading(false);
       setTrialLoading(false);
@@ -535,7 +538,12 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   const isBusy = loading || trialLoading;
 
   return (
-    <main className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center px-3.5 pt-5 pb-6 sm:px-6 sm:pt-8 sm:pb-10 lg:px-8 overflow-x-clip">
+    <main className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center px-3.5 pt-16 pb-6 sm:px-6 sm:pt-14 sm:pb-10 lg:px-8 overflow-x-clip">
+      {/* Multi-Language Switcher anchored cleanly at top-right corner */}
+      <div className="absolute top-3.5 right-3.5 sm:top-6 sm:right-6 z-30">
+        <LanguageSwitcher />
+      </div>
+
       <div className="relative z-10 w-full max-w-[430px] sm:max-w-[460px] 2xl:max-w-[520px] flex flex-col items-stretch">
         {/* Top Hero Lockup directly over the soft Baby Pastel backdrop */}
         <div className="relative px-1.5 sm:px-2 pt-2 pb-7 sm:pb-8 flex items-end justify-between gap-2 animate-pastel-enter stagger-1">
@@ -550,7 +558,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
               </span>
             </h1>
             <p className="text-xs sm:text-sm 2xl:text-base font-semibold text-[#475569] mt-2 leading-snug max-w-[260px]">
-              Masuk untuk membuka aplikasi toko Anda
+              {t('login.heroSub')}
             </p>
           </div>
         </div>
@@ -563,10 +571,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
             {!isOnline && (
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
                 <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                <span>
-                  Perangkat sedang <strong>offline</strong>. Anda tetap bisa masuk menggunakan User
-                  ID &amp; Password toko, Owner, atau Trial Account.
-                </span>
+                <span>{t('login.offlineNotice')}</span>
               </div>
             )}
 
@@ -575,7 +580,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                 role="status"
                 className="p-3.5 rounded-2xl bg-[#F0F9FF] border border-sky-200 text-[#1E293B] text-xs sm:text-sm font-medium"
               >
-                {sessionNotice}
+                {tr(sessionNotice)}
               </div>
             )}
 
@@ -584,7 +589,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                 role="alert"
                 className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium"
               >
-                {errorMsg}
+                {tr(errorMsg)}
               </div>
             )}
 
@@ -595,7 +600,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   className="inline-flex items-center gap-2 text-sm sm:text-[15px] font-extrabold text-[#1E293B] mb-2 ml-1"
                 >
                   <User className="w-4.5 h-4.5 text-[#0284C7]" aria-hidden="true" />
-                  <span>User ID</span>
+                  <span>{t('login.userIdLabel')}</span>
                 </label>
                 <div className="relative flex items-center rounded-full bg-[#F8FAFC] border border-sky-200 focus-within:border-[#38BDF8] focus-within:bg-white focus-within:ring-4 focus-within:ring-sky-200/50 transition-all">
                   <input
@@ -603,7 +608,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                     type="text"
                     value={userId}
                     onChange={(e) => setUserId(e.target.value)}
-                    placeholder="Masukkan User ID"
+                    placeholder={t('login.userIdPlaceholder')}
                     autoComplete="off"
                     autoCapitalize="none"
                     className="w-full min-h-[50px] px-5 py-2.5 rounded-full bg-transparent text-[#1E293B] placeholder:text-slate-400 font-sans text-sm sm:text-[15px] focus:outline-none focus-visible:outline-none"
@@ -618,7 +623,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   className="inline-flex items-center gap-2 text-sm sm:text-[15px] font-extrabold text-[#1E293B] mb-2 ml-1"
                 >
                   <Lock className="w-4.5 h-4.5 text-[#059669]" aria-hidden="true" />
-                  <span>Password</span>
+                  <span>{t('login.passwordLabel')}</span>
                 </label>
                 <div className="relative flex items-center rounded-full bg-[#F8FAFC] border border-sky-200 focus-within:border-[#38BDF8] focus-within:bg-white focus-within:ring-4 focus-within:ring-sky-200/50 transition-all">
                   <PastelPadlockIcon className="w-5 h-5 absolute left-4 pointer-events-none" />
@@ -627,7 +632,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan Password"
+                    placeholder={t('login.passwordPlaceholder')}
                     autoComplete="current-password"
                     className="w-full min-h-[50px] pl-11 pr-12 py-2.5 rounded-full bg-transparent text-[#1E293B] placeholder:text-slate-400 text-sm sm:text-[15px] focus:outline-none focus-visible:outline-none"
                     required
@@ -635,7 +640,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label="Tampilkan atau sembunyikan password"
+                    aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] rounded-full hover:bg-sky-100/70 flex items-center justify-center text-[#1E293B] cursor-pointer transition-colors"
                   >
                     {showPassword ? <EyeOff className="w-4.5 h-4.5" /> : <Eye className="w-4.5 h-4.5" />}
@@ -650,7 +655,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   className="btn-pastel-spring btn-pastel-shimmer w-full min-h-[52px] sm:min-h-[54px] 2xl:min-h-[60px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border border-sky-300 font-display font-extrabold text-base sm:text-lg 2xl:text-xl inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-[0_12px_28px_rgba(125,211,252,0.34)]"
                 >
                   <LogIn className="w-5 h-5 shrink-0" />
-                  <span>{loading ? 'Memverifikasi...' : 'Masuk'}</span>
+                  <span>{loading ? t('login.verifying') : t('login.submitBtn')}</span>
                 </button>
 
                 <button
@@ -660,13 +665,13 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                   className="btn-pastel-spring w-full min-h-[50px] sm:min-h-[52px] 2xl:min-h-[56px] px-6 py-3 rounded-full bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-amber-200 text-[#1E293B] font-display font-extrabold text-base 2xl:text-lg inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-[0_6px_18px_rgba(253,230,138,0.28)]"
                 >
                   <PastelSparkleKeyIcon className="w-6 h-6 shrink-0" />
-                  <span>{trialLoading ? 'Membuka Trial...' : 'Trial Account'}</span>
+                  <span>{trialLoading ? t('login.trialLoading') : t('login.trialBtn')}</span>
                 </button>
               </div>
             </form>
 
             <p className="pt-1 text-xs sm:text-[13px] 2xl:text-sm text-[#475569] text-center leading-relaxed px-1 sm:px-2">
-              Gunakan User ID dan Password menu Pegawai Toko, Menu Owner, atau akun Sales resmi dari pengembang.
+              {t('login.footerHint')}
             </p>
           </div>
         </div>

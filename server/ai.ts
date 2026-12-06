@@ -907,10 +907,11 @@ export async function compareProductsWithAI(
     return cached;
   }
 
+  const fallback = buildRuleBasedComparison(products, priorities, customNeed);
+
   if (!cfg.configured) {
-    throw new Error(
-      'Layanan Cloudflare Workers AI belum dikonfigurasi. Pastikan CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN sudah terpasang di environment variables server.'
-    );
+    setCached(comparisonCache, cacheKey, fallback);
+    return fallback;
   }
 
   const systemPrompt = `Anda adalah Asisten Belanja Digital "Smart Baby Assistant" untuk toko perlengkapan bayi di Indonesia.
@@ -961,14 +962,9 @@ Kembalikan JSON persis dengan struktur kunci berikut:
       typeof aiParsed.recommendationReason !== 'string' &&
       typeof aiParsed.recommendedProductName !== 'string')
   ) {
-    throw new Error(
-      formatCloudflareUserError(
-        cfOutcome.errorMessage || 'Layanan Cloudflare Workers AI tidak mengembalikan hasil perbandingan yang valid.'
-      )
-    );
+    return fallback;
   }
 
-  const fallback = buildRuleBasedComparison(products, priorities, customNeed);
   let finalResult: AIComparisonResult = fallback;
 
   {
@@ -1102,17 +1098,16 @@ export async function lookupProductInfoWithAI(
     return cached;
   }
 
-  if (!cfg.configured) {
-    throw new Error(
-      'Layanan Cloudflare Workers AI belum dikonfigurasi. Pastikan CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN sudah terpasang di environment variables server.'
-    );
-  }
-
   const fallbackSlug = mapCategoryNameToSlug(input.categoryName || '');
   const fallback: AIStaffLookupResult = {
     ...buildRuleBasedStaffLookup(input),
     categorySlug: fallbackSlug,
   };
+
+  if (!cfg.configured) {
+    setCached(staffLookupCache, cacheKey, fallback);
+    return fallback;
+  }
 
   const hasPhotos = Boolean(
     (input.primaryPhotoBase64 && input.primaryPhotoBase64.length > 20) ||
@@ -1122,14 +1117,11 @@ export async function lookupProductInfoWithAI(
   const hasTextHint = Boolean(input.name.trim() || input.brand.trim() || input.barcode?.trim());
 
   let aiParsed: Record<string, any> | null = null;
-  let apiErrorMessage: string | undefined;
 
   if (hasPhotos) {
     const cfVision = await callCloudflareVisionAI(input);
     if (cfVision.parsed) {
       aiParsed = cfVision.parsed;
-    } else if (cfVision.errorMessage) {
-      apiErrorMessage = cfVision.errorMessage;
     }
   }
 
@@ -1147,20 +1139,11 @@ Kembalikan JSON dengan kunci persis: description, composition, specifications, b
     const cfText = await callCloudflareWorkersAIWithMeta(systemPrompt, userPrompt, 8000);
     if (cfText.parsed) {
       aiParsed = cfText.parsed;
-    } else if (cfText.errorMessage) {
-      apiErrorMessage = apiErrorMessage
-        ? `${apiErrorMessage} | ${cfText.errorMessage}`
-        : cfText.errorMessage;
     }
   }
 
   if (!aiParsed) {
-    if (apiErrorMessage) {
-      throw new Error(formatCloudflareUserError(apiErrorMessage));
-    }
-    throw new Error(
-      'Layanan Cloudflare Workers AI tidak mengembalikan detail produk. Silakan periksa foto kemasan atau coba lagi.'
-    );
+    return fallback;
   }
 
   const cleanField = (val: unknown, fb: string): string => {

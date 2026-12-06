@@ -1348,6 +1348,7 @@ async function startServer() {
         res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ videos: listAdVideos('store', store.id) });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat video iklan toko.' });
@@ -1356,7 +1357,7 @@ async function startServer() {
 
   const videoUploadParser = express.raw({
     type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
-    limit: '80mb',
+    limit: '100mb',
   });
 
   function parseAdUploadMetadata(req: Request): {
@@ -1398,9 +1399,9 @@ async function startServer() {
     }
 
     const durationSeconds = Number(req.headers['x-duration-seconds'] || 0);
-    if (Number.isNaN(durationSeconds) || durationSeconds <= 0 || durationSeconds > 60.5) {
+    if (Number.isNaN(durationSeconds) || durationSeconds <= 0 || durationSeconds > 180.5) {
       res.status(400).json({
-        error: 'Durasi video wajib maksimal 60 detik.',
+        error: 'Durasi video iklan maksimal adalah 3 menit!',
       });
       return;
     }
@@ -1539,6 +1540,7 @@ async function startServer() {
         res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ banners: listAdBanners('store', store.id) });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat banner iklan toko.' });

@@ -34,12 +34,647 @@ import {
   salesOrderToReceiptPayload,
   subscribePrinterStatus,
 } from '../utils/bluetoothPrinter';
+import { useI18n } from '../i18n/I18nContext';
+import type { AppLanguage } from '../i18n/types';
 import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface NoticePayload {
   type: 'ok' | 'err';
   text: string;
 }
+
+const ORDERS_COPY: Record<
+  AppLanguage,
+  {
+    disconnectedMsg: string;
+    sampleStoreName: string;
+    sampleCustomer: string;
+    sampleProduct: string;
+    sampleTitle: string;
+    printerTitle: string;
+    statusLabel: string;
+    connected: string;
+    notConnected: string;
+    deviceLabel: string;
+    readyToPrint: (device: string) => string;
+    btReadyDesc: string;
+    btUnsupportedDesc: string;
+    previewReceiptBtn: string;
+    disconnectPrinterBtn: string;
+    connectingBtn: string;
+    connectPrinterBtn: string;
+    previewModalTitle: string;
+    previewModalDesc: string;
+    closePreviewAria: string;
+    testBrowserPrintBtn: string;
+    closeBtn: string;
+    reviewOrderSub: string;
+    historyDetailSub: string;
+    defaultCustomer: string;
+    closeDetailAria: string;
+    customerNameLabel: string;
+    orderTimeLabel: string;
+    printedAtLabel: string;
+    customerNoteLabel: string;
+    itemDetailsTitle: (count: number) => string;
+    subtotalLabel: string;
+    priorityFeeLabel: string;
+    totalTransactionLabel: string;
+    processingBtn: string;
+    printReceiptBtn: string;
+    printingBtn: string;
+    fallbackTitle: string;
+    fallbackOrderPrefix: string;
+    closeFallbackAria: string;
+    fallbackInstruction: (customer: string) => { before: string; middle: string; after: string };
+    historyTitleWord: string;
+    printViaBrowserBtn: string;
+    confirmSimBtn: string;
+    movedToHistoryMsg: (base: string, receiptNo: string) => string;
+    prepPrintErr: string;
+    browserPrintedMsg: (receiptNo: string) => string;
+    simConfirmedMsg: (receiptNo: string) => string;
+    priorityOrdersHeader: (storeName: string) => string;
+    incomingOrdersHeader: (storeName: string) => string;
+    priorityDesc: { p1: string; b1: string; p2: string; b2: string; p3: string };
+    incomingDesc: { p1: string; b1: string; p2: string };
+    refreshBtn: (count: number) => string;
+    loadingPriority: string;
+    loadingIncoming: string;
+    emptyPriorityTitle: string;
+    emptyIncomingTitle: string;
+    emptyPriorityDesc: { p1: string; b1: string; p2: string };
+    emptyIncomingDesc: { p1: string; b1: string; p2: string };
+    priorityBadge: string;
+    itemsUnit: string;
+    notePrefix: string;
+    reviewOrderBtn: string;
+    loadHistoryErr: string;
+    periodDaily: string;
+    periodWeekly: string;
+    periodMonthly: string;
+    historyHeader: (storeName: string) => string;
+    historySubtitle: string;
+    refreshHistoryAria: string;
+    refreshShortBtn: string;
+    orderCountLabel: (periodLabel: string) => string;
+    totalTxValueLabel: string;
+    loadingHistory: string;
+    emptyHistoryTitle: string;
+    emptyHistoryDesc: { p1: string; b1: string; p2: string };
+    viewDetailArrow: string;
+  }
+> = {
+  id: {
+    disconnectedMsg: 'Koneksi printer Bluetooth telah diputus.',
+    sampleStoreName: 'Smart Baby Assistant',
+    sampleCustomer: 'Contoh Konsumen',
+    sampleProduct: 'Botol Susu Anti-Kolik 160ml',
+    sampleTitle: 'Contoh Struk Toko',
+    printerTitle: 'Connect Printer Kasir',
+    statusLabel: 'Status',
+    connected: 'Terhubung',
+    notConnected: 'Belum Terhubung',
+    deviceLabel: 'Perangkat',
+    readyToPrint: (device) => `Siap mencetak struk langsung ke ${device}.`,
+    btReadyDesc:
+      'Hubungkan printer thermal Bluetooth (58mm/80mm) via Web Bluetooth API, atau pakai fallback Cetak Browser / Simulasi Struk.',
+    btUnsupportedDesc:
+      'Browser/perangkat ini belum mendukung Web Bluetooth langsung. Saat klik Cetak Struk, sistem otomatis membuka Preview & Cetak Browser / Simulasi Struk.',
+    previewReceiptBtn: 'Preview Format Struk',
+    disconnectPrinterBtn: 'Putuskan Printer',
+    connectingBtn: 'Menyambungkan...',
+    connectPrinterBtn: 'Connect Printer',
+    previewModalTitle: 'Preview Format Struk Kasir',
+    previewModalDesc: 'Fallback cetak browser / simulasi untuk perangkat non-Bluetooth',
+    closePreviewAria: 'Tutup preview struk',
+    testBrowserPrintBtn: 'Cetak Test Browser',
+    closeBtn: 'Tutup',
+    reviewOrderSub: 'Review Orderan Masuk',
+    historyDetailSub: 'Detail History Orderan',
+    defaultCustomer: 'Konsumen Toko',
+    closeDetailAria: 'Tutup detail order',
+    customerNameLabel: 'Nama Konsumen',
+    orderTimeLabel: 'Waktu Order Masuk (24 Jam)',
+    printedAtLabel: 'Dicetak',
+    customerNoteLabel: 'Catatan Konsumen:',
+    itemDetailsTitle: (count) => `Rincian Barang (${count} item)`,
+    subtotalLabel: 'Subtotal Barang',
+    priorityFeeLabel: 'Biaya Orderan Prioritas',
+    totalTransactionLabel: 'Total Transaksi',
+    processingBtn: 'Memproses...',
+    printReceiptBtn: 'Cetak Struk',
+    printingBtn: 'Mencetak...',
+    fallbackTitle: 'Preview & Cetak Struk Cadangan',
+    fallbackOrderPrefix: 'Order',
+    closeFallbackAria: 'Tutup modal cetak cadangan',
+    fallbackInstruction: (customer) => ({
+      before: 'Pilih salah satu metode cetak di bawah ini untuk menyelesaikan orderan ',
+      middle: `${customer} dan memindahkannya ke `,
+      after: ':',
+    }),
+    historyTitleWord: 'History Orderan',
+    printViaBrowserBtn: 'Cetak via Browser',
+    confirmSimBtn: 'Konfirmasi Simulasi Struk',
+    movedToHistoryMsg: (base, receiptNo) => `${base} Order ${receiptNo} dipindahkan ke History Orderan.`,
+    prepPrintErr: 'Terjadi kendala saat menyiapkan cetak struk.',
+    browserPrintedMsg: (receiptNo) =>
+      `Struk ${receiptNo} dicetak melalui browser dan dipindahkan ke History Orderan.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Order ${receiptNo} dikonfirmasi (Simulasi Struk) dan dipindahkan ke History Orderan.`,
+    priorityOrdersHeader: (storeName) => `Orderan Prioritas · ${storeName}`,
+    incomingOrdersHeader: (storeName) => `Orderan Masuk · ${storeName}`,
+    priorityDesc: {
+      p1: 'Pesanan jalur ',
+      b1: 'Orderan Prioritas',
+      p2: ' (+Rp 10.000) dari konsumen toko ini. Siapkan lebih cepat lalu cetak struk untuk pindah ke ',
+      b2: 'History Orderan',
+      p3: '.',
+    },
+    incomingDesc: {
+      p1: 'Daftar pesanan aktif dari konsumen toko ini. Setelah cetak struk selesai, pesanan otomatis berpindah ke ',
+      b1: 'History Orderan',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Muat Ulang (${count})`,
+    loadingPriority: 'Memuat daftar orderan prioritas...',
+    loadingIncoming: 'Memuat daftar orderan masuk...',
+    emptyPriorityTitle: 'Belum ada orderan prioritas saat ini',
+    emptyIncomingTitle: 'Belum ada orderan masuk saat ini',
+    emptyPriorityDesc: {
+      p1: 'Saat konsumen memesan lewat menu atau barcode ',
+      b1: 'Orderan Prioritas',
+      p2: ', pesanan akan langsung masuk ke antrean ini secara otomatis.',
+    },
+    emptyIncomingDesc: {
+      p1: 'Saat konsumen mengirim pesanan melalui tombol ',
+      b1: 'Submit Order',
+      p2: ', pesanan akan langsung tampil di sini secara otomatis.',
+    },
+    priorityBadge: 'Orderan Prioritas',
+    itemsUnit: 'barang',
+    notePrefix: 'Catatan',
+    reviewOrderBtn: 'Review Orderan',
+    loadHistoryErr: 'Gagal memuat arsip history orderan.',
+    periodDaily: 'Harian',
+    periodWeekly: 'Mingguan',
+    periodMonthly: 'Bulanan',
+    historyHeader: (storeName) => `History Orderan · ${storeName}`,
+    historySubtitle:
+      'Arsip internal pesanan yang sudah dicetak struknya. Klik baris mana saja untuk melihat detail item dan jam 24 jam lengkap.',
+    refreshHistoryAria: 'Muat ulang history orderan',
+    refreshShortBtn: 'Segarkan',
+    orderCountLabel: (periodLabel) => `Jumlah Orderan (${periodLabel})`,
+    totalTxValueLabel: 'Total Nilai Transaksi',
+    loadingHistory: 'Memuat history orderan...',
+    emptyHistoryTitle: 'Belum ada orderan selesai cetak pada periode ini',
+    emptyHistoryDesc: {
+      p1: 'Orderan dari tab ',
+      b1: 'Orderan Masuk',
+      p2: ' yang sudah selesai dicetak struknya akan otomatis masuk ke arsip ini.',
+    },
+    viewDetailArrow: 'Lihat Detail →',
+  },
+  zh: {
+    disconnectedMsg: '蓝牙打印机连接已断开。',
+    sampleStoreName: 'Smart Baby Assistant',
+    sampleCustomer: '示例顾客',
+    sampleProduct: '防胀气奶瓶 160ml',
+    sampleTitle: '门店小票示例',
+    printerTitle: '连接收银打印机',
+    statusLabel: '状态',
+    connected: '已连接',
+    notConnected: '未连接',
+    deviceLabel: '设备',
+    readyToPrint: (device) => `已准备直接打印小票至 ${device}。`,
+    btReadyDesc:
+      '通过 Web Bluetooth API 连接蓝牙热敏打印机 (58mm/80mm)，或使用备用浏览器打印 / 模拟小票。',
+    btUnsupportedDesc:
+      '当前浏览器/设备暂不支持直接 Web Bluetooth。点击打印小票时，系统将自动打开预览与浏览器打印 / 模拟小票。',
+    previewReceiptBtn: '预览小票格式',
+    disconnectPrinterBtn: '断开打印机',
+    connectingBtn: '正在连接...',
+    connectPrinterBtn: '连接打印机',
+    previewModalTitle: '收银小票格式预览',
+    previewModalDesc: '适用于非蓝牙设备的浏览器打印 / 模拟备用方案',
+    closePreviewAria: '关闭小票预览',
+    testBrowserPrintBtn: '浏览器测试打印',
+    closeBtn: '关闭',
+    reviewOrderSub: '审核新订单',
+    historyDetailSub: '历史订单详情',
+    defaultCustomer: '门店顾客',
+    closeDetailAria: '关闭订单详情',
+    customerNameLabel: '顾客姓名',
+    orderTimeLabel: '下单时间（24小时制）',
+    printedAtLabel: '打印时间',
+    customerNoteLabel: '顾客备注：',
+    itemDetailsTitle: (count) => `商品明细（共 ${count} 件）`,
+    subtotalLabel: '商品小计',
+    priorityFeeLabel: '优先订单费用',
+    totalTransactionLabel: '交易总额',
+    processingBtn: '处理中...',
+    printReceiptBtn: '打印小票',
+    printingBtn: '打印中...',
+    fallbackTitle: '备用小票预览与打印',
+    fallbackOrderPrefix: '订单',
+    closeFallbackAria: '关闭备用打印弹窗',
+    fallbackInstruction: (customer) => ({
+      before: '请选择下方一种打印方式以完成顾客 ',
+      middle: `${customer} 的订单并移至`,
+      after: '：',
+    }),
+    historyTitleWord: '历史订单',
+    printViaBrowserBtn: '通过浏览器打印',
+    confirmSimBtn: '确认模拟小票',
+    movedToHistoryMsg: (base, receiptNo) => `${base} 订单 ${receiptNo} 已移至历史订单。`,
+    prepPrintErr: '准备打印小票时出现问题。',
+    browserPrintedMsg: (receiptNo) => `小票 ${receiptNo} 已通过浏览器打印并移至历史订单。`,
+    simConfirmedMsg: (receiptNo) => `订单 ${receiptNo} 已确认（模拟小票）并移至历史订单。`,
+    priorityOrdersHeader: (storeName) => `优先订单 · ${storeName}`,
+    incomingOrdersHeader: (storeName) => `新进订单 · ${storeName}`,
+    priorityDesc: {
+      p1: '来自本店顾客的',
+      b1: '优先订单',
+      p2: '通道 (+Rp 10.000)。请优先备货，打印小票后将自动移至',
+      b2: '历史订单',
+      p3: '。',
+    },
+    incomingDesc: {
+      p1: '本店顾客的待处理订单列表。打印小票完成后，订单将自动移至',
+      b1: '历史订单',
+      p2: '。',
+    },
+    refreshBtn: (count) => `刷新 (${count})`,
+    loadingPriority: '正在加载优先订单列表...',
+    loadingIncoming: '正在加载新进订单列表...',
+    emptyPriorityTitle: '暂无优先订单',
+    emptyIncomingTitle: '暂无新进订单',
+    emptyPriorityDesc: {
+      p1: '当顾客通过菜单或扫码进入',
+      b1: '优先订单',
+      p2: '下单时，订单将自动进入此队列。',
+    },
+    emptyIncomingDesc: {
+      p1: '当顾客点击',
+      b1: '提交订单',
+      p2: '后，订单将自动显示在此处。',
+    },
+    priorityBadge: '优先订单',
+    itemsUnit: '件商品',
+    notePrefix: '备注',
+    reviewOrderBtn: '查看订单',
+    loadHistoryErr: '加载历史订单存档失败。',
+    periodDaily: '每日',
+    periodWeekly: '每周',
+    periodMonthly: '每月',
+    historyHeader: (storeName) => `历史订单 · ${storeName}`,
+    historySubtitle: '已打印小票的内部订单存档。点击任意一行可查看商品明细与完整24小时时间。',
+    refreshHistoryAria: '刷新历史订单',
+    refreshShortBtn: '刷新',
+    orderCountLabel: (periodLabel) => `订单数量（${periodLabel}）`,
+    totalTxValueLabel: '交易总金额',
+    loadingHistory: '正在加载历史订单...',
+    emptyHistoryTitle: '该时段暂无已打印订单',
+    emptyHistoryDesc: {
+      p1: '在',
+      b1: '新进订单',
+      p2: '标签页中完成打印小票的订单将自动归档至此。',
+    },
+    viewDetailArrow: '查看详情 →',
+  },
+  en: {
+    disconnectedMsg: 'Bluetooth printer connection disconnected.',
+    sampleStoreName: 'Smart Baby Assistant',
+    sampleCustomer: 'Sample Customer',
+    sampleProduct: 'Anti-Colic Baby Bottle 160ml',
+    sampleTitle: 'Sample Store Receipt',
+    printerTitle: 'Connect POS Printer',
+    statusLabel: 'Status',
+    connected: 'Connected',
+    notConnected: 'Not Connected',
+    deviceLabel: 'Device',
+    readyToPrint: (device) => `Ready to print receipts directly to ${device}.`,
+    btReadyDesc:
+      'Connect a Bluetooth thermal printer (58mm/80mm) via Web Bluetooth API, or use Browser Print / Receipt Simulation fallback.',
+    btUnsupportedDesc:
+      'This browser/device does not support direct Web Bluetooth yet. Clicking Print Receipt opens Browser Print / Receipt Simulation automatically.',
+    previewReceiptBtn: 'Preview Receipt Format',
+    disconnectPrinterBtn: 'Disconnect Printer',
+    connectingBtn: 'Connecting...',
+    connectPrinterBtn: 'Connect Printer',
+    previewModalTitle: 'POS Receipt Format Preview',
+    previewModalDesc: 'Browser print / simulation fallback for non-Bluetooth devices',
+    closePreviewAria: 'Close receipt preview',
+    testBrowserPrintBtn: 'Test Browser Print',
+    closeBtn: 'Close',
+    reviewOrderSub: 'Review Incoming Order',
+    historyDetailSub: 'Order History Details',
+    defaultCustomer: 'Store Customer',
+    closeDetailAria: 'Close order details',
+    customerNameLabel: 'Customer Name',
+    orderTimeLabel: 'Order Received Time (24-Hour)',
+    printedAtLabel: 'Printed',
+    customerNoteLabel: 'Customer Note:',
+    itemDetailsTitle: (count) => `Item Breakdown (${count} items)`,
+    subtotalLabel: 'Items Subtotal',
+    priorityFeeLabel: 'Priority Order Fee',
+    totalTransactionLabel: 'Transaction Total',
+    processingBtn: 'Processing...',
+    printReceiptBtn: 'Print Receipt',
+    printingBtn: 'Printing...',
+    fallbackTitle: 'Receipt Preview & Fallback Print',
+    fallbackOrderPrefix: 'Order',
+    closeFallbackAria: 'Close fallback print modal',
+    fallbackInstruction: (customer) => ({
+      before: 'Choose one of the print methods below to complete ',
+      middle: `${customer}'s order and move it to `,
+      after: ':',
+    }),
+    historyTitleWord: 'Order History',
+    printViaBrowserBtn: 'Print via Browser',
+    confirmSimBtn: 'Confirm Receipt Simulation',
+    movedToHistoryMsg: (base, receiptNo) => `${base} Order ${receiptNo} moved to Order History.`,
+    prepPrintErr: 'An issue occurred while preparing the receipt print.',
+    browserPrintedMsg: (receiptNo) =>
+      `Receipt ${receiptNo} printed via browser and moved to Order History.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Order ${receiptNo} confirmed (Receipt Simulation) and moved to Order History.`,
+    priorityOrdersHeader: (storeName) => `Priority Orders · ${storeName}`,
+    incomingOrdersHeader: (storeName) => `Incoming Orders · ${storeName}`,
+    priorityDesc: {
+      p1: '',
+      b1: 'Priority Order',
+      p2: ' lane (+Rp 10.000) from customers at this store. Prepare faster and print the receipt to move to ',
+      b2: 'Order History',
+      p3: '.',
+    },
+    incomingDesc: {
+      p1: 'Active orders from customers at this store. Once receipt printing finishes, orders automatically move to ',
+      b1: 'Order History',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Refresh (${count})`,
+    loadingPriority: 'Loading priority orders...',
+    loadingIncoming: 'Loading incoming orders...',
+    emptyPriorityTitle: 'No priority orders right now',
+    emptyIncomingTitle: 'No incoming orders right now',
+    emptyPriorityDesc: {
+      p1: 'When a customer orders via the ',
+      b1: 'Priority Order',
+      p2: ' menu or barcode, it will appear in this queue automatically.',
+    },
+    emptyIncomingDesc: {
+      p1: 'When a customer submits an order using ',
+      b1: 'Submit Order',
+      p2: ', it will automatically appear here.',
+    },
+    priorityBadge: 'Priority Order',
+    itemsUnit: 'items',
+    notePrefix: 'Note',
+    reviewOrderBtn: 'Review Order',
+    loadHistoryErr: 'Failed to load order history archive.',
+    periodDaily: 'Daily',
+    periodWeekly: 'Weekly',
+    periodMonthly: 'Monthly',
+    historyHeader: (storeName) => `Order History · ${storeName}`,
+    historySubtitle:
+      'Internal archive of orders with printed receipts. Click any row to inspect item details and full 24-hour timestamps.',
+    refreshHistoryAria: 'Refresh order history',
+    refreshShortBtn: 'Refresh',
+    orderCountLabel: (periodLabel) => `Total Orders (${periodLabel})`,
+    totalTxValueLabel: 'Total Transaction Value',
+    loadingHistory: 'Loading order history...',
+    emptyHistoryTitle: 'No printed orders in this period yet',
+    emptyHistoryDesc: {
+      p1: 'Orders from the ',
+      b1: 'Incoming Orders',
+      p2: ' tab whose receipts have been printed will automatically appear here.',
+    },
+    viewDetailArrow: 'View Details →',
+  },
+  pt: {
+    disconnectedMsg: 'Ligação à impressora Bluetooth terminada.',
+    sampleStoreName: 'Smart Baby Assistant',
+    sampleCustomer: 'Cliente Exemplo',
+    sampleProduct: 'Biberão Anticólicas 160ml',
+    sampleTitle: 'Exemplo de Recibo da Loja',
+    printerTitle: 'Ligar Impressora POS',
+    statusLabel: 'Estado',
+    connected: 'Ligada',
+    notConnected: 'Não Ligada',
+    deviceLabel: 'Dispositivo',
+    readyToPrint: (device) => `Pronta para imprimir recibos diretamente em ${device}.`,
+    btReadyDesc:
+      'Ligue uma impressora térmica Bluetooth (58mm/80mm) via Web Bluetooth API ou utilize Impressão do Navegador / Simulação de Recibo.',
+    btUnsupportedDesc:
+      'Este navegador/dispositivo ainda não suporta Web Bluetooth direto. Ao clicar em Imprimir Recibo, abre-se a Pré-visualização e Impressão do Navegador.',
+    previewReceiptBtn: 'Pré-visualizar Formato',
+    disconnectPrinterBtn: 'Desligar Impressora',
+    connectingBtn: 'A ligar...',
+    connectPrinterBtn: 'Ligar Impressora',
+    previewModalTitle: 'Pré-visualização do Recibo POS',
+    previewModalDesc: 'Alternativa de impressão no navegador / simulação sem Bluetooth',
+    closePreviewAria: 'Fechar pré-visualização do recibo',
+    testBrowserPrintBtn: 'Teste de Impressão no Navegador',
+    closeBtn: 'Fechar',
+    reviewOrderSub: 'Rever Pedido Recebido',
+    historyDetailSub: 'Detalhes do Histórico de Pedidos',
+    defaultCustomer: 'Cliente da Loja',
+    closeDetailAria: 'Fechar detalhes do pedido',
+    customerNameLabel: 'Nome do Cliente',
+    orderTimeLabel: 'Hora do Pedido (24 Horas)',
+    printedAtLabel: 'Impresso',
+    customerNoteLabel: 'Nota do Cliente:',
+    itemDetailsTitle: (count) => `Detalhes dos Artigos (${count} itens)`,
+    subtotalLabel: 'Subtotal dos Artigos',
+    priorityFeeLabel: 'Taxa de Pedido Prioritário',
+    totalTransactionLabel: 'Total da Transação',
+    processingBtn: 'A processar...',
+    printReceiptBtn: 'Imprimir Recibo',
+    printingBtn: 'A imprimir...',
+    fallbackTitle: 'Pré-visualização e Impressão Alternativa',
+    fallbackOrderPrefix: 'Pedido',
+    closeFallbackAria: 'Fechar modal de impressão alternativa',
+    fallbackInstruction: (customer) => ({
+      before: 'Escolha um método abaixo para concluir o pedido de ',
+      middle: `${customer} e movê-lo para `,
+      after: ':',
+    }),
+    historyTitleWord: 'Histórico de Pedidos',
+    printViaBrowserBtn: 'Imprimir no Navegador',
+    confirmSimBtn: 'Confirmar Simulação de Recibo',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} Pedido ${receiptNo} movido para o Histórico de Pedidos.`,
+    prepPrintErr: 'Ocorreu um problema ao preparar a impressão do recibo.',
+    browserPrintedMsg: (receiptNo) =>
+      `Recibo ${receiptNo} impresso no navegador e movido para o Histórico de Pedidos.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Pedido ${receiptNo} confirmado (Simulação) e movido para o Histórico de Pedidos.`,
+    priorityOrdersHeader: (storeName) => `Pedidos Prioritários · ${storeName}`,
+    incomingOrdersHeader: (storeName) => `Pedidos Recebidos · ${storeName}`,
+    priorityDesc: {
+      p1: 'Pedidos na via ',
+      b1: 'Pedido Prioritário',
+      p2: ' (+Rp 10.000) de clientes desta loja. Prepare mais depressa e imprima o recibo para mover para ',
+      b2: 'Histórico de Pedidos',
+      p3: '.',
+    },
+    incomingDesc: {
+      p1: 'Lista de pedidos ativos desta loja. Após imprimir o recibo, o pedido passa automaticamente para ',
+      b1: 'Histórico de Pedidos',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Atualizar (${count})`,
+    loadingPriority: 'A carregar pedidos prioritários...',
+    loadingIncoming: 'A carregar pedidos recebidos...',
+    emptyPriorityTitle: 'Sem pedidos prioritários neste momento',
+    emptyIncomingTitle: 'Sem pedidos recebidos neste momento',
+    emptyPriorityDesc: {
+      p1: 'Quando um cliente pedir pelo menu ou código de barras ',
+      b1: 'Pedido Prioritário',
+      p2: ', o pedido entrará nesta fila automaticamente.',
+    },
+    emptyIncomingDesc: {
+      p1: 'Quando um cliente enviar um pedido através do botão ',
+      b1: 'Submeter Pedido',
+      p2: ', aparecerá aqui automaticamente.',
+    },
+    priorityBadge: 'Pedido Prioritário',
+    itemsUnit: 'artigos',
+    notePrefix: 'Nota',
+    reviewOrderBtn: 'Rever Pedido',
+    loadHistoryErr: 'Falha ao carregar o arquivo de histórico de pedidos.',
+    periodDaily: 'Diário',
+    periodWeekly: 'Semanal',
+    periodMonthly: 'Mensal',
+    historyHeader: (storeName) => `Histórico de Pedidos · ${storeName}`,
+    historySubtitle:
+      'Arquivo interno de pedidos com recibo impresso. Clique numa linha para ver detalhes e hora 24h.',
+    refreshHistoryAria: 'Atualizar histórico de pedidos',
+    refreshShortBtn: 'Atualizar',
+    orderCountLabel: (periodLabel) => `Total de Pedidos (${periodLabel})`,
+    totalTxValueLabel: 'Valor Total de Transações',
+    loadingHistory: 'A carregar histórico de pedidos...',
+    emptyHistoryTitle: 'Ainda não há pedidos impressos neste período',
+    emptyHistoryDesc: {
+      p1: 'Os pedidos do separador ',
+      b1: 'Pedidos Recebidos',
+      p2: ' com recibo impresso passam automaticamente para este arquivo.',
+    },
+    viewDetailArrow: 'Ver Detalhes →',
+  },
+  ms: {
+    disconnectedMsg: 'Sambungan pencetak Bluetooth telah diputuskan.',
+    sampleStoreName: 'Smart Baby Assistant',
+    sampleCustomer: 'Contoh Pelanggan',
+    sampleProduct: 'Botol Susu Anti-Kolik 160ml',
+    sampleTitle: 'Contoh Resit Kedai',
+    printerTitle: 'Sambung Pencetak Juruwang',
+    statusLabel: 'Status',
+    connected: 'Disambungkan',
+    notConnected: 'Belum Disambung',
+    deviceLabel: 'Peranti',
+    readyToPrint: (device) => `Sedia mencetak resit terus ke ${device}.`,
+    btReadyDesc:
+      'Sambungkan pencetak terma Bluetooth (58mm/80mm) melalui Web Bluetooth API, atau guna sandaran Cetak Pelayar / Simulasi Resit.',
+    btUnsupportedDesc:
+      'Pelayar/peranti ini belum menyokong Web Bluetooth terus. Apabila klik Cetak Resit, sistem membuka Pratonton & Cetak Pelayar / Simulasi Resit secara automatik.',
+    previewReceiptBtn: 'Pratonton Format Resit',
+    disconnectPrinterBtn: 'Putuskan Pencetak',
+    connectingBtn: 'Menyambung...',
+    connectPrinterBtn: 'Sambung Pencetak',
+    previewModalTitle: 'Pratonton Format Resit Juruwang',
+    previewModalDesc: 'Sandaran cetak pelayar / simulasi untuk peranti bukan Bluetooth',
+    closePreviewAria: 'Tutup pratonton resit',
+    testBrowserPrintBtn: 'Cetak Ujian Pelayar',
+    closeBtn: 'Tutup',
+    reviewOrderSub: 'Semak Pesanan Masuk',
+    historyDetailSub: 'Butiran Sejarah Pesanan',
+    defaultCustomer: 'Pelanggan Kedai',
+    closeDetailAria: 'Tutup butiran pesanan',
+    customerNameLabel: 'Nama Pelanggan',
+    orderTimeLabel: 'Masa Pesanan Masuk (24 Jam)',
+    printedAtLabel: 'Dicetak',
+    customerNoteLabel: 'Catatan Pelanggan:',
+    itemDetailsTitle: (count) => `Butiran Barangan (${count} item)`,
+    subtotalLabel: 'Jumlah Kecil Barang',
+    priorityFeeLabel: 'Yuran Pesanan Keutamaan',
+    totalTransactionLabel: 'Jumlah Transaksi',
+    processingBtn: 'Memproses...',
+    printReceiptBtn: 'Cetak Resit',
+    printingBtn: 'Mencetak...',
+    fallbackTitle: 'Pratonton & Cetak Resit Sandaran',
+    fallbackOrderPrefix: 'Pesanan',
+    closeFallbackAria: 'Tutup modal cetak sandaran',
+    fallbackInstruction: (customer) => ({
+      before: 'Pilih salah satu kaedah cetak di bawah untuk melengkapkan pesanan ',
+      middle: `${customer} dan memindahkannya ke `,
+      after: ':',
+    }),
+    historyTitleWord: 'Sejarah Pesanan',
+    printViaBrowserBtn: 'Cetak melalui Pelayar',
+    confirmSimBtn: 'Sahkan Simulasi Resit',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} Pesanan ${receiptNo} dipindahkan ke Sejarah Pesanan.`,
+    prepPrintErr: 'Terdapat masalah semasa menyediakan cetakan resit.',
+    browserPrintedMsg: (receiptNo) =>
+      `Resit ${receiptNo} dicetak melalui pelayar dan dipindahkan ke Sejarah Pesanan.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Pesanan ${receiptNo} disahkan (Simulasi Resit) dan dipindahkan ke Sejarah Pesanan.`,
+    priorityOrdersHeader: (storeName) => `Pesanan Keutamaan · ${storeName}`,
+    incomingOrdersHeader: (storeName) => `Pesanan Masuk · ${storeName}`,
+    priorityDesc: {
+      p1: 'Pesanan laluan ',
+      b1: 'Pesanan Keutamaan',
+      p2: ' (+Rp 10.000) daripada pelanggan kedai ini. Sediakan lebih cepat kemudian cetak resit untuk pindah ke ',
+      b2: 'Sejarah Pesanan',
+      p3: '.',
+    },
+    incomingDesc: {
+      p1: 'Senarai pesanan aktif daripada pelanggan kedai ini. Selepas cetak resit selesai, pesanan automatik berpindah ke ',
+      b1: 'Sejarah Pesanan',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Muat Semula (${count})`,
+    loadingPriority: 'Memuatkan senarai pesanan keutamaan...',
+    loadingIncoming: 'Memuatkan senarai pesanan masuk...',
+    emptyPriorityTitle: 'Belum ada pesanan keutamaan buat masa ini',
+    emptyIncomingTitle: 'Belum ada pesanan masuk buat masa ini',
+    emptyPriorityDesc: {
+      p1: 'Apabila pelanggan memesan melalui menu atau kod bar ',
+      b1: 'Pesanan Keutamaan',
+      p2: ', pesanan akan terus masuk ke giliran ini secara automatik.',
+    },
+    emptyIncomingDesc: {
+      p1: 'Apabila pelanggan menghantar pesanan melalui butang ',
+      b1: 'Hantar Pesanan',
+      p2: ', pesanan akan terus dipaparkan di sini secara automatik.',
+    },
+    priorityBadge: 'Pesanan Keutamaan',
+    itemsUnit: 'barang',
+    notePrefix: 'Catatan',
+    reviewOrderBtn: 'Semak Pesanan',
+    loadHistoryErr: 'Gagal memuatkan arkib sejarah pesanan.',
+    periodDaily: 'Harian',
+    periodWeekly: 'Mingguan',
+    periodMonthly: 'Bulanan',
+    historyHeader: (storeName) => `Sejarah Pesanan · ${storeName}`,
+    historySubtitle:
+      'Arkib dalaman pesanan yang sudah dicetak resitnya. Klik mana-mana baris untuk melihat butiran item dan masa 24 jam penuh.',
+    refreshHistoryAria: 'Muat semula sejarah pesanan',
+    refreshShortBtn: 'Segarkan',
+    orderCountLabel: (periodLabel) => `Jumlah Pesanan (${periodLabel})`,
+    totalTxValueLabel: 'Jumlah Nilai Transaksi',
+    loadingHistory: 'Memuatkan sejarah pesanan...',
+    emptyHistoryTitle: 'Belum ada pesanan selesai cetak pada tempoh ini',
+    emptyHistoryDesc: {
+      p1: 'Pesanan dari tab ',
+      b1: 'Pesanan Masuk',
+      p2: ' yang sudah selesai dicetak resitnya akan automatik masuk ke arkib ini.',
+    },
+    viewDetailArrow: 'Lihat Butiran →',
+  },
+};
 
 interface ConnectPrinterBarProps {
   trialBadgeEnabled?: boolean;
@@ -111,6 +746,8 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
   trialBadgeEnabled = false,
   onNotice,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   const [printerStatus, setPrinterStatus] = useState<BluetoothPrinterStatus>(() =>
     getCachedPrinterStatus()
   );
@@ -130,7 +767,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
       setPrinterStatus(res.status);
       onNotice?.({
         type: res.ok ? 'ok' : res.mode === 'cancelled' ? 'ok' : 'err',
-        text: res.message,
+        text: tr(res.message),
       });
     } finally {
       setConnecting(false);
@@ -142,19 +779,19 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
     setPrinterStatus(next);
     onNotice?.({
       type: 'ok',
-      text: 'Koneksi printer Bluetooth telah diputus.',
+      text: copy.disconnectedMsg,
     });
   };
 
   const sampleLines = buildReceiptTextLines({
     receiptNumber: 'SBA-SAMPLE-001',
-    storeName: 'Smart Baby Assistant',
-    customerName: 'Contoh Konsumen',
+    storeName: copy.sampleStoreName,
+    customerName: copy.sampleCustomer,
     createdAt: new Date(),
     items: [
       {
         productId: 1,
-        productName: 'Botol Susu Anti-Kolik 160ml',
+        productName: copy.sampleProduct,
         brand: 'Pigeon',
         variant: 'SoftTouch',
         categorySlug: 'botol-susu',
@@ -195,7 +832,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
-                Connect Printer Kasir
+                {copy.printerTitle}
               </h2>
               <span className="text-xs text-slate-400" aria-hidden="true">
                 ·
@@ -205,7 +842,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                   printerStatus.connected ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                Status: {printerStatus.connected ? 'Terhubung' : 'Belum Terhubung'}
+                {copy.statusLabel}: {printerStatus.connected ? copy.connected : copy.notConnected}
               </span>
               {printerStatus.connected && printerStatus.deviceName && (
                 <>
@@ -213,7 +850,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                     ·
                   </span>
                   <span className="text-xs font-semibold text-[#0369A1] truncate max-w-[240px]">
-                    Perangkat: {printerStatus.deviceName}
+                    {copy.deviceLabel}: {printerStatus.deviceName}
                   </span>
                 </>
               )}
@@ -222,9 +859,9 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
             <p className="text-xs text-[#475569] leading-relaxed">
               {printerStatus.supported
                 ? printerStatus.connected
-                  ? `Siap mencetak struk langsung ke ${printerStatus.deviceName || 'Printer Bluetooth'}.`
-                  : 'Hubungkan printer thermal Bluetooth (58mm/80mm) via Web Bluetooth API, atau pakai fallback Cetak Browser / Simulasi Struk.'
-                : 'Browser/perangkat ini belum mendukung Web Bluetooth langsung. Saat klik Cetak Struk, sistem otomatis membuka Preview & Cetak Browser / Simulasi Struk.'}
+                  ? copy.readyToPrint(printerStatus.deviceName || 'Printer Bluetooth')
+                  : copy.btReadyDesc
+                : copy.btUnsupportedDesc}
             </p>
           </div>
         </div>
@@ -237,7 +874,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
             >
               <Printer className="w-4 h-4 text-[#0284C7]" />
-              Preview Format Struk
+              {copy.previewReceiptBtn}
             </button>
           )}
 
@@ -248,7 +885,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-full bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
             >
               <X className="w-4 h-4" />
-              Putuskan Printer
+              {copy.disconnectPrinterBtn}
             </button>
           ) : (
             <button
@@ -262,7 +899,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
               ) : (
                 <Bluetooth className="w-4 h-4" />
               )}
-              {connecting ? 'Menyambungkan...' : 'Connect Printer'}
+              {connecting ? copy.connectingBtn : copy.connectPrinterBtn}
             </button>
           )}
         </div>
@@ -281,16 +918,16 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
             <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-5 py-3.5 sm:py-4 border-b border-sky-200 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                  Preview Format Struk Kasir
+                  {copy.previewModalTitle}
                 </h3>
                 <p className="text-xs text-[#475569]">
-                  Fallback cetak browser / simulasi untuk perangkat non-Bluetooth
+                  {copy.previewModalDesc}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewSampleOpen(false)}
-                aria-label="Tutup preview struk"
+                aria-label={copy.closePreviewAria}
                 className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
               >
                 <X className="w-4 h-4" />
@@ -303,18 +940,18 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
               <div className="flex flex-wrap gap-2.5 justify-end">
                 <button
                   type="button"
-                  onClick={() => triggerHiddenIframePrint(sampleLines, 'Contoh Struk Toko')}
+                  onClick={() => triggerHiddenIframePrint(sampleLines, copy.sampleTitle)}
                   className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
                 >
                   <Printer className="w-4 h-4" />
-                  Cetak Test Browser
+                  {copy.testBrowserPrintBtn}
                 </button>
                 <button
                   type="button"
                   onClick={() => setPreviewSampleOpen(false)}
                   className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#1E293B] text-xs font-bold cursor-pointer btn-pastel-spring"
                 >
-                  Tutup
+                  {copy.closeBtn}
                 </button>
               </div>
             </div>
@@ -342,6 +979,8 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onPrintOrder,
 }) => {
+  const { language } = useI18n();
+  const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   if (!order) return null;
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
@@ -359,17 +998,17 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 border-b border-sky-200 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-bold text-[#0369A1]">
-              {mode === 'incoming' ? 'Review Orderan Masuk' : 'Detail History Orderan'} ·{' '}
+              {mode === 'incoming' ? copy.reviewOrderSub : copy.historyDetailSub} ·{' '}
               {storeName}
             </p>
             <h3 className="font-display text-lg font-extrabold text-[#1E293B] truncate">
-              {order.customerName || 'Konsumen Toko'} ({order.receiptNumber})
+              {order.customerName || copy.defaultCustomer} ({order.receiptNumber})
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup detail order"
+            aria-label={copy.closeDetailAria}
             className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
           >
             <X className="w-4 h-4" />
@@ -382,9 +1021,9 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="space-y-1.5">
               <p className="text-[#475569] flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-[#0284C7]" />
-                Nama Konsumen
+                {copy.customerNameLabel}
               </p>
-              <p className="font-bold text-[#1E293B]">{order.customerName || 'Konsumen Toko'}</p>
+              <p className="font-bold text-[#1E293B]">{order.customerName || copy.defaultCustomer}</p>
               {order.whatsappNumber && (
                 <p className="text-xs text-[#475569] flex items-center gap-1.5">
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
@@ -396,14 +1035,14 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="space-y-1.5">
               <p className="text-[#475569] flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
-                Waktu Order Masuk (24 Jam)
+                {copy.orderTimeLabel}
               </p>
               <p className="font-mono font-bold text-[#0369A1] tabular-nums">
                 {format24HourDateTime(order.createdAt)}
               </p>
               {order.status === 'printed' && (
                 <p className="text-xs text-emerald-700 font-semibold tabular-nums">
-                  Dicetak: {format24HourDateTime(order.printedAt || order.createdAt)}
+                  {copy.printedAtLabel}: {format24HourDateTime(order.printedAt || order.createdAt)}
                   {order.printerName ? ` · ${order.printerName}` : ''}
                 </p>
               )}
@@ -414,7 +1053,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] p-3.5 text-xs sm:text-sm text-[#78350F] flex items-start gap-2.5">
               <FileText className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-[#78350F]">Catatan Konsumen:</p>
+                <p className="font-bold text-[#78350F]">{copy.customerNoteLabel}</p>
                 <p className="mt-0.5 text-[#92400E]">{order.note}</p>
               </div>
             </div>
@@ -424,7 +1063,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           <div className="space-y-2.5">
             <h4 className="font-display text-sm font-extrabold text-[#1E293B] flex items-center gap-2">
               <ShoppingBag className="w-4 h-4 text-[#0284C7]" />
-              Rincian Barang ({totalItems} item)
+              {copy.itemDetailsTitle(totalItems)}
             </h4>
 
             <div className="rounded-2xl border border-sky-100 divide-y divide-sky-100 overflow-hidden">
@@ -454,21 +1093,21 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           {/* Ringkasan Biaya */}
           <div className="rounded-2xl bg-[#F8FAFC] border border-sky-100 p-4 space-y-2 text-sm">
             <div className="flex items-center justify-between text-[#475569]">
-              <span>Subtotal Barang</span>
+              <span>{copy.subtotalLabel}</span>
               <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
                 {formatRupiah(order.subtotalAmount)}
               </span>
             </div>
             {order.priorityFee > 0 && (
               <div className="flex items-center justify-between text-[#92400E]">
-                <span>Biaya Orderan Prioritas</span>
+                <span>{copy.priorityFeeLabel}</span>
                 <span className="font-mono font-semibold tabular-nums">
                   {formatRupiah(order.priorityFee)}
                 </span>
               </div>
             )}
             <div className="pt-2 border-t border-sky-100 flex items-center justify-between">
-              <span className="font-bold text-[#1E293B]">Total Transaksi</span>
+              <span className="font-bold text-[#1E293B]">{copy.totalTransactionLabel}</span>
               <span className="font-mono text-lg font-extrabold text-[#0369A1] tabular-nums">
                 {formatRupiah(order.totalAmount)}
               </span>
@@ -481,7 +1120,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               onClick={onClose}
               className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
             >
-              Tutup
+              {copy.closeBtn}
             </button>
             {mode === 'incoming' && onPrintOrder && (
               <button
@@ -495,7 +1134,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 ) : (
                   <Printer className="w-4 h-4" />
                 )}
-                {printing ? 'Memproses...' : 'Cetak Struk'}
+                {printing ? copy.processingBtn : copy.printReceiptBtn}
               </button>
             )}
           </div>
@@ -526,7 +1165,11 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
   onConfirmBrowserPrint,
   onConfirmSimulation,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   if (!order) return null;
+
+  const instr = copy.fallbackInstruction(order.customerName);
 
   return (
     <div
@@ -541,17 +1184,17 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
         <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-5 py-3.5 sm:py-4 border-b border-sky-200 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-              Preview &amp; Cetak Struk Cadangan
+              {copy.fallbackTitle}
             </h3>
             <p className="text-xs text-[#475569] truncate">
-              {storeName} · Order {order.receiptNumber}
+              {storeName} · {copy.fallbackOrderPrefix} {order.receiptNumber}
             </p>
           </div>
           <button
             type="button"
             disabled={completing}
             onClick={onClose}
-            aria-label="Tutup modal cetak cadangan"
+            aria-label={copy.closeFallbackAria}
             className="w-10 h-10 rounded-full bg-white/85 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0 btn-pastel-spring"
           >
             <X className="w-4 h-4" />
@@ -560,7 +1203,7 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
 
         <div className="p-4 sm:p-5 space-y-4">
           <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] p-3.5 text-xs text-[#92400E] leading-relaxed">
-            {reasonMessage}
+            {tr(reasonMessage)}
           </div>
 
           <pre className="bg-[#F8FAFC] border border-sky-100 rounded-2xl p-3.5 sm:p-4 text-[11px] sm:text-xs font-mono text-[#1E293B] whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
@@ -568,9 +1211,11 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
           </pre>
 
           <p className="text-xs text-[#475569]">
-            Pilih salah satu metode cetak di bawah ini untuk menyelesaikan orderan{' '}
-            <strong className="text-[#1E293B]">{order.customerName}</strong> dan memindahkannya ke{' '}
-            <strong className="text-[#1E293B]">History Orderan</strong>:
+            {instr.before}
+            <strong className="text-[#1E293B]">{order.customerName}</strong>
+            {instr.middle.replace(order.customerName, '')}
+            <strong className="text-[#1E293B]">{copy.historyTitleWord}</strong>
+            {instr.after}
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -585,7 +1230,7 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
               ) : (
                 <Printer className="w-4 h-4" />
               )}
-              Cetak via Browser
+              {copy.printViaBrowserBtn}
             </button>
             <button
               type="button"
@@ -594,7 +1239,7 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
               className="min-h-[46px] px-4 py-2.5 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 btn-pastel-spring"
             >
               <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-              Konfirmasi Simulasi Struk
+              {copy.confirmSimBtn}
             </button>
           </div>
         </div>
@@ -626,6 +1271,8 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   onNotice,
   staffToken,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   const isPriorityView = mode === 'priority';
   const [reviewOrder, setReviewOrder] = useState<SalesOrderRecord | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState<string | null>(null);
@@ -669,7 +1316,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         await finalizeOrderPrinted(
           order,
           printRes.deviceName || 'Printer Bluetooth',
-          `${printRes.message} Order ${order.receiptNumber} dipindahkan ke History Orderan.`
+          copy.movedToHistoryMsg(tr(printRes.message), order.receiptNumber)
         );
         return;
       }
@@ -683,7 +1330,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     } catch (err: any) {
       onNotice?.({
         type: 'err',
-        text: err?.message || 'Terjadi kendala saat menyiapkan cetak struk.',
+        text: tr(err?.message || copy.prepPrintErr),
       });
     } finally {
       setPrintingReceipt(null);
@@ -701,7 +1348,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       await finalizeOrderPrinted(
         fallbackState.order,
         'Cetak Browser',
-        `Struk ${fallbackState.order.receiptNumber} dicetak melalui browser dan dipindahkan ke History Orderan.`
+        copy.browserPrintedMsg(fallbackState.order.receiptNumber)
       );
     } finally {
       setCompletingFallback(false);
@@ -715,7 +1362,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       await finalizeOrderPrinted(
         fallbackState.order,
         'Simulasi Struk Digital',
-        `Order ${fallbackState.order.receiptNumber} dikonfirmasi (Simulasi Struk) dan dipindahkan ke History Orderan.`
+        copy.simConfirmedMsg(fallbackState.order.receiptNumber)
       );
     } finally {
       setCompletingFallback(false);
@@ -747,18 +1394,24 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           </span>
           <div>
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              {isPriorityView ? `Orderan Prioritas · ${store.name}` : `Orderan Masuk · ${store.name}`}
+              {isPriorityView
+                ? copy.priorityOrdersHeader(store.name)
+                : copy.incomingOrdersHeader(store.name)}
             </h2>
             <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
               {isPriorityView ? (
                 <>
-                  Pesanan jalur <strong>Orderan Prioritas</strong> (+Rp 10.000) dari konsumen toko ini.
-                  Siapkan lebih cepat lalu cetak struk untuk pindah ke <strong>History Orderan</strong>.
+                  {copy.priorityDesc.p1}
+                  <strong>{copy.priorityDesc.b1}</strong>
+                  {copy.priorityDesc.p2}
+                  <strong>{copy.priorityDesc.b2}</strong>
+                  {copy.priorityDesc.p3}
                 </>
               ) : (
                 <>
-                  Daftar pesanan aktif dari konsumen toko ini. Setelah cetak struk selesai, pesanan
-                  otomatis berpindah ke <strong>History Orderan</strong>.
+                  {copy.incomingDesc.p1}
+                  <strong>{copy.incomingDesc.b1}</strong>
+                  {copy.incomingDesc.p2}
                 </>
               )}
             </p>
@@ -772,7 +1425,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer self-start sm:self-auto disabled:opacity-60 btn-pastel-spring"
         >
           <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
-          Muat Ulang ({orders.length})
+          {copy.refreshBtn(orders.length)}
         </button>
       </div>
 
@@ -780,7 +1433,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
           <p className="text-sm text-[#475569]">
-            {isPriorityView ? 'Memuat daftar orderan prioritas...' : 'Memuat daftar orderan masuk...'}
+            {isPriorityView ? copy.loadingPriority : copy.loadingIncoming}
           </p>
         </div>
       ) : orders.length === 0 ? (
@@ -797,20 +1450,20 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             <Package className="w-10 h-10 text-[#38BDF8] mx-auto" />
           )}
           <p className="font-display font-bold text-[#1E293B] text-base">
-            {isPriorityView
-              ? 'Belum ada orderan prioritas saat ini'
-              : 'Belum ada orderan masuk saat ini'}
+            {isPriorityView ? copy.emptyPriorityTitle : copy.emptyIncomingTitle}
           </p>
           <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
             {isPriorityView ? (
               <>
-                Saat konsumen memesan lewat menu atau barcode <strong>Orderan Prioritas</strong>,
-                pesanan akan langsung masuk ke antrean ini secara otomatis.
+                {copy.emptyPriorityDesc.p1}
+                <strong>{copy.emptyPriorityDesc.b1}</strong>
+                {copy.emptyPriorityDesc.p2}
               </>
             ) : (
               <>
-                Saat konsumen mengirim pesanan melalui tombol <strong>Submit Order</strong>, pesanan akan
-                langsung tampil di sini secara otomatis.
+                {copy.emptyIncomingDesc.p1}
+                <strong>{copy.emptyIncomingDesc.b1}</strong>
+                {copy.emptyIncomingDesc.p2}
               </>
             )}
           </p>
@@ -832,7 +1485,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                      {order.customerName || 'Konsumen Toko'}
+                      {order.customerName || copy.defaultCustomer}
                     </h3>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
@@ -848,7 +1501,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                         </span>
                         <span className="text-xs font-bold text-[#92400E] bg-[#FEF3C7] border border-[#FDE68A] px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
                           <Sparkles className="w-3 h-3" />
-                          Orderan Prioritas
+                          {copy.priorityBadge}
                         </span>
                       </>
                     )}
@@ -857,7 +1510,9 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#475569]">
                     <span className="font-mono text-slate-500">{order.receiptNumber}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{itemCount} barang</span>
+                    <span className="tabular-nums">
+                      {itemCount} {copy.itemsUnit}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono font-extrabold text-[#0369A1] tabular-nums">
                       {formatRupiah(order.totalAmount)}
@@ -866,7 +1521,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 
                   {order.note && (
                     <p className="text-xs text-[#475569] line-clamp-1">
-                      Catatan: {order.note}
+                      {copy.notePrefix}: {order.note}
                     </p>
                   )}
                 </div>
@@ -878,7 +1533,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
                   >
                     <Eye className="w-4 h-4 text-[#0284C7]" />
-                    Review Orderan
+                    {copy.reviewOrderBtn}
                   </button>
 
                   <button
@@ -892,7 +1547,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     ) : (
                       <Printer className="w-4 h-4" />
                     )}
-                    {isPrintingThis ? 'Mencetak...' : 'Cetak Struk'}
+                    {isPrintingThis ? copy.printingBtn : copy.printReceiptBtn}
                   </button>
                 </div>
               </article>
@@ -932,12 +1587,6 @@ interface StaffOrderHistoryViewProps {
   onNotice?: (notice: NoticePayload) => void;
 }
 
-const PERIOD_LABELS: Array<{ id: OrderHistoryPeriod; label: string }> = [
-  { id: 'daily', label: 'Harian' },
-  { id: 'weekly', label: 'Mingguan' },
-  { id: 'monthly', label: 'Bulanan' },
-];
-
 export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
   store,
   staffToken,
@@ -945,6 +1594,13 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
   trialBadgeEnabled = false,
   onNotice,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
+  const periodOptions: Array<{ id: OrderHistoryPeriod; label: string }> = [
+    { id: 'daily', label: copy.periodDaily },
+    { id: 'weekly', label: copy.periodWeekly },
+    { id: 'monthly', label: copy.periodMonthly },
+  ];
   const [period, setPeriod] = useState<OrderHistoryPeriod>('daily');
   const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
   const [summary, setSummary] = useState<{ count: number; totalRevenue: number }>({
@@ -967,18 +1623,20 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
       } catch (err: any) {
         onNotice?.({
           type: 'err',
-          text: err?.message || 'Gagal memuat arsip history orderan.',
+          text: tr(err?.message || copy.loadHistoryErr),
         });
       } finally {
         setLoading(false);
       }
     },
-    [onNotice, staffToken, store.id]
+    [copy.loadHistoryErr, onNotice, staffToken, store.id, tr]
   );
 
   useEffect(() => {
     loadHistory(period);
   }, [loadHistory, period, refreshSignal]);
+
+  const activePeriodLabel = periodOptions.find((p) => p.id === period)?.label || copy.periodDaily;
 
   return (
     <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
@@ -995,18 +1653,17 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
           </span>
           <div>
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              History Orderan · {store.name}
+              {copy.historyHeader(store.name)}
             </h2>
             <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-              Arsip internal pesanan yang sudah dicetak struknya. Klik baris mana saja untuk melihat
-              detail item dan jam 24 jam lengkap.
+              {copy.historySubtitle}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
           <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl sm:rounded-full bg-[#F0F9FF] border border-sky-200 max-w-full">
-            {PERIOD_LABELS.map((item) => {
+            {periodOptions.map((item) => {
               const active = period === item.id;
               return (
                 <button
@@ -1029,11 +1686,11 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
             type="button"
             disabled={loading}
             onClick={() => loadHistory(period)}
-            aria-label="Muat ulang history orderan"
+            aria-label={copy.refreshHistoryAria}
             className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 btn-pastel-spring"
           >
             <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
-            Segarkan
+            {copy.refreshShortBtn}
           </button>
         </div>
       </div>
@@ -1042,7 +1699,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-[#475569]">Jumlah Orderan ({PERIOD_LABELS.find((p) => p.id === period)?.label})</p>
+            <p className="text-xs font-semibold text-[#475569]">{copy.orderCountLabel(activePeriodLabel)}</p>
             <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums mt-1">
               {summary.count}
             </p>
@@ -1054,7 +1711,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 
         <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-emerald-800/80">Total Nilai Transaksi</p>
+            <p className="text-xs font-semibold text-emerald-800/80">{copy.totalTxValueLabel}</p>
             <p className="font-mono text-2xl sm:text-3xl font-extrabold text-emerald-800 tabular-nums mt-1">
               {formatRupiah(summary.totalRevenue)}
             </p>
@@ -1068,17 +1725,18 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
       {loading && orders.length === 0 ? (
         <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-          <p className="text-sm text-[#475569]">Memuat history orderan...</p>
+          <p className="text-sm text-[#475569]">{copy.loadingHistory}</p>
         </div>
       ) : orders.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-sky-200 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <History className="w-10 h-10 text-[#38BDF8] mx-auto" />
           <p className="font-display font-bold text-[#1E293B] text-base">
-            Belum ada orderan selesai cetak pada periode ini
+            {copy.emptyHistoryTitle}
           </p>
           <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
-            Orderan dari tab <strong>Orderan Masuk</strong> yang sudah selesai dicetak struknya akan
-            otomatis masuk ke arsip ini.
+            {copy.emptyHistoryDesc.p1}
+            <strong>{copy.emptyHistoryDesc.b1}</strong>
+            {copy.emptyHistoryDesc.p2}
           </p>
         </div>
       ) : (
@@ -1103,14 +1761,16 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                       ·
                     </span>
                     <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] truncate">
-                      {order.customerName || 'Konsumen Toko'}
+                      {order.customerName || copy.defaultCustomer}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569]">
                     <span className="font-mono">{order.receiptNumber}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{itemCount} barang</span>
+                    <span className="tabular-nums">
+                      {itemCount} {copy.itemsUnit}
+                    </span>
                     {order.printerName && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -1124,7 +1784,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                   <span className="font-mono text-sm sm:text-base font-extrabold text-[#0369A1] tabular-nums">
                     {formatRupiah(order.totalAmount)}
                   </span>
-                  <span className="text-xs font-bold text-[#0284C7]">Lihat Detail →</span>
+                  <span className="text-xs font-bold text-[#0284C7]">{copy.viewDetailArrow}</span>
                 </div>
               </button>
             );

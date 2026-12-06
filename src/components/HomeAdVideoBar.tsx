@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 import type { AdVideoRecord } from '../types';
 
 interface HomeAdVideoBarProps {
@@ -7,25 +8,48 @@ interface HomeAdVideoBarProps {
 }
 
 export const HomeAdVideoBar: React.FC<HomeAdVideoBarProps> = ({ videos, ariaLabel }) => {
+  const { t } = useI18n();
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [failedVideoIds, setFailedVideoIds] = useState<Record<string, boolean>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const videosSignature = videos
+    .map((v) => `${v.id}:${v.videoUrl}:${v.updatedAt}`)
+    .join('|');
 
   useEffect(() => {
     setCurrentIndex(0);
-  }, [videos]);
+    setFailedVideoIds({});
+  }, [videosSignature]);
 
-  const safeIndex = videos.length > 0 ? currentIndex % videos.length : 0;
-  const currentVideo = videos[safeIndex];
+  const playableVideos = videos.filter((v) => !failedVideoIds[v.id]);
+  const safeIndex = playableVideos.length > 0 ? currentIndex % playableVideos.length : 0;
+  const currentVideo = playableVideos[safeIndex];
+  const currentVideoId = currentVideo?.id ?? '';
+  const currentVideoUrl = currentVideo?.videoUrl ?? '';
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !currentVideo) return;
+    if (!el || !currentVideoId || !currentVideoUrl) return;
 
     let cancelled = false;
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'click'];
+    let gestureHandler: (() => void) | null = null;
+
+    const removeGestureListeners = () => {
+      if (!gestureHandler) return;
+      for (const ev of events) {
+        window.removeEventListener(ev, gestureHandler);
+      }
+      gestureHandler = null;
+    };
 
     const unlockSoundOnGesture = () => {
       const vid = videoRef.current;
-      if (!vid) return;
+      if (!vid || cancelled) return;
       vid.muted = false;
       vid.volume = 1;
       vid.play().catch(() => {});
@@ -38,38 +62,39 @@ export const HomeAdVideoBar: React.FC<HomeAdVideoBarProps> = ({ videos, ariaLabe
         await el.play();
       } catch {
         if (cancelled) return;
-        // Browser autoplay policy blocked unmuted playback before first interaction:
-        // play silently and unmute automatically on the very first touch/click/keypress.
         el.muted = true;
         try {
           await el.play();
         } catch {
           // ignore if still blocked
         }
-        const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'click'];
-        const handler = () => {
+        gestureHandler = () => {
           unlockSoundOnGesture();
-          for (const ev of events) {
-            window.removeEventListener(ev, handler);
-          }
+          removeGestureListeners();
         };
         for (const ev of events) {
-          window.addEventListener(ev, handler, { once: true, passive: true });
+          window.addEventListener(ev, gestureHandler, { once: true, passive: true });
         }
       }
     };
 
-    startPlayback();
+    void startPlayback();
 
     return () => {
       cancelled = true;
+      removeGestureListeners();
     };
-  }, [currentVideo]);
+  }, [currentVideoId, currentVideoUrl]);
 
-  if (videos.length === 0 || !currentVideo) return null;
+  if (playableVideos.length === 0 || !currentVideo) return null;
 
   const handleEnded = () => {
-    setCurrentIndex((prev) => (prev + 1) % videos.length);
+    setCurrentIndex((prev) => (prev + 1) % playableVideos.length);
+  };
+
+  const handleError = () => {
+    setFailedVideoIds((prev) => ({ ...prev, [currentVideo.id]: true }));
+    setCurrentIndex(0);
   };
 
   return (
@@ -84,19 +109,30 @@ export const HomeAdVideoBar: React.FC<HomeAdVideoBarProps> = ({ videos, ariaLabe
           src={currentVideo.videoUrl}
           autoPlay
           playsInline
-          loop={videos.length === 1}
-          onEnded={videos.length > 1 ? handleEnded : undefined}
+          preload="metadata"
+          loop={playableVideos.length === 1}
+          onPause={(e) => {
+            const vid = e.currentTarget;
+            if (!vid.ended) {
+              vid.play().catch(() => {
+                vid.muted = true;
+                vid.play().catch(() => {});
+              });
+            }
+          }}
+          onEnded={playableVideos.length > 1 ? handleEnded : undefined}
+          onError={handleError}
           className="w-full h-full object-contain bg-black"
         />
 
-        {videos.length > 1 && (
+        {playableVideos.length > 1 && (
           <div className="absolute inset-x-0 bottom-3 flex items-center justify-center gap-2 z-10 pointer-events-auto">
-            {videos.map((v, idx) => (
+            {playableVideos.map((v, idx) => (
               <button
                 key={v.id}
                 type="button"
                 onClick={() => setCurrentIndex(idx)}
-                aria-label={`Putar video ${idx + 1}`}
+                aria-label={`${t('ad.videoBarTag')} ${idx + 1}`}
                 className={`h-2.5 rounded-full transition-all cursor-pointer shadow-xs ${
                   idx === safeIndex ? 'w-7 bg-white' : 'w-2.5 bg-white/50 hover:bg-white/85'
                 }`}

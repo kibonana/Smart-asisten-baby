@@ -168,6 +168,12 @@ function handleOrFallback(error: unknown, op: OperationType, path: string): void
   }
 }
 
+function logListenerError(error: unknown, op: OperationType, path: string): void {
+  if (isFirestorePermissionError(error)) {
+    console.warn(`[Firestore listener] ${op} ${path}:`, error);
+  }
+}
+
 // --- CREDENTIAL VERIFIERS (PBKDF2-SHA256) ---
 
 export async function computeSaltedVerifierHash(
@@ -655,7 +661,7 @@ export function subscribeStoreInFirestore(
       });
     },
     (error) => {
-      handleOrFallback(error, OperationType.GET, path);
+      logListenerError(error, OperationType.GET, path);
     }
   );
 }
@@ -1016,7 +1022,7 @@ export function subscribeStoreProductsInFirestore(
       onChange(list);
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -1131,7 +1137,7 @@ export function subscribeStoreOrdersInFirestore(
       onChange(list);
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -1285,7 +1291,7 @@ export async function upsertStoreAdInFirestore(
       mimeType: clampString(record.mimeType || (mediaKind === 'video' ? 'video/mp4' : 'image/jpeg'), 64),
       durationSeconds:
         mediaKind === 'video'
-          ? Math.min(65, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
+          ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
           : 0,
       fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
       brandName: clampString(record.brandName || '', 80),
@@ -1399,7 +1405,7 @@ export function subscribeStoreAdsInFirestore(
       );
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -1436,7 +1442,7 @@ export async function upsertDeveloperAdInFirestore(
       mimeType: clampString(record.mimeType || (mediaKind === 'video' ? 'video/mp4' : 'image/jpeg'), 64),
       durationSeconds:
         mediaKind === 'video'
-          ? Math.min(65, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
+          ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
           : 0,
       fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
       brandName: clampString(record.brandName || '', 80),
@@ -1503,7 +1509,7 @@ export function subscribeDeveloperAdsInFirestore(
       );
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -1702,7 +1708,7 @@ export function subscribePricingConfigInFirestore(
       onChange(normalizePricingConfig(snap.data() as Record<string, unknown>));
     },
     (error) => {
-      handleOrFallback(error, OperationType.GET, path);
+      logListenerError(error, OperationType.GET, path);
     }
   );
 }
@@ -1769,7 +1775,7 @@ export function subscribeSalesAccountsInFirestore(
       onChange(list);
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -2075,7 +2081,7 @@ export function subscribeAllStoreRequestsInFirestore(
       onChange(list);
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }
@@ -2099,7 +2105,7 @@ export function subscribeSalesStoreRequestsInFirestore(
       onChange(list);
     },
     (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+      logListenerError(error, OperationType.LIST, path);
     }
   );
 }

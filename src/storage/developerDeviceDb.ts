@@ -85,22 +85,39 @@ export interface DeveloperDeviceSnapshot {
 }
 
 let devDbPromise: Promise<IDBDatabase> | null = null;
-let activeDevMediaUrls: string[] = [];
+const devBlobUrlCache = new WeakMap<Blob, string>();
+const devKeyedMediaUrls = new Map<string, string>();
 
 export function revokeDevMediaUrls(): void {
-  for (const url of activeDevMediaUrls) {
+  for (const url of devKeyedMediaUrls.values()) {
     try {
       URL.revokeObjectURL(url);
     } catch {
       // ignore revoke error
     }
   }
-  activeDevMediaUrls = [];
+  devKeyedMediaUrls.clear();
 }
 
-function trackDevObjectUrl(blob: Blob): string {
+function trackDevObjectUrl(blob: Blob, cacheKey?: string): string {
+  const cached = devBlobUrlCache.get(blob);
+  if (cached) {
+    if (cacheKey) devKeyedMediaUrls.set(cacheKey, cached);
+    return cached;
+  }
   const url = URL.createObjectURL(blob);
-  activeDevMediaUrls.push(url);
+  devBlobUrlCache.set(blob, url);
+  if (cacheKey) {
+    const prev = devKeyedMediaUrls.get(cacheKey);
+    if (prev && prev !== url) {
+      try {
+        URL.revokeObjectURL(prev);
+      } catch {
+        // ignore revoke error
+      }
+    }
+    devKeyedMediaUrls.set(cacheKey, url);
+  }
   return url;
 }
 
@@ -415,7 +432,6 @@ export async function syncDeveloperDataToDevice(payload: {
 }
 
 export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnapshot> {
-  revokeDevMediaUrls();
   const db = await openDevDb();
   const tx = db.transaction(
     [
@@ -469,7 +485,7 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
       ownerType: 'developer',
       storeId: null,
       slotNumber: v.slotNumber,
-      videoUrl: trackDevObjectUrl(v.blob),
+      videoUrl: trackDevObjectUrl(v.blob, `dev-vid-${v.slotNumber}-${v.updatedAt}`),
       mimeType: v.mimeType,
       durationSeconds: v.durationSeconds,
       fileSizeBytes: v.fileSizeBytes,
@@ -489,7 +505,7 @@ export async function loadDeveloperDeviceSnapshot(): Promise<DeveloperDeviceSnap
       ownerType: 'developer',
       storeId: null,
       slotNumber: b.slotNumber,
-      imageUrl: trackDevObjectUrl(b.blob),
+      imageUrl: trackDevObjectUrl(b.blob, `dev-ban-${b.slotNumber}-${b.updatedAt}`),
       mimeType: b.mimeType,
       fileSizeBytes: b.fileSizeBytes,
       brandName: b.brandName || '',

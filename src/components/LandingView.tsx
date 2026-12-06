@@ -23,6 +23,7 @@ import {
   StoryBookHeartIcon,
   WavingHandHeartIcon,
 } from './MockupIcons';
+import { useI18n } from '../i18n/I18nContext';
 import { TrialInfoBadge } from './TrialInfoBadge';
 
 export type BerandaFeatureIntent = 'compare' | 'recommend' | 'info' | 'ai_search';
@@ -44,6 +45,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSelectConsumer,
   onSelectStaff,
 }) => {
+  const { t, tr } = useI18n();
   const isPriorityLockedByTrial = Boolean(isTrialMode || selectedStore?.isTrial);
   const isBarcodeUnlocked = Boolean(
     !isPriorityLockedByTrial &&
@@ -126,11 +128,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       ctx.fillStyle = '#1E293B';
       ctx.font = 'bold 24px sans-serif';
-      ctx.fillText('Scan untuk Orderan Prioritas', canvas.width / 2, 706);
+      ctx.fillText(t('landing.priorityCanvasStore'), canvas.width / 2, 706);
 
       ctx.fillStyle = '#475569';
       ctx.font = '18px sans-serif';
-      ctx.fillText('Buka di browser HP · Biaya Orderan Prioritas Rp 10.000', canvas.width / 2, 746);
+      ctx.fillText(t('landing.priorityCanvasFooter'), canvas.width / 2, 746);
 
       const pngUrl = canvas.toDataURL('image/png');
       const link = document.createElement('a');
@@ -150,13 +152,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
   const handleConsumerClick = (intent?: BerandaFeatureIntent) => {
     if (!selectedStore) {
-      setBlockedWarning('Toko belum tersedia saat ini. Hubungi pengembang untuk aktivasi toko.');
+      setBlockedWarning(t('landing.blockedNotice'));
       return;
     }
     if (!selectedStore.isSubscriptionValid) {
       setBlockedWarning(
-        selectedStore.blockReason ||
-          'Masa berlangganan toko ini telah berakhir atau sedang dinonaktifkan. Menu Konsumen tidak dapat diakses.'
+        selectedStore.blockReason ? tr(selectedStore.blockReason) : t('landing.blockedNotice')
       );
       return;
     }
@@ -166,13 +167,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
   const handleStaffClick = () => {
     if (!selectedStore) {
-      setBlockedWarning('Toko belum tersedia saat ini. Hubungi pengembang untuk aktivasi toko.');
+      setBlockedWarning(t('landing.blockedNotice'));
       return;
     }
     if (!selectedStore.isSubscriptionValid) {
       setBlockedWarning(
-        selectedStore.blockReason ||
-          'Masa berlangganan toko ini telah berakhir atau sedang dinonaktifkan. Menu Pegawai Toko tidak dapat diakses.'
+        selectedStore.blockReason ? tr(selectedStore.blockReason) : t('landing.blockedNotice')
       );
       return;
     }
@@ -206,16 +206,14 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="flex items-center justify-between gap-3 mb-5 animate-pastel-enter stagger-1">
                 <div className="flex items-center gap-3.5 min-w-0">
                   <NurseryBabyAvatar className="w-14 h-14 sm:w-16 sm:h-16 shrink-0" />
-                  <div className="min-w-0">
+                    <div className="min-w-0">
                     <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-tight truncate">
                       {isBarcodeConsumerMode && selectedStore?.name
                         ? selectedStore.name
                         : 'Smart Baby Assistant'}
                     </p>
                     <p className="text-xs sm:text-sm font-semibold text-[#475569] leading-snug">
-                      {isBarcodeConsumerMode && selectedStore?.name
-                        ? 'Beranda Resmi Toko · Smart Baby Assistant'
-                        : 'Belanja lebih pintar, untuk si kecil'}
+                      {t('landing.subtitle')}
                     </p>
                   </div>
                 </div>
@@ -228,28 +226,22 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   style={{ textWrap: 'balance' }}
                 >
                   {isBarcodeConsumerMode && selectedStore?.name ? (
-                    `Selamat Datang di ${selectedStore.name}`
+                    t('landing.greetingWelcome', { store: selectedStore.name })
                   ) : (
-                    <>
-                      Hallo{' '}
-                      <span className="bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#059669] bg-clip-text text-transparent">
-                        Ayah Bunda!
-                      </span>
-                    </>
+                    <span className="bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#059669] bg-clip-text text-transparent">
+                      {t('landing.greetingCustomer')}
+                    </span>
                   )}
                 </h1>
                 <WavingHandHeartIcon className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 -mt-0.5" />
               </div>
 
               <p className="text-sm sm:text-base lg:text-lg text-[#475569] font-medium leading-relaxed max-w-2xl mb-5 sm:mb-6 animate-pastel-enter stagger-2">
-                {isBarcodeConsumerMode && selectedStore?.name
-                  ? `Temukan produk perlengkapan bayi terbaik di ${selectedStore.name} dengan informasi lengkap dan bantuan perbandingan cerdas AI.`
-                  : 'Temukan produk terbaik untuk buah hati tercinta dengan informasi lengkap dan bantuan perbandingan cerdas AI.'}
+                {isBarcodeConsumerMode ? t('landing.heroDescCustomer') : t('landing.heroDescStore')}
               </p>
 
               {/* 3 INTERACTIVE PASTEL GRID FEATURE CARDS */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-3.5 mb-5 sm:mb-6 animate-pastel-enter stagger-3">
-                {/* 1. Bandingkan Produk */}
                 <div className="relative h-full">
                   <button
                     type="button"
@@ -262,10 +254,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     </div>
                     <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
                       <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        Bandingkan Produk
+                        {t('landing.feature1Title')}
                       </span>
                       <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        Cek kelebihan hingga 3 barang
+                        {t('landing.feature1Desc')}
                       </span>
                     </div>
                   </button>
@@ -276,7 +268,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   />
                 </div>
 
-                {/* 2. Dapatkan Rekomendasi */}
                 <div className="relative h-full">
                   <button
                     type="button"
@@ -292,10 +283,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     </div>
                     <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
                       <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        Dapatkan Rekomendasi
+                        {t('landing.feature2Title')}
                       </span>
                       <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        Pilih sesuai kebutuhan si kecil
+                        {t('landing.feature2Desc')}
                       </span>
                     </div>
                   </button>
@@ -306,7 +297,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   />
                 </div>
 
-                {/* 3. Lihat Informasi Lengkap */}
                 <div className="relative h-full">
                   <button
                     type="button"
@@ -322,10 +312,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     </div>
                     <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
                       <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        Informasi Lengkap
+                        {t('landing.feature3Title')}
                       </span>
                       <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        Komposisi, usia &amp; ulasan
+                        {t('landing.feature3Desc')}
                       </span>
                     </div>
                   </button>
@@ -342,13 +332,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">Akses Toko Dibatasi</p>
                   <p className="mt-0.5">{blockedWarning}</p>
                 </div>
               </div>
             )}
 
-            {/* MAIN MENU CHOICES (Soft Pastel Consumer CTA + Clean Staff Card) */}
+            {/* MAIN MENU CHOICES */}
             <div className="space-y-3 animate-pastel-enter stagger-4">
               <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3.5`}>
                 <div className="relative">
@@ -367,12 +356,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                       </span>
                       <div className="min-w-0">
                         <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug text-[#1E293B]">
-                          {isBarcodeConsumerMode ? 'Mulai Belanja Sekarang' : 'Mulai Belanja · Konsumen'}
+                          {t('landing.shopBtn')} · {t('landing.shopBtnRole')}
                         </span>
                         <span className="block text-xs sm:text-sm mt-0.5 leading-snug text-[#334155] font-medium">
-                          {selectedStore?.name
-                            ? `Buka katalog ${selectedStore.name} & AI`
-                            : 'Tanpa login. Buka katalog & AI'}
+                          {selectedStore?.name || t('app.name')}
                         </span>
                       </div>
                     </div>
@@ -402,10 +389,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
                         </span>
                         <div className="min-w-0">
                           <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
-                            Pegawai Toko
+                            {t('landing.staffBtn')}
                           </span>
                           <span className="block text-xs sm:text-sm text-[#475569] mt-0.5 leading-snug">
-                            Kelola produk, stok &amp; iklan
+                            {t('staff.tabProducts')} · {t('staff.tabOrders')}
                           </span>
                         </div>
                       </div>
@@ -430,12 +417,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
                       aria-disabled={!isBarcodeUnlocked}
                       onClick={() => {
                         if (isPriorityLockedByTrial) {
-                          setPriorityLockedNotice(
-                            'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
-                          );
+                          setPriorityLockedNotice(t('landing.priorityLockedMsg'));
                           return;
                         }
-                        if (!isBarcodeUnlocked) return;
+                        if (!isBarcodeUnlocked) {
+                          setPriorityLockedNotice(t('landing.priorityBlockedMsg'));
+                          return;
+                        }
                         setPriorityLockedNotice('');
                         setBarcodeModalOpen(true);
                       }}
@@ -465,7 +453,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
                               isBarcodeUnlocked ? 'text-[#1E293B]' : 'text-slate-500'
                             }`}
                           >
-                            Orderan Prioritas {!isBarcodeUnlocked && '(Terkunci)'}
+                            {t('landing.priorityOrderBtn')}{' '}
+                            {!isBarcodeUnlocked && `(${t('landing.priorityLocked')})`}
                           </span>
                           <span
                             className={`block text-xs leading-snug line-clamp-2 ${
@@ -473,10 +462,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
                             }`}
                           >
                             {isPriorityLockedByTrial
-                              ? 'Terkunci pada mode Trial Account'
-                              : isBarcodeUnlocked
-                                ? 'Barcode permanen toko untuk Orderan Prioritas (+Rp 10.000)'
-                                : 'Lakukan register toko ke Pengembang untuk membuka Orderan Prioritas'}
+                              ? t('landing.priorityLockedMsg')
+                              : t('landing.priorityOrderSub')}
                           </span>
                         </div>
                       </div>
@@ -515,7 +502,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="relative w-full rounded-[20px] overflow-hidden bg-[#E0F2FE] aspect-[16/10] sm:aspect-[16/9] lg:aspect-auto lg:min-h-full">
                 <img
                   src={HERO_IMAGE_URL}
-                  alt="Suasana toko perlengkapan bayi modern dengan produk ramah anak"
+                  alt={t('app.name')}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -526,7 +513,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     </p>
                   )}
                   <p className="text-sm sm:text-lg 2xl:text-xl font-display font-bold mt-0.5">
-                    Belanja lebih tenang, informasi produk jelas dan terpercaya.
+                    {t('app.subtitleTag')}
                   </p>
                 </div>
               </div>
@@ -535,7 +522,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         )}
       </section>
 
-      {/* VERY BOTTOM BANNER IMAGE ADS (Baris 1-10 Banner Gambar) */}
+      {/* VERY BOTTOM BANNER IMAGE ADS */}
       {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} />}
 
       {/* ORDERAN PRIORITAS MODAL */}
@@ -550,16 +537,16 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <div className="sticky top-0 z-10 px-5 sm:px-6 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200/70 text-[#1E293B] flex items-center justify-between gap-3">
               <div>
                 <h2 id="barcode-modal-title" className="font-display text-lg sm:text-xl font-extrabold">
-                  Orderan Prioritas
+                  {t('landing.priorityModalTitle')}
                 </h2>
                 <p className="text-xs font-semibold text-[#0369A1]">
-                  {selectedStore?.name || 'Smart Baby Assistant'} · Biaya tambahan Rp 10.000
+                  {selectedStore?.name || 'Smart Baby Assistant'} · {t('landing.priorityOrderSub')}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setBarcodeModalOpen(false)}
-                aria-label="Tutup menu Orderan Prioritas"
+                aria-label={t('common.close')}
                 className="w-10 h-10 rounded-full bg-white/80 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -571,7 +558,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
-                    alt={`QR Orderan Prioritas ${selectedStore?.name || 'Smart Baby Assistant'}`}
+                    alt={t('landing.priorityModalTitle')}
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -579,9 +566,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 )}
               </div>
 
+              <p className="text-xs text-[#475569] leading-relaxed">
+                {t('landing.priorityScanDesc')}
+              </p>
+
               <div className="bg-[#F0F9FF] rounded-2xl border border-sky-200 px-3.5 py-2.5 text-left space-y-1">
                 <p className="text-[11px] font-medium text-[#475569]">
-                  Tautan Web Browser Orderan Prioritas (+Rp 10.000 di struk pesanan)
+                  {t('landing.priorityLinkLabel')}
                 </p>
                 <p className="font-mono text-xs text-[#0369A1] break-all select-all">
                   {storeBrowserUrl}
@@ -596,7 +587,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-4 h-4 shrink-0 text-[#0284C7]" />
-                  <span>{downloadingQr ? 'Mengunduh...' : 'Download Barcode'}</span>
+                  <span>{downloadingQr ? t('common.loading') : t('landing.priorityDownloadBtn')}</span>
                 </button>
 
                 <a
@@ -606,7 +597,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.28)]"
                 >
                   <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>Buka Orderan Prioritas</span>
+                  <span>{t('landing.priorityOrderBtn')}</span>
                 </a>
               </div>
             </div>

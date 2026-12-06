@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -65,6 +65,8 @@ import {
   upsertDeviceSaleOrder,
 } from './storage/deviceStoreDb';
 import { dispatchLocalStoreSync, subscribeToStoreEvents } from './utils/storeSync';
+import { useI18n } from './i18n/I18nContext';
+import type { AppLanguage } from './i18n/types';
 import type {
   AdVideoRecord,
   CartItem,
@@ -75,6 +77,244 @@ import type {
   SalesOrderRecord,
   StorePublicInfo,
 } from './types';
+
+const APP_COPY: Record<
+  AppLanguage,
+  {
+    pageTitleSuffix: string;
+    pageTitleDefault: string;
+    barcodeNotFound: string;
+    barcodeTrialLocked: string;
+    barcodeBootFail: string;
+    trialTimeRemainingTitle: string;
+    trialBadgePrefix: string;
+    shopBtnShort: string;
+    shopBtnRest: string;
+    ratingBtnShort: string;
+    ratingBtnRest: string;
+    devTooltip: string;
+    devAria: string;
+    devLabel: string;
+    logoutTooltip: string;
+    logoutLabel: string;
+    trialMobilePrefix: string;
+    offlineBanner: string;
+    loadingCatalog: string;
+    storeCannotOpen: string;
+    postOrderSentPrefix: string;
+    postOrderPrompt: string;
+    redirectingRating: string;
+    postOrderReadyTitle: string;
+    postOrderThanks: string;
+    backHomeBtn: string;
+    navAria: string;
+    navHome: string;
+    navCatalog: string;
+    navAiSearch: string;
+    navRating: string;
+    navStaff: string;
+    adAfterOrder: string;
+    adConsumerEntry: string;
+    trialExpiredNotice: string;
+  }
+> = {
+  id: {
+    pageTitleSuffix: 'Smart Baby Assistant',
+    pageTitleDefault: 'Smart Baby Assistant — Asisten Belanja Digital Toko Bayi',
+    barcodeNotFound: 'Toko dari barcode ini tidak ditemukan.',
+    barcodeTrialLocked: 'Fitur barcode Orderan Prioritas terkunci pada mode Trial Account.',
+    barcodeBootFail: 'Gagal memuat toko dari barcode. Periksa koneksi internet Anda.',
+    trialTimeRemainingTitle: 'Sisa waktu sesi Trial Account',
+    trialBadgePrefix: 'Trial',
+    shopBtnShort: 'Belanja',
+    shopBtnRest: 'Sekarang',
+    ratingBtnShort: 'Penilaian',
+    ratingBtnRest: 'Toko',
+    devTooltip: 'Akses Pengembang (Terkunci)',
+    devAria: 'Akses Pengembang',
+    devLabel: 'Pengembang',
+    logoutTooltip: 'Keluar ke Menu Login',
+    logoutLabel: 'Keluar',
+    trialMobilePrefix: 'Mode Trial Account · Sisa Waktu:',
+    offlineBanner:
+      'Mode Offline: Data katalog & iklan lokal perangkat tetap dapat dibuka. Sambungkan internet untuk memakai analisis AI.',
+    loadingCatalog: 'Membuka katalog toko...',
+    storeCannotOpen: 'Toko Tidak Dapat Dibuka',
+    postOrderSentPrefix: 'Orderan Berhasil Dikirim ke',
+    postOrderPrompt: 'Sambil menunggu orderan kamu di siapkan, bantu rating aplikasi ini yuk.',
+    redirectingRating: 'Menuju halaman rating dalam {{sec}} detik...',
+    postOrderReadyTitle: 'Jika orderan sudah siap, nanti akan di infokan oleh kasir.',
+    postOrderThanks: 'Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {{sec}} detik',
+    backHomeBtn: 'Kembali ke Beranda',
+    navAria: 'Navigasi Utama',
+    navHome: 'Beranda',
+    navCatalog: 'Katalog',
+    navAiSearch: 'Pencarian AI',
+    navRating: 'Penilaian',
+    navStaff: 'Pegawai',
+    adAfterOrder: 'Iklan Setelah Submit Order · Terima kasih sudah berbelanja',
+    adConsumerEntry: 'Iklan Pembuka Menu Konsumen',
+    trialExpiredNotice:
+      'Waktu sesi Trial Account (15 menit) telah berakhir. Data sesi trial dibersihkan, silakan masuk kembali.',
+  },
+  zh: {
+    pageTitleSuffix: 'Smart Baby Assistant',
+    pageTitleDefault: 'Smart Baby Assistant — 母婴店智能导购助手',
+    barcodeNotFound: '未找到该二维码对应的门店。',
+    barcodeTrialLocked: '试用账号模式下已锁定优先订单二维码功能。',
+    barcodeBootFail: '加载二维码门店失败，请检查网络连接。',
+    trialTimeRemainingTitle: '试用账号剩余时间',
+    trialBadgePrefix: '试用',
+    shopBtnShort: '去购物',
+    shopBtnRest: '',
+    ratingBtnShort: '评分',
+    ratingBtnRest: '',
+    devTooltip: '开发者入口（已锁定）',
+    devAria: '开发者入口',
+    devLabel: '开发者',
+    logoutTooltip: '退出返回登录页',
+    logoutLabel: '退出',
+    trialMobilePrefix: '试用模式 · 剩余时间：',
+    offlineBanner: '离线模式：仍可查看本地目录与广告。连接网络后即可使用 AI 智能分析。',
+    loadingCatalog: '正在打开门店目录...',
+    storeCannotOpen: '无法打开门店',
+    postOrderSentPrefix: '订单已成功发送至',
+    postOrderPrompt: '店员正在准备您的订单，等待期间请为本应用评个分吧。',
+    redirectingRating: '{{sec}} 秒后跳转至评分页面...',
+    postOrderReadyTitle: '订单准备好后，收银员会第一时间通知您。',
+    postOrderThanks: '感谢您的评价 · {{sec}} 秒后返回首页',
+    backHomeBtn: '返回首页',
+    navAria: '主导航',
+    navHome: '首页',
+    navCatalog: '目录',
+    navAiSearch: 'AI 搜索',
+    navRating: '评分',
+    navStaff: '店员',
+    adAfterOrder: '提交订单后广告 · 感谢您的惠顾',
+    adConsumerEntry: '顾客菜单开场广告',
+    trialExpiredNotice: '试用账号（15 分钟）已到期。试用数据已清理，请重新登录。',
+  },
+  en: {
+    pageTitleSuffix: 'Smart Baby Assistant',
+    pageTitleDefault: 'Smart Baby Assistant — Digital Baby Store Shopping Assistant',
+    barcodeNotFound: 'Store from this QR code was not found.',
+    barcodeTrialLocked: 'Priority Order QR feature is locked in Trial Account mode.',
+    barcodeBootFail: 'Failed to load store from QR code. Check your internet connection.',
+    trialTimeRemainingTitle: 'Trial Account remaining time',
+    trialBadgePrefix: 'Trial',
+    shopBtnShort: 'Shop',
+    shopBtnRest: 'Now',
+    ratingBtnShort: 'Store',
+    ratingBtnRest: 'Rating',
+    devTooltip: 'Developer Access (Locked)',
+    devAria: 'Developer Access',
+    devLabel: 'Developer',
+    logoutTooltip: 'Sign Out to Login',
+    logoutLabel: 'Sign Out',
+    trialMobilePrefix: 'Trial Account Mode · Time Left:',
+    offlineBanner:
+      'Offline Mode: Local catalog & device ads remain accessible. Connect to the internet to use AI analysis.',
+    loadingCatalog: 'Opening store catalog...',
+    storeCannotOpen: 'Unable to Open Store',
+    postOrderSentPrefix: 'Order Successfully Sent to',
+    postOrderPrompt:
+      'While your order is being prepared, please take a moment to rate this app.',
+    redirectingRating: 'Opening rating page in {{sec}} seconds...',
+    postOrderReadyTitle: 'Once your order is ready, our cashier will notify you.',
+    postOrderThanks: 'Thank you for your rating · Returning Home in {{sec}} seconds',
+    backHomeBtn: 'Back to Home',
+    navAria: 'Main Navigation',
+    navHome: 'Home',
+    navCatalog: 'Catalog',
+    navAiSearch: 'AI Search',
+    navRating: 'Rating',
+    navStaff: 'Staff',
+    adAfterOrder: 'Post-Order Ad · Thank you for shopping with us',
+    adConsumerEntry: 'Consumer Menu Opening Ad',
+    trialExpiredNotice:
+      'Trial Account session (15 minutes) has expired. Trial data has been cleared, please sign in again.',
+  },
+  pt: {
+    pageTitleSuffix: 'Smart Baby Assistant',
+    pageTitleDefault: 'Smart Baby Assistant — Assistente Digital de Loja de Bebês',
+    barcodeNotFound: 'Loja deste código QR não encontrada.',
+    barcodeTrialLocked: 'O recurso de código QR Pedido Prioritário está bloqueado no modo Trial.',
+    barcodeBootFail: 'Falha ao carregar loja do código QR. Verifique sua internet.',
+    trialTimeRemainingTitle: 'Tempo restante da conta Trial',
+    trialBadgePrefix: 'Trial',
+    shopBtnShort: 'Comprar',
+    shopBtnRest: 'Agora',
+    ratingBtnShort: 'Avaliação',
+    ratingBtnRest: '',
+    devTooltip: 'Acesso do Desenvolvedor (Bloqueado)',
+    devAria: 'Acesso do Desenvolvedor',
+    devLabel: 'Desenvolvedor',
+    logoutTooltip: 'Sair para o Login',
+    logoutLabel: 'Sair',
+    trialMobilePrefix: 'Modo Conta Trial · Tempo Restante:',
+    offlineBanner:
+      'Modo Offline: Catálogo local e anúncios continuam acessíveis. Conecte-se à internet para usar a análise IA.',
+    loadingCatalog: 'Abrindo catálogo da loja...',
+    storeCannotOpen: 'Não Foi Possível Abrir a Loja',
+    postOrderSentPrefix: 'Pedido Enviado com Sucesso para',
+    postOrderPrompt:
+      'Enquanto seu pedido está sendo preparado, ajude-nos avaliando este aplicativo.',
+    redirectingRating: 'Indo para a avaliação em {{sec}} segundos...',
+    postOrderReadyTitle: 'Assim que o pedido estiver pronto, o caixa avisará você.',
+    postOrderThanks: 'Obrigado pela avaliação · Voltando ao Início em {{sec}} segundos',
+    backHomeBtn: 'Voltar ao Início',
+    navAria: 'Navegação Principal',
+    navHome: 'Início',
+    navCatalog: 'Catálogo',
+    navAiSearch: 'Busca IA',
+    navRating: 'Avaliar',
+    navStaff: 'Equipe',
+    adAfterOrder: 'Anúncio Pós-Pedido · Obrigado por comprar conosco',
+    adConsumerEntry: 'Anúncio de Abertura ao Consumidor',
+    trialExpiredNotice:
+      'A sessão Trial (15 minutos) expirou. Os dados de teste foram limpos; entre novamente.',
+  },
+  ms: {
+    pageTitleSuffix: 'Smart Baby Assistant',
+    pageTitleDefault: 'Smart Baby Assistant — Pembantu Beli-Belah Digital Kedai Bayi',
+    barcodeNotFound: 'Kedai daripada kod QR ini tidak ditemui.',
+    barcodeTrialLocked: 'Ciri kod QR Pesanan Keutamaan dikunci dalam mod Akaun Percubaan.',
+    barcodeBootFail: 'Gagal memuatkan kedai daripada kod QR. Semak sambungan internet anda.',
+    trialTimeRemainingTitle: 'Baki masa sesi Akaun Percubaan',
+    trialBadgePrefix: 'Percubaan',
+    shopBtnShort: 'Beli',
+    shopBtnRest: 'Sekarang',
+    ratingBtnShort: 'Penilaian',
+    ratingBtnRest: 'Kedai',
+    devTooltip: 'Akses Pembangun (Dikunci)',
+    devAria: 'Akses Pembangun',
+    devLabel: 'Pembangun',
+    logoutTooltip: 'Keluar ke Log Masuk',
+    logoutLabel: 'Keluar',
+    trialMobilePrefix: 'Mod Akaun Percubaan · Baki Masa:',
+    offlineBanner:
+      'Mod Luar Talian: Katalog & iklan peranti masih boleh dibuka. Sambung ke internet untuk analisis AI.',
+    loadingCatalog: 'Membuka katalog kedai...',
+    storeCannotOpen: 'Kedai Tidak Dapat Dibuka',
+    postOrderSentPrefix: 'Pesanan Berjaya Dihantar ke',
+    postOrderPrompt:
+      'Sementara pesanan anda disediakan, bantu beri penilaian untuk aplikasi ini.',
+    redirectingRating: 'Ke halaman penilaian dalam {{sec}} saat...',
+    postOrderReadyTitle: 'Jika pesanan sudah siap, juruwang akan maklumkan kepada anda.',
+    postOrderThanks: 'Terima kasih atas penilaian anda · Kembali ke Utama dalam {{sec}} saat',
+    backHomeBtn: 'Kembali ke Utama',
+    navAria: 'Navigasi Utama',
+    navHome: 'Utama',
+    navCatalog: 'Katalog',
+    navAiSearch: 'Carian AI',
+    navRating: 'Penilaian',
+    navStaff: 'Kakitangan',
+    adAfterOrder: 'Iklan Selepas Pesanan · Terima kasih kerana membeli-belah',
+    adConsumerEntry: 'Iklan Pembukaan Menu Pengguna',
+    trialExpiredNotice:
+      'Sesi Akaun Percubaan (15 minit) telah tamat. Data percubaan dibersihkan, sila log masuk semula.',
+  },
+};
 
 type AppView =
   | 'login'
@@ -123,6 +363,13 @@ const EMPTY_HOME_ADS: HomeAdsPayload = {
 };
 
 export default function App() {
+  const { language, tr } = useI18n();
+  const copy = APP_COPY[language] || APP_COPY.id;
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
+  const trRef = useRef(tr);
+  trRef.current = tr;
+
   const isOnline = useOnlineStatus();
   const [barcodeStoreId] = useState<number | null>(() => getBarcodeStoreIdFromUrl());
   const isBarcodeConsumerMode = barcodeStoreId !== null;
@@ -169,6 +416,8 @@ export default function App() {
     pendingTarget?: 'catalog' | 'compare';
     pendingIntent?: BerandaFeatureIntent | null;
   } | null>(null);
+  const adInterstitialRef = useRef(adInterstitial);
+  adInterstitialRef.current = adInterstitial;
   const [availableAppUpdate, setAvailableAppUpdate] = useState<AppVersionInfoDoc | null>(null);
   const [dismissedUpdateVersionCode, setDismissedUpdateVersionCode] = useState<number | null>(null);
 
@@ -241,12 +490,12 @@ export default function App() {
           }
 
           if (!resolvedBarcodeStore) {
-            throw new Error('Toko dari barcode ini tidak ditemukan.');
+            throw new Error(copyRef.current.barcodeNotFound);
           }
 
           const store = normalizeStoreEntity(resolvedBarcodeStore);
           if (isTrialStore(store)) {
-            throw new Error('Fitur barcode Orderan Prioritas terkunci pada mode Trial Account.');
+            throw new Error(copyRef.current.barcodeTrialLocked);
           }
           if (!cancelled) {
             setSelectedStore(store);
@@ -293,7 +542,7 @@ export default function App() {
               await syncStoreBackground(meta.storeInfo.id, false);
             } else {
               setBarcodeBootError(
-                err?.message || 'Gagal memuat toko dari barcode. Periksa koneksi internet Anda.'
+                err?.message ? trRef.current(err.message) : copyRef.current.barcodeBootFail
               );
             }
           }
@@ -368,11 +617,14 @@ export default function App() {
   }, [selectedStore, isOnline]);
 
   useEffect(() => {
-    loadHomeAds();
+    void loadHomeAds();
+  }, [loadHomeAds]);
+
+  useEffect(() => {
     return () => {
       revokeDeviceMediaUrls();
     };
-  }, [loadHomeAds]);
+  }, []);
 
   const activeVideoAds = useMemo(
     () =>
@@ -409,11 +661,11 @@ export default function App() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     if (isBarcodeConsumerMode && selectedStore?.name) {
-      document.title = `${selectedStore.name} — Smart Baby Assistant`;
+      document.title = `${selectedStore.name} — ${copy.pageTitleSuffix}`;
     } else {
-      document.title = 'Smart Baby Assistant — Asisten Belanja Digital Toko Bayi';
+      document.title = copy.pageTitleDefault;
     }
-  }, [isBarcodeConsumerMode, selectedStore?.name]);
+  }, [isBarcodeConsumerMode, selectedStore?.name, copy.pageTitleSuffix, copy.pageTitleDefault]);
 
   const refreshActiveStoreFromServer = useCallback(async () => {
     if (!selectedStore?.id || isTrialStore(selectedStore)) return;
@@ -646,7 +898,7 @@ export default function App() {
           open: true,
           videos: activeVideoAds,
           skipDelaySeconds: 10,
-          contextLabel: 'Iklan Setelah Submit Order · Terima kasih sudah berbelanja',
+          contextLabel: copy.adAfterOrder,
           mode: 'submit_order',
         });
       } else {
@@ -654,7 +906,7 @@ export default function App() {
         setView('post_order_wait');
       }
     },
-    [activeVideoAds, alreadyRated, selectedStore?.id]
+    [activeVideoAds, alreadyRated, selectedStore?.id, copy.adAfterOrder]
   );
 
   const openConsumerMenuWithAd = useCallback(
@@ -672,7 +924,7 @@ export default function App() {
           open: true,
           videos: activeVideoAds,
           skipDelaySeconds: 5,
-          contextLabel: 'Iklan Pembuka Menu Konsumen',
+          contextLabel: copy.adConsumerEntry,
           mode: 'consumer_entry',
           pendingTarget: target,
           pendingIntent: intent ?? null,
@@ -683,13 +935,14 @@ export default function App() {
       setCatalogIntent(intent ?? null);
       setView(target);
     },
-    [activeVideoAds, selectedStore, view]
+    [activeVideoAds, selectedStore, view, copy.adConsumerEntry]
   );
 
   const handleAdInterstitialComplete = useCallback(() => {
-    const current = adInterstitial;
-    setAdInterstitial(null);
+    const current = adInterstitialRef.current;
     if (!current) return;
+    adInterstitialRef.current = null;
+    setAdInterstitial(null);
 
     if (current.mode === 'consumer_entry') {
       setCatalogIntent(current.pendingIntent ?? null);
@@ -698,7 +951,7 @@ export default function App() {
       setPostOrderWaitSec(5);
       setView('post_order_wait');
     }
-  }, [adInterstitial]);
+  }, []);
 
   // 5-second countdown (5 -> 1) on Waiting Screen before auto-opening Rating page
   useEffect(() => {
@@ -774,9 +1027,7 @@ export default function App() {
     const tick = () => {
       const remaining = Math.ceil((trialExpiresAt - Date.now()) / 1000);
       if (remaining <= 0) {
-        void handleEndTrialSession(
-          'Waktu sesi Trial Account (15 menit) telah berakhir. Data sesi trial dibersihkan, silakan masuk kembali.'
-        );
+        void handleEndTrialSession(copyRef.current.trialExpiredNotice);
         return;
       }
       setTrialRemainingSec(remaining);
@@ -786,12 +1037,36 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, [isTrialMode, trialExpiresAt, handleEndTrialSession]);
 
-  // Ensure Developer and Sales views can never be accessed while Trial Mode is active
+  // Ensure Developer and Sales views can never be accessed while Trial Mode is active,
+  // and recover automatically if state ever leaves a view without its required context.
   useEffect(() => {
     if (isTrialMode && (view === 'developer' || view === 'sales')) {
       setView('landing');
+      return;
     }
-  }, [isTrialMode, view]);
+    if (isBarcodeConsumerMode && (view === 'login' || view === 'staff' || view === 'sales' || view === 'developer')) {
+      setView('landing');
+      return;
+    }
+    if (view === 'sales' && !loggedInSales) {
+      setView('login');
+      return;
+    }
+    if (
+      (view === 'catalog' || view === 'compare' || view === 'checkout' || view === 'rating') &&
+      (!selectedStore || !selectedStore.isSubscriptionValid)
+    ) {
+      setView(selectedStore || isBarcodeConsumerMode ? 'landing' : 'login');
+      return;
+    }
+    if (view === 'compare' && selectedProducts.length < 2) {
+      setView('catalog');
+      return;
+    }
+    if ((view === 'post_order_wait' || view === 'post_order_done') && !selectedStore) {
+      setView(isBarcodeConsumerMode ? 'landing' : 'login');
+    }
+  }, [isTrialMode, isBarcodeConsumerMode, view, loggedInSales, selectedStore, selectedProducts.length]);
 
   const handleLogoutToLogin = () => {
     if (isTrialMode) {
@@ -863,11 +1138,13 @@ export default function App() {
                 <div
                   role="timer"
                   aria-live="off"
-                  title="Sisa waktu sesi Trial Account"
+                  title={copy.trialTimeRemainingTitle}
                   className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFFBEB] border border-amber-200 text-[#1E293B] text-xs 2xl:text-sm font-mono font-bold tabular-nums shrink-0"
                 >
                   <Clock className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Trial {formatTrialCountdown(trialRemainingSec)}</span>
+                  <span>
+                    {copy.trialBadgePrefix} {formatTrialCountdown(trialRemainingSec)}
+                  </span>
                 </div>
               )}
 
@@ -884,10 +1161,12 @@ export default function App() {
                 className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] 2xl:min-h-[46px] px-2.5 sm:px-4 2xl:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] hover:brightness-[1.03] border border-amber-300/80 shadow-[0_4px_14px_rgba(253,230,138,0.42)] text-[#1E293B] text-[11px] sm:text-sm 2xl:text-base font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <PastelBagHeartIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                <span>{view === 'catalog' ? 'Penilaian' : 'Belanja'}</span>
-                <span className="hidden sm:inline">
-                  {view === 'catalog' ? 'Toko' : 'Sekarang'}
-                </span>
+                <span>{view === 'catalog' ? copy.ratingBtnShort : copy.shopBtnShort}</span>
+                {(view === 'catalog' ? copy.ratingBtnRest : copy.shopBtnRest) && (
+                  <span className="hidden sm:inline">
+                    {view === 'catalog' ? copy.ratingBtnRest : copy.shopBtnRest}
+                  </span>
+                )}
               </button>
 
               {!isBarcodeConsumerMode && (
@@ -901,11 +1180,11 @@ export default function App() {
                           ? 'text-[#0369A1] bg-[#E0F2FE] border-sky-300'
                           : 'text-[#475569] bg-sky-50/70 border-sky-200/70 hover:text-[#1E293B] hover:bg-sky-100/80'
                       }`}
-                      title="Akses Pengembang (Terkunci)"
-                      aria-label="Akses Pengembang"
+                      title={copy.devTooltip}
+                      aria-label={copy.devAria}
                     >
                       <Lock className="w-3.5 h-3.5 2xl:w-4 2xl:h-4" />
-                      <span className="hidden lg:inline">Pengembang</span>
+                      <span className="hidden lg:inline">{copy.devLabel}</span>
                     </button>
                   )}
 
@@ -913,11 +1192,11 @@ export default function App() {
                     type="button"
                     onClick={handleLogoutToLogin}
                     className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] 2xl:min-h-[42px] text-xs 2xl:text-sm font-bold text-[#475569] bg-rose-50/70 border border-rose-200/70 hover:text-rose-700 hover:bg-rose-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 sm:px-3 py-1.5 rounded-full"
-                    title="Keluar ke Menu Login"
-                    aria-label="Keluar ke Menu Login"
+                    title={copy.logoutTooltip}
+                    aria-label={copy.logoutTooltip}
                   >
                     <LogOut className="w-3.5 h-3.5 2xl:w-4 2xl:h-4" />
-                    <span className="hidden lg:inline">Keluar</span>
+                    <span className="hidden lg:inline">{copy.logoutLabel}</span>
                   </button>
                 </>
               )}
@@ -927,7 +1206,7 @@ export default function App() {
           {isTrialMode && (
             <div className="sm:hidden flex items-center justify-center gap-1.5 px-3 py-1 bg-[#FFFBEB] border-t border-amber-200 text-[11px] font-bold text-[#1E293B]">
               <Clock className="w-3 h-3 text-amber-600" />
-              <span>Mode Trial Account · Sisa Waktu:</span>
+              <span>{copy.trialMobilePrefix}</span>
               <span className="font-mono tabular-nums text-amber-800">
                 {formatTrialCountdown(trialRemainingSec)}
               </span>
@@ -942,10 +1221,7 @@ export default function App() {
           className="relative z-20 bg-[#FEF3C7] border-b border-amber-300 px-4 py-2 text-center text-xs font-bold text-[#1E293B] flex items-center justify-center gap-2"
         >
           <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-          <span>
-            Mode Offline: Data katalog &amp; iklan lokal perangkat tetap dapat dibuka. Sambungkan
-            internet untuk memakai analisis AI.
-          </span>
+          <span>{copy.offlineBanner}</span>
         </div>
       )}
 
@@ -1020,7 +1296,7 @@ export default function App() {
           <main className="max-w-md mx-auto px-4 py-16 text-center space-y-3">
             <div className="bg-white/90 rounded-3xl border border-sky-200 p-6 shadow-[0_14px_36px_rgba(148,163,184,0.18)] space-y-3">
               <Loader2 className="w-8 h-8 text-[#0284C7] animate-spin mx-auto" />
-              <p className="text-sm font-bold text-[#1E293B]">Membuka katalog toko...</p>
+              <p className="text-sm font-bold text-[#1E293B]">{copy.loadingCatalog}</p>
             </div>
           </main>
         )}
@@ -1030,9 +1306,9 @@ export default function App() {
             <div className="bg-white rounded-3xl border border-rose-200 p-6 text-center space-y-3 shadow-[0_18px_45px_rgba(148,163,184,0.2)]">
               <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
               <h1 className="font-display text-lg font-bold text-[#1E293B]">
-                Toko Tidak Dapat Dibuka
+                {copy.storeCannotOpen}
               </h1>
-              <p className="text-sm text-[#475569]">{barcodeBootError}</p>
+              <p className="text-sm text-[#475569]">{tr(barcodeBootError)}</p>
             </div>
           </main>
         )}
@@ -1120,13 +1396,15 @@ export default function App() {
               <div className="space-y-2.5">
                 <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-bold max-w-full break-words">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Orderan Berhasil Dikirim ke {selectedStore.name}</span>
+                  <span>
+                    {copy.postOrderSentPrefix} {selectedStore.name}
+                  </span>
                 </p>
                 <h1
                   className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B] leading-snug max-w-lg 2xl:max-w-xl mx-auto"
                   style={{ textWrap: 'balance' }}
                 >
-                  Sambil menunggu orderan kamu di siapkan, bantu rating aplikasi ini yuk.
+                  {copy.postOrderPrompt}
                 </h1>
               </div>
 
@@ -1141,7 +1419,7 @@ export default function App() {
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-[#475569] font-semibold">
-                  Menuju halaman rating dalam {postOrderWaitSec} detik...
+                  {copy.redirectingRating.replace('{{sec}}', String(postOrderWaitSec))}
                 </p>
               </div>
             </section>
@@ -1185,10 +1463,10 @@ export default function App() {
                   className="font-display text-xl sm:text-3xl 2xl:text-4xl font-extrabold text-[#1E293B] leading-snug max-w-lg 2xl:max-w-xl mx-auto"
                   style={{ textWrap: 'balance' }}
                 >
-                  Jika orderan sudah siap, nanti akan di infokan oleh kasir.
+                  {copy.postOrderReadyTitle}
                 </h1>
                 <p className="text-xs sm:text-sm 2xl:text-base text-[#475569] tabular-nums">
-                  Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
+                  {copy.postOrderThanks.replace('{{sec}}', String(postOrderDoneSec))}
                 </p>
               </div>
 
@@ -1198,7 +1476,7 @@ export default function App() {
                 className="btn-pastel-spring min-h-[48px] 2xl:min-h-[54px] px-7 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-display font-extrabold text-sm 2xl:text-base inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_10px_24px_rgba(125,211,252,0.3)]"
               >
                 <Home className="w-4 h-4 shrink-0" />
-                <span>Kembali ke Beranda</span>
+                <span>{copy.backHomeBtn}</span>
               </button>
             </section>
           </main>
@@ -1324,7 +1602,7 @@ export default function App() {
       {/* Bottom Navigation Bar (Accessible across mobile, tablet, desktop & Smart TV) */}
       {showBottomNav && (
         <nav
-          aria-label="Navigasi Utama"
+          aria-label={copy.navAria}
           className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-sky-200/80 shadow-[0_-8px_28px_rgba(148,163,184,0.16)] pb-[env(safe-area-inset-bottom)]"
         >
           <div
@@ -1345,7 +1623,9 @@ export default function App() {
               }`}
             >
               <Home className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Beranda</span>
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+                {copy.navHome}
+              </span>
             </button>
 
             <button
@@ -1363,7 +1643,9 @@ export default function App() {
               }`}
             >
               <LayoutGrid className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Katalog</span>
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+                {copy.navCatalog}
+              </span>
             </button>
 
             <button
@@ -1377,7 +1659,7 @@ export default function App() {
             >
               <Sparkles className="w-5 h-5 shrink-0" />
               <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
-                Pencarian AI
+                {copy.navAiSearch}
               </span>
             </button>
 
@@ -1391,7 +1673,9 @@ export default function App() {
               }`}
             >
               <Star className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Penilaian</span>
+              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+                {copy.navRating}
+              </span>
             </button>
 
             {!isBarcodeConsumerMode && (
@@ -1408,7 +1692,9 @@ export default function App() {
                 }`}
               >
                 <UserCog className="w-5 h-5 shrink-0" />
-                <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">Pegawai</span>
+                <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+                  {copy.navStaff}
+                </span>
               </button>
             )}
           </div>

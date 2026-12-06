@@ -131,22 +131,39 @@ interface DeviceRatingRow {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-let activeObjectUrls: string[] = [];
+const blobObjectUrlCache = new WeakMap<Blob, string>();
+const keyedObjectUrls = new Map<string, string>();
 
 export function revokeDeviceMediaUrls(): void {
-  for (const url of activeObjectUrls) {
+  for (const url of keyedObjectUrls.values()) {
     try {
       URL.revokeObjectURL(url);
     } catch {
       // ignore revoke error
     }
   }
-  activeObjectUrls = [];
+  keyedObjectUrls.clear();
 }
 
-function trackObjectUrl(blob: Blob): string {
+function trackObjectUrl(blob: Blob, cacheKey?: string): string {
+  const existingBlobUrl = blobObjectUrlCache.get(blob);
+  if (existingBlobUrl) {
+    if (cacheKey) keyedObjectUrls.set(cacheKey, existingBlobUrl);
+    return existingBlobUrl;
+  }
   const url = URL.createObjectURL(blob);
-  activeObjectUrls.push(url);
+  blobObjectUrlCache.set(blob, url);
+  if (cacheKey) {
+    const prevUrl = keyedObjectUrls.get(cacheKey);
+    if (prevUrl && prevUrl !== url) {
+      try {
+        URL.revokeObjectURL(prevUrl);
+      } catch {
+        // ignore revoke error
+      }
+    }
+    keyedObjectUrls.set(cacheKey, url);
+  }
   return url;
 }
 
@@ -890,7 +907,7 @@ export async function listDeviceAdVideos(storeId: number): Promise<AdVideoRecord
       ownerType: 'store' as const,
       storeId: r.storeId,
       slotNumber: r.slotNumber,
-      videoUrl: trackObjectUrl(r.blob),
+      videoUrl: trackObjectUrl(r.blob, `vid-${r.storeId}-${r.slotNumber}-${r.updatedAt}`),
       mimeType: r.mimeType,
       durationSeconds: r.durationSeconds,
       fileSizeBytes: r.fileSizeBytes,
@@ -944,7 +961,7 @@ export async function saveDeviceAdVideo(
     ownerType: 'store',
     storeId,
     slotNumber,
-    videoUrl: trackObjectUrl(file),
+    videoUrl: trackObjectUrl(file, `vid-${storeId}-${slotNumber}-${row.updatedAt}`),
     mimeType: row.mimeType,
     durationSeconds: row.durationSeconds,
     fileSizeBytes: row.fileSizeBytes,
@@ -997,7 +1014,7 @@ export async function listDeviceAdBanners(storeId: number): Promise<AdBannerReco
       ownerType: 'store' as const,
       storeId: r.storeId,
       slotNumber: r.slotNumber,
-      imageUrl: trackObjectUrl(r.blob),
+      imageUrl: trackObjectUrl(r.blob, `ban-${r.storeId}-${r.slotNumber}-${r.updatedAt}`),
       mimeType: r.mimeType,
       fileSizeBytes: r.fileSizeBytes,
       brandName: r.brandName || '',
@@ -1048,7 +1065,7 @@ export async function saveDeviceAdBanner(
     ownerType: 'store',
     storeId,
     slotNumber,
-    imageUrl: trackObjectUrl(file),
+    imageUrl: trackObjectUrl(file, `ban-${storeId}-${slotNumber}-${row.updatedAt}`),
     mimeType: row.mimeType,
     fileSizeBytes: row.fileSizeBytes,
     brandName: row.brandName,
@@ -1088,8 +1105,6 @@ export async function getHomeAdsForDevice(
   store: StorePublicInfo | null,
   options?: { preferServer?: boolean }
 ): Promise<HomeAdsPayload> {
-  revokeDeviceMediaUrls();
-
   const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
   const shouldCheckServerFirst =
     Boolean(store?.id) && options?.preferServer !== false && isOnlineNow;

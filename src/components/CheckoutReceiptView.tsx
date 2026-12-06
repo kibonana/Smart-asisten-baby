@@ -14,10 +14,347 @@ import {
   User,
 } from 'lucide-react';
 import { formatRupiah, PRIORITY_ORDER_FEE } from '../constants/categories';
+import { useI18n } from '../i18n/I18nContext';
+import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
 import type { CartItem, CustomerOrderInfo, SalesOrderRecord, StorePublicInfo } from '../types';
 import { ProductVisual } from './ProductVisual';
 import { TrialInfoBadge } from './TrialInfoBadge';
+
+const CHECKOUT_COPY: Record<
+  AppLanguage,
+  {
+    nameRequired: string;
+    waInvalid: string;
+    noBrand: string;
+    submitFail: string;
+    backToCatalog: string;
+    step1Title: string;
+    step1Subtitle: string;
+    step1CardTitle: string;
+    step1CardDesc: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    waLabel: string;
+    waPlaceholder: string;
+    noteLabel: string;
+    notePlaceholder: string;
+    priorityLockedNotice: string;
+    priorityTitle: string;
+    lockedTag: string;
+    lockedDesc: string;
+    priorityStep1Desc: string;
+    activateShort: string;
+    continueBtn: string;
+    step2Title: string;
+    orderNoLabel: string;
+    orderDetailsHeader: string;
+    itemsSelected: string;
+    customerNameLabel: string;
+    customerNoteLabel: string;
+    editDataBtn: string;
+    emptyCartTitle: string;
+    emptyCartDesc: string;
+    variantLabel: string;
+    perUnit: string;
+    decQtyAria: string;
+    incQtyAria: string;
+    removeAria: string;
+    subtotalCol: string;
+    priorityRowTitle: string;
+    priorityLockedShortDesc: string;
+    priorityStep2Desc: string;
+    lockedTrialBtn: string;
+    activePriorityBtn: string;
+    activatePriorityBtn: string;
+    subtotalProducts: string;
+    priorityFeeRow: string;
+    totalAmountLabel: string;
+    sentToPriority: string;
+    sentToIncoming: string;
+    actionMenuAria: string;
+    addMoreBtn: string;
+    submittingBtn: string;
+    submitBtn: string;
+  }
+> = {
+  id: {
+    nameRequired: 'Nama konsumen wajib diisi.',
+    waInvalid: 'Masukkan nomor WhatsApp yang valid (minimal 8 angka).',
+    noBrand: 'Tanpa Merek',
+    submitFail: 'Gagal mengirim pesanan ke toko. Silakan coba lagi.',
+    backToCatalog: 'Kembali ke Katalog',
+    step1Title: 'Biodata Konsumen',
+    step1Subtitle: '{{store}} · {{count}} produk siap dipesan',
+    step1CardTitle: 'Isi Data Pemesan Sebelum Order',
+    step1CardDesc:
+      'Masukkan nama dan nomor WhatsApp Anda agar pegawai toko dapat memberi info saat barang selesai disiapkan.',
+    nameLabel: 'Nama Konsumen',
+    namePlaceholder: 'Contoh: Ibu Rina',
+    waLabel: 'Nomor WhatsApp',
+    waPlaceholder: 'Contoh: 081234567890',
+    noteLabel: 'Catatan untuk Pegawai Toko (Opsional)',
+    notePlaceholder: 'Contoh: Bungkus kado / ambil di kasir depan',
+    priorityLockedNotice: 'Fitur Orderan Prioritas terkunci pada mode Trial Account.',
+    priorityTitle: 'Orderan Prioritas',
+    lockedTag: '(Terkunci)',
+    lockedDesc: 'Terkunci pada mode Trial Account',
+    priorityStep1Desc: 'Biaya tambahan persiapan lebih cepat · tercatat pada pesanan toko',
+    activateShort: 'Aktifkan (+Rp 10.000)',
+    continueBtn: 'Lanjut ke Rincian Belanja',
+    step2Title: 'Rincian Total Belanja',
+    orderNoLabel: 'No. Order',
+    orderDetailsHeader: 'Rincian Pesanan Konsumen',
+    itemsSelected: '{{count}} barang dipilih',
+    customerNameLabel: 'Nama Pemesan',
+    customerNoteLabel: 'Catatan Tambahan',
+    editDataBtn: 'Ubah Data',
+    emptyCartTitle: 'Belum ada produk dalam daftar belanja',
+    emptyCartDesc:
+      'Sentuh tombol Tambahan Belanja di bawah untuk memilih perlengkapan bayi dari katalog.',
+    variantLabel: 'Varian:',
+    perUnit: 'satuan',
+    decQtyAria: 'Kurangi jumlah',
+    incQtyAria: 'Tambah jumlah',
+    removeAria: 'Hapus',
+    subtotalCol: 'Subtotal',
+    priorityRowTitle: 'Biaya Tambahan: Orderan Prioritas',
+    priorityLockedShortDesc: 'Fitur Orderan Prioritas terkunci pada mode Trial Account',
+    priorityStep2Desc:
+      'Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 masuk ke rincian pesanan',
+    lockedTrialBtn: 'Terkunci (Trial)',
+    activePriorityBtn: 'Aktif (+Rp 10.000)',
+    activatePriorityBtn: 'Aktifkan Orderan Prioritas',
+    subtotalProducts: 'Subtotal Produk ({{count}} barang)',
+    priorityFeeRow: 'Biaya Orderan Prioritas',
+    totalAmountLabel: 'Total Belanja',
+    sentToPriority: 'Pesanan akan langsung dikirim ke Orderan Prioritas pegawai {{store}}',
+    sentToIncoming: 'Pesanan akan langsung dikirim ke daftar Orderan Masuk pegawai {{store}}',
+    actionMenuAria: 'Menu Aksi Belanja',
+    addMoreBtn: 'Tambahan Belanja',
+    submittingBtn: 'Mengirim...',
+    submitBtn: 'Submit Order',
+  },
+  zh: {
+    nameRequired: '请填写顾客姓名。',
+    waInvalid: '请输入有效的 WhatsApp 号码（至少 8 位数字）。',
+    noBrand: '无品牌',
+    submitFail: '发送订单至门店失败，请重试。',
+    backToCatalog: '返回目录',
+    step1Title: '顾客信息',
+    step1Subtitle: '{{store}} · {{count}} 件商品待下单',
+    step1CardTitle: '下单前填写联系信息',
+    step1CardDesc: '请输入您的姓名与 WhatsApp 号码，方便店员在商品备妥后第一时间通知您。',
+    nameLabel: '顾客姓名',
+    namePlaceholder: '例如：林女士',
+    waLabel: 'WhatsApp 号码',
+    waPlaceholder: '例如：081234567890',
+    noteLabel: '给店员的备注（选填）',
+    notePlaceholder: '例如：礼品包装 / 前台收银自取',
+    priorityLockedNotice: '试用账号模式下已锁定优先订单功能。',
+    priorityTitle: '优先订单',
+    lockedTag: '（已锁定）',
+    lockedDesc: '试用账号模式下不可用',
+    priorityStep1Desc: '加急备货附加费 · 计入门店订单明细',
+    activateShort: '开启 (+Rp 10.000)',
+    continueBtn: '继续查看购物明细',
+    step2Title: '购物费用明细',
+    orderNoLabel: '订单号',
+    orderDetailsHeader: '顾客订单详情',
+    itemsSelected: '已选 {{count}} 件商品',
+    customerNameLabel: '下单人姓名',
+    customerNoteLabel: '补充备注',
+    editDataBtn: '修改信息',
+    emptyCartTitle: '购物清单中暂无商品',
+    emptyCartDesc: '点击下方“继续加购”按钮，从目录中选择母婴用品。',
+    variantLabel: '款式：',
+    perUnit: '件',
+    decQtyAria: '减少数量',
+    incQtyAria: '增加数量',
+    removeAria: '删除',
+    subtotalCol: '小计',
+    priorityRowTitle: '附加费用：优先订单',
+    priorityLockedShortDesc: '试用账号模式下已锁定优先订单功能',
+    priorityStep2Desc: '店员将优先处理您的订单 · 附加费 Rp 10.000 计入订单总额',
+    lockedTrialBtn: '已锁定（试用）',
+    activePriorityBtn: '已开启 (+Rp 10.000)',
+    activatePriorityBtn: '开启优先订单',
+    subtotalProducts: '商品小计（{{count}} 件）',
+    priorityFeeRow: '优先订单费用',
+    totalAmountLabel: '应付总额',
+    sentToPriority: '订单将直接发送至 {{store}} 店员的优先订单列表',
+    sentToIncoming: '订单将直接发送至 {{store}} 店员的待接订单列表',
+    actionMenuAria: '购物操作菜单',
+    addMoreBtn: '继续加购',
+    submittingBtn: '正在提交...',
+    submitBtn: '提交订单',
+  },
+  en: {
+    nameRequired: 'Customer name is required.',
+    waInvalid: 'Please enter a valid WhatsApp number (at least 8 digits).',
+    noBrand: 'Unbranded',
+    submitFail: 'Failed to submit order to store. Please try again.',
+    backToCatalog: 'Back to Catalog',
+    step1Title: 'Customer Details',
+    step1Subtitle: '{{store}} · {{count}} items ready to order',
+    step1CardTitle: 'Enter Customer Details Before Ordering',
+    step1CardDesc:
+      'Enter your name and WhatsApp number so store staff can notify you once your items are ready.',
+    nameLabel: 'Customer Name',
+    namePlaceholder: 'Example: Mrs. Sarah',
+    waLabel: 'WhatsApp Number',
+    waPlaceholder: 'Example: 081234567890',
+    noteLabel: 'Note for Store Staff (Optional)',
+    notePlaceholder: 'Example: Gift wrap / pickup at front cashier',
+    priorityLockedNotice: 'Priority Order feature is locked in Trial Account mode.',
+    priorityTitle: 'Priority Order',
+    lockedTag: '(Locked)',
+    lockedDesc: 'Locked in Trial Account mode',
+    priorityStep1Desc: 'Extra fee for faster preparation · recorded on store order',
+    activateShort: 'Enable (+Rp 10,000)',
+    continueBtn: 'Continue to Order Summary',
+    step2Title: 'Total Purchase Summary',
+    orderNoLabel: 'Order No.',
+    orderDetailsHeader: 'Customer Order Details',
+    itemsSelected: '{{count}} items selected',
+    customerNameLabel: 'Customer Name',
+    customerNoteLabel: 'Additional Note',
+    editDataBtn: 'Edit Info',
+    emptyCartTitle: 'No products in your shopping list yet',
+    emptyCartDesc: 'Tap Add More Items below to choose baby essentials from the catalog.',
+    variantLabel: 'Variant:',
+    perUnit: 'unit',
+    decQtyAria: 'Decrease quantity',
+    incQtyAria: 'Increase quantity',
+    removeAria: 'Remove',
+    subtotalCol: 'Subtotal',
+    priorityRowTitle: 'Additional Fee: Priority Order',
+    priorityLockedShortDesc: 'Priority Order feature is locked in Trial Account mode',
+    priorityStep2Desc: 'Order prioritized by store staff · Rp 10,000 fee included in summary',
+    lockedTrialBtn: 'Locked (Trial)',
+    activePriorityBtn: 'Active (+Rp 10,000)',
+    activatePriorityBtn: 'Enable Priority Order',
+    subtotalProducts: 'Products Subtotal ({{count}} items)',
+    priorityFeeRow: 'Priority Order Fee',
+    totalAmountLabel: 'Total Amount',
+    sentToPriority: 'Order will be sent directly to {{store}} staff Priority Orders',
+    sentToIncoming: 'Order will be sent directly to {{store}} staff Incoming Orders',
+    actionMenuAria: 'Checkout Action Menu',
+    addMoreBtn: 'Add More Items',
+    submittingBtn: 'Submitting...',
+    submitBtn: 'Submit Order',
+  },
+  pt: {
+    nameRequired: 'Nome do cliente é obrigatório.',
+    waInvalid: 'Informe um número de WhatsApp válido (mínimo 8 dígitos).',
+    noBrand: 'Sem Marca',
+    submitFail: 'Falha ao enviar pedido à loja. Tente novamente.',
+    backToCatalog: 'Voltar ao Catálogo',
+    step1Title: 'Dados do Cliente',
+    step1Subtitle: '{{store}} · {{count}} produtos prontos',
+    step1CardTitle: 'Preencha seus Dados Antes do Pedido',
+    step1CardDesc:
+      'Informe seu nome e WhatsApp para que a equipe da loja avise quando os itens estiverem prontos.',
+    nameLabel: 'Nome do Cliente',
+    namePlaceholder: 'Ex.: Maria Silva',
+    waLabel: 'Número do WhatsApp',
+    waPlaceholder: 'Ex.: 081234567890',
+    noteLabel: 'Observação para a Loja (Opcional)',
+    notePlaceholder: 'Ex.: Embalar para presente / retirar no caixa',
+    priorityLockedNotice: 'O Pedido Prioritário está bloqueado no modo Conta Trial.',
+    priorityTitle: 'Pedido Prioritário',
+    lockedTag: '(Bloqueado)',
+    lockedDesc: 'Bloqueado no modo Conta Trial',
+    priorityStep1Desc: 'Taxa extra para preparo mais rápido · registrada no pedido',
+    activateShort: 'Ativar (+Rp 10.000)',
+    continueBtn: 'Ir para Resumo da Compra',
+    step2Title: 'Resumo Total da Compra',
+    orderNoLabel: 'Pedido Nº',
+    orderDetailsHeader: 'Detalhes do Pedido',
+    itemsSelected: '{{count}} itens selecionados',
+    customerNameLabel: 'Nome do Cliente',
+    customerNoteLabel: 'Observação Adicional',
+    editDataBtn: 'Alterar Dados',
+    emptyCartTitle: 'Nenhum produto na lista ainda',
+    emptyCartDesc: 'Toque em Adicionar Mais abaixo para escolher produtos no catálogo.',
+    variantLabel: 'Variante:',
+    perUnit: 'unid.',
+    decQtyAria: 'Diminuir quantidade',
+    incQtyAria: 'Aumentar quantidade',
+    removeAria: 'Remover',
+    subtotalCol: 'Subtotal',
+    priorityRowTitle: 'Taxa Adicional: Pedido Prioritário',
+    priorityLockedShortDesc: 'O recurso Pedido Prioritário está bloqueado no modo Conta Trial',
+    priorityStep2Desc: 'Pedido priorizado pela equipe · taxa Rp 10.000 incluída no resumo',
+    lockedTrialBtn: 'Bloqueado (Trial)',
+    activePriorityBtn: 'Ativo (+Rp 10.000)',
+    activatePriorityBtn: 'Ativar Pedido Prioritário',
+    subtotalProducts: 'Subtotal dos Produtos ({{count}} itens)',
+    priorityFeeRow: 'Taxa de Pedido Prioritário',
+    totalAmountLabel: 'Total da Compra',
+    sentToPriority: 'O pedido irá direto para Pedidos Prioritários de {{store}}',
+    sentToIncoming: 'O pedido irá direto para Pedidos Recebidos de {{store}}',
+    actionMenuAria: 'Ações da Compra',
+    addMoreBtn: 'Adicionar Mais',
+    submittingBtn: 'Enviando...',
+    submitBtn: 'Enviar Pedido',
+  },
+  ms: {
+    nameRequired: 'Nama pelanggan wajib diisi.',
+    waInvalid: 'Masukkan nombor WhatsApp yang sah (minimum 8 angka).',
+    noBrand: 'Tiada Jenama',
+    submitFail: 'Gagal menghantar pesanan ke kedai. Sila cuba lagi.',
+    backToCatalog: 'Kembali ke Katalog',
+    step1Title: 'Maklumat Pelanggan',
+    step1Subtitle: '{{store}} · {{count}} produk sedia dipesan',
+    step1CardTitle: 'Isi Maklumat Pemesan Sebelum Pesanan',
+    step1CardDesc:
+      'Masukkan nama dan nombor WhatsApp anda supaya kakitangan kedai dapat memaklumkan apabila barang siap disediakan.',
+    nameLabel: 'Nama Pelanggan',
+    namePlaceholder: 'Contoh: Puan Rina',
+    waLabel: 'Nombor WhatsApp',
+    waPlaceholder: 'Contoh: 081234567890',
+    noteLabel: 'Catatan untuk Kakitangan Kedai (Pilihan)',
+    notePlaceholder: 'Contoh: Bungkus hadiah / ambil di kaunter hadapan',
+    priorityLockedNotice: 'Ciri Pesanan Keutamaan dikunci dalam mod Akaun Percubaan.',
+    priorityTitle: 'Pesanan Keutamaan',
+    lockedTag: '(Dikunci)',
+    lockedDesc: 'Dikunci dalam mod Akaun Percubaan',
+    priorityStep1Desc: 'Caj tambahan penyediaan lebih pantas · direkod pada pesanan kedai',
+    activateShort: 'Aktifkan (+Rp 10.000)',
+    continueBtn: 'Teruskan ke Ringkasan Belian',
+    step2Title: 'Ringkasan Jumlah Belian',
+    orderNoLabel: 'No. Pesanan',
+    orderDetailsHeader: 'Butiran Pesanan Pelanggan',
+    itemsSelected: '{{count}} barang dipilih',
+    customerNameLabel: 'Nama Pemesan',
+    customerNoteLabel: 'Catatan Tambahan',
+    editDataBtn: 'Ubah Maklumat',
+    emptyCartTitle: 'Belum ada produk dalam senarai belian',
+    emptyCartDesc: 'Sentuh butang Tambah Belian di bawah untuk memilih kelengkapan bayi daripada katalog.',
+    variantLabel: 'Varian:',
+    perUnit: 'unit',
+    decQtyAria: 'Kurangkan kuantiti',
+    incQtyAria: 'Tambah kuantiti',
+    removeAria: 'Padam',
+    subtotalCol: 'Subjumlah',
+    priorityRowTitle: 'Caj Tambahan: Pesanan Keutamaan',
+    priorityLockedShortDesc: 'Ciri Pesanan Keutamaan dikunci dalam mod Akaun Percubaan',
+    priorityStep2Desc: 'Pesanan diutamakan oleh kakitangan kedai · caj Rp 10.000 dimasukkan dalam ringkasan',
+    lockedTrialBtn: 'Dikunci (Percubaan)',
+    activePriorityBtn: 'Aktif (+Rp 10.000)',
+    activatePriorityBtn: 'Aktifkan Pesanan Keutamaan',
+    subtotalProducts: 'Subjumlah Produk ({{count}} barang)',
+    priorityFeeRow: 'Caj Pesanan Keutamaan',
+    totalAmountLabel: 'Jumlah Belian',
+    sentToPriority: 'Pesanan akan terus dihantar ke Pesanan Keutamaan kakitangan {{store}}',
+    sentToIncoming: 'Pesanan akan terus dihantar ke senarai Pesanan Masuk kakitangan {{store}}',
+    actionMenuAria: 'Menu Tindakan Belian',
+    addMoreBtn: 'Tambah Belian',
+    submittingBtn: 'Menghantar...',
+    submitBtn: 'Hantar Pesanan',
+  },
+};
 
 interface CheckoutReceiptViewProps {
   store: StorePublicInfo;
@@ -55,6 +392,8 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   onAddMoreProducts,
   onOrderSubmitted,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = CHECKOUT_COPY[language] || CHECKOUT_COPY.id;
   const priorityLocked = Boolean(isTrialMode || store.isTrial);
   const [nameInput, setNameInput] = useState(customerInfo?.customerName || '');
   const [whatsappInput, setWhatsappInput] = useState(customerInfo?.whatsappNumber || '');
@@ -89,9 +428,10 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     }
   }, [customerInfo]);
 
-  const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const totalItems = cartItems.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0), 0);
   const itemsSubtotal = cartItems.reduce(
-    (sum, item) => sum + item.product.storePrice * item.quantity,
+    (sum, item) =>
+      sum + Math.max(0, Number(item.product?.storePrice) || 0) * Math.max(0, Number(item.quantity) || 0),
     0
   );
   const priorityFee = cartItems.length > 0 && isPriorityOrder ? PRIORITY_ORDER_FEE : 0;
@@ -104,11 +444,11 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     const cleanNote = noteInput.trim().slice(0, 300);
 
     if (cleanName.length < 2) {
-      setBiodataError('Nama konsumen wajib diisi.');
+      setBiodataError(copy.nameRequired);
       return;
     }
     if (cleanWa.length < 8) {
-      setBiodataError('Masukkan nomor WhatsApp yang valid (minimal 8 angka).');
+      setBiodataError(copy.waInvalid);
       return;
     }
 
@@ -144,7 +484,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         items: cartItems.map((item) => ({
           productId: item.product.id,
           productName: item.product.name,
-          brand: (item.product.brand || '').trim() || 'Tanpa Merek',
+          brand: (item.product.brand || '').trim() || copy.noBrand,
           variant: (item.product.variant || '').trim(),
           categorySlug: item.product.categorySlug,
           quantity: item.quantity,
@@ -155,7 +495,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
       onOrderSubmitted?.(order);
     } catch (err: any) {
-      setSubmitError(err?.message || 'Gagal mengirim pesanan ke toko. Silakan coba lagi.');
+      setSubmitError(err?.message ? tr(err.message) : copy.submitFail);
     } finally {
       setSubmitting(false);
     }
@@ -172,14 +512,16 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             className="min-h-[46px] sm:min-h-[48px] px-4 py-2.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(148,163,184,0.16)] btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4" />
-            Kembali ke Katalog
+            {copy.backToCatalog}
           </button>
           <div className="min-w-0">
             <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B]">
-              Biodata Konsumen
+              {copy.step1Title}
             </h1>
             <p className="text-xs sm:text-sm text-[#475569]">
-              {store.name} · {totalItems} produk siap dipesan
+              {copy.step1Subtitle
+                .replace('{{store}}', store.name)
+                .replace('{{count}}', String(totalItems))}
             </p>
           </div>
         </div>
@@ -187,12 +529,9 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         <section className="bg-white/95 rounded-3xl border border-sky-200 p-6 sm:p-8 shadow-[0_18px_48px_rgba(148,163,184,0.18)] animate-pastel-enter stagger-1">
           <div className="mb-6">
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              Isi Data Pemesan Sebelum Order
+              {copy.step1CardTitle}
             </h2>
-            <p className="text-sm text-[#475569] mt-1">
-              Masukkan nama dan nomor WhatsApp Anda agar pegawai toko dapat memberi info saat barang
-              selesai disiapkan.
-            </p>
+            <p className="text-sm text-[#475569] mt-1">{copy.step1CardDesc}</p>
           </div>
 
           <form onSubmit={handleBiodataSubmit} className="space-y-4">
@@ -207,7 +546,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 htmlFor="biodata-nama"
                 className="block text-xs sm:text-sm font-bold text-[#1E293B] mb-1.5"
               >
-                Nama Konsumen
+                {copy.nameLabel}
               </label>
               <div className="relative">
                 <User className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -216,7 +555,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="Contoh: Ibu Rina"
+                  placeholder={copy.namePlaceholder}
                   className="w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:bg-white focus:outline-none text-[#1E293B] text-sm sm:text-base bg-[#F8FAFC]"
                   required
                 />
@@ -228,7 +567,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 htmlFor="biodata-whatsapp"
                 className="block text-xs sm:text-sm font-bold text-[#1E293B] mb-1.5"
               >
-                Nomor WhatsApp
+                {copy.waLabel}
               </label>
               <div className="relative">
                 <MessageCircle className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -238,7 +577,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   inputMode="tel"
                   value={whatsappInput}
                   onChange={(e) => setWhatsappInput(e.target.value)}
-                  placeholder="Contoh: 081234567890"
+                  placeholder={copy.waPlaceholder}
                   className="w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-full border border-sky-200 focus:border-[#38BDF8] focus:bg-white focus:outline-none text-[#1E293B] font-mono text-sm sm:text-base bg-[#F8FAFC]"
                   required
                 />
@@ -250,7 +589,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 htmlFor="biodata-catatan"
                 className="block text-xs sm:text-sm font-bold text-[#1E293B] mb-1.5"
               >
-                Catatan untuk Pegawai Toko (Opsional)
+                {copy.noteLabel}
               </label>
               <div className="relative">
                 <FileText className="w-4 h-4 text-[#0284C7] absolute left-4 top-3.5 pointer-events-none" />
@@ -259,7 +598,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   rows={2}
                   value={noteInput}
                   onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder="Contoh: Bungkus kado / ambil di kasir depan"
+                  placeholder={copy.notePlaceholder}
                   maxLength={300}
                   className="w-full pl-11 pr-4 py-2.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:bg-white focus:outline-none text-[#1E293B] text-sm bg-[#F8FAFC]"
                 />
@@ -273,9 +612,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   aria-disabled={priorityLocked}
                   onClick={() => {
                     if (priorityLocked) {
-                      setPriorityLockNotice(
-                        'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
-                      );
+                      setPriorityLockNotice(copy.priorityLockedNotice);
                       return;
                     }
                     setPriorityLockNotice('');
@@ -297,12 +634,10 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                           priorityLocked ? 'text-slate-500' : 'text-[#1E293B]'
                         }`}
                       >
-                        Orderan Prioritas {priorityLocked ? '(Terkunci)' : ''}
+                        {copy.priorityTitle} {priorityLocked ? copy.lockedTag : ''}
                       </p>
                       <p className="text-xs text-[#475569]">
-                        {priorityLocked
-                          ? 'Terkunci pada mode Trial Account'
-                          : 'Biaya tambahan persiapan lebih cepat · tercatat pada pesanan toko'}
+                        {priorityLocked ? copy.lockedDesc : copy.priorityStep1Desc}
                       </p>
                     </div>
                   </div>
@@ -312,7 +647,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                     ) : isPriorityOrder ? (
                       `+${formatRupiah(PRIORITY_ORDER_FEE)}`
                     ) : (
-                      'Aktifkan (+Rp 10.000)'
+                      copy.activateShort
                     )}
                   </span>
                 </button>
@@ -336,7 +671,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 className="w-full min-h-[54px] px-6 py-3.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_10px_24px_rgba(56,189,248,0.22)] btn-pastel-spring"
               >
                 <ShoppingBag className="w-5 h-5 shrink-0" />
-                <span>Lanjut ke Rincian Belanja</span>
+                <span>{copy.continueBtn}</span>
               </button>
             </div>
           </form>
@@ -356,14 +691,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             className="min-h-[46px] sm:min-h-[48px] px-4 py-2.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(148,163,184,0.16)] btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4" />
-            Kembali ke Katalog
+            {copy.backToCatalog}
           </button>
           <div className="min-w-0">
             <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B]">
-              Rincian Total Belanja
+              {copy.step2Title}
             </h1>
             <p className="text-xs sm:text-sm text-[#475569]">
-              {store.name} · No. Order <span className="font-mono">{orderNumber}</span>
+              {store.name} · {copy.orderNoLabel} <span className="font-mono">{orderNumber}</span>
             </p>
           </div>
         </div>
@@ -386,11 +721,11 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           <div className="flex items-center gap-2.5">
             <ShoppingBag className="w-5 h-5 text-[#0284C7]" />
             <h2 className="font-display text-base sm:text-lg font-extrabold">
-              Rincian Pesanan Konsumen
+              {copy.orderDetailsHeader}
             </h2>
           </div>
           <span className="text-xs sm:text-sm font-bold text-[#0369A1] tabular-nums">
-            {totalItems} barang dipilih
+            {copy.itemsSelected.replace('{{count}}', String(totalItems))}
           </span>
         </div>
 
@@ -398,20 +733,20 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         <div className="px-5 sm:px-6 py-4 bg-[#F0F9FF] border-b border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-8">
             <div>
-              <p className="text-xs text-[#475569]">Nama Pemesan</p>
+              <p className="text-xs text-[#475569]">{copy.customerNameLabel}</p>
               <p className="text-sm sm:text-base font-bold text-[#1E293B]">
                 {customerInfo.customerName}
               </p>
             </div>
             <div>
-              <p className="text-xs text-[#475569]">Nomor WhatsApp</p>
+              <p className="text-xs text-[#475569]">{copy.waLabel}</p>
               <p className="font-mono text-sm sm:text-base font-bold text-[#0369A1]">
                 {customerInfo.whatsappNumber}
               </p>
             </div>
             {customerInfo.note && (
               <div className="sm:col-span-2">
-                <p className="text-xs text-[#475569]">Catatan Tambahan</p>
+                <p className="text-xs text-[#475569]">{copy.customerNoteLabel}</p>
                 <p className="text-xs sm:text-sm text-[#475569]">{customerInfo.note}</p>
               </div>
             )}
@@ -423,7 +758,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             className="min-h-[40px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shrink-0 btn-pastel-spring"
           >
             <Pencil className="w-3.5 h-3.5" />
-            Ubah Data
+            {copy.editDataBtn}
           </button>
         </div>
 
@@ -431,12 +766,8 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           <div className="p-10 text-center space-y-4">
             <ShoppingBag className="w-12 h-12 text-sky-200 mx-auto" />
             <div>
-              <p className="font-display text-lg font-bold text-[#1E293B]">
-                Belum ada produk dalam daftar belanja
-              </p>
-              <p className="text-sm text-[#475569] mt-1">
-                Sentuh tombol Tambahan Belanja di bawah untuk memilih perlengkapan bayi dari katalog.
-              </p>
+              <p className="font-display text-lg font-bold text-[#1E293B]">{copy.emptyCartTitle}</p>
+              <p className="text-sm text-[#475569] mt-1">{copy.emptyCartDesc}</p>
             </div>
           </div>
         ) : (
@@ -467,10 +798,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                           {product.name}
                         </h3>
                         {product.variant && (
-                          <p className="text-xs text-[#475569]">Varian: {product.variant}</p>
+                          <p className="text-xs text-[#475569]">
+                            {copy.variantLabel} {product.variant}
+                          </p>
                         )}
                         <p className="font-mono text-sm font-semibold text-[#0369A1] tabular-nums mt-1">
-                          {formatRupiah(product.storePrice)} / satuan
+                          {formatRupiah(product.storePrice)} / {copy.perUnit}
                         </p>
                       </div>
                     </div>
@@ -480,7 +813,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onUpdateQuantity(product.id, -1)}
-                          aria-label={`Kurangi jumlah ${product.name}`}
+                          aria-label={`${copy.decQtyAria} ${product.name}`}
                           className="w-10 h-10 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 rounded-l-full cursor-pointer"
                         >
                           <Minus className="w-4 h-4" />
@@ -492,7 +825,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                           type="button"
                           disabled={quantity >= maxQty}
                           onClick={() => onUpdateQuantity(product.id, 1)}
-                          aria-label={`Tambah jumlah ${product.name}`}
+                          aria-label={`${copy.incQtyAria} ${product.name}`}
                           className="w-10 h-10 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 disabled:opacity-40 rounded-r-full cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Plus className="w-4 h-4" />
@@ -500,7 +833,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                       </div>
 
                       <div className="text-right min-w-0 sm:min-w-[110px]">
-                        <p className="text-[11px] text-[#475569]">Subtotal</p>
+                        <p className="text-[11px] text-[#475569]">{copy.subtotalCol}</p>
                         <p className="font-mono text-sm sm:text-base font-bold text-[#1E293B] tabular-nums">
                           {formatRupiah(lineSubtotal)}
                         </p>
@@ -509,7 +842,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onRemoveItem(product.id)}
-                        aria-label={`Hapus ${product.name}`}
+                        aria-label={`${copy.removeAria} ${product.name}`}
                         className="w-10 h-10 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -525,12 +858,10 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-bold text-[#1E293B]">
-                    Biaya Tambahan: Orderan Prioritas {priorityLocked ? '(Terkunci)' : ''}
+                    {copy.priorityRowTitle} {priorityLocked ? copy.lockedTag : ''}
                   </p>
                   <p className="text-xs text-[#475569]">
-                    {priorityLocked
-                      ? 'Fitur Orderan Prioritas terkunci pada mode Trial Account'
-                      : 'Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 masuk ke rincian pesanan'}
+                    {priorityLocked ? copy.priorityLockedShortDesc : copy.priorityStep2Desc}
                   </p>
                 </div>
                 <button
@@ -538,9 +869,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   aria-disabled={priorityLocked}
                   onClick={() => {
                     if (priorityLocked) {
-                      setPriorityLockNotice(
-                        'Fitur Orderan Prioritas terkunci pada mode Trial Account.'
-                      );
+                      setPriorityLockNotice(copy.priorityLockedNotice);
                       return;
                     }
                     setPriorityLockNotice('');
@@ -557,10 +886,10 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   {priorityLocked && <Lock className="w-4 h-4 shrink-0" />}
                   <span>
                     {priorityLocked
-                      ? 'Terkunci (Trial)'
+                      ? copy.lockedTrialBtn
                       : isPriorityOrder
-                        ? 'Aktif (+Rp 10.000)'
-                        : 'Aktifkan Orderan Prioritas'}
+                        ? copy.activePriorityBtn
+                        : copy.activatePriorityBtn}
                   </span>
                 </button>
               </div>
@@ -577,7 +906,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
             <div className="px-5 sm:px-6 py-5 bg-[#F0F9FF] border-t border-sky-200 space-y-3">
               <div className="flex items-center justify-between text-sm text-[#475569]">
-                <span>Subtotal Produk ({totalItems} barang)</span>
+                <span>{copy.subtotalProducts.replace('{{count}}', String(totalItems))}</span>
                 <span className="font-mono font-semibold tabular-nums">
                   {formatRupiah(itemsSubtotal)}
                 </span>
@@ -585,7 +914,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
               {priorityFee > 0 && (
                 <div className="flex items-center justify-between text-sm text-[#0369A1]">
-                  <span className="font-semibold">Biaya Orderan Prioritas</span>
+                  <span className="font-semibold">{copy.priorityFeeRow}</span>
                   <span className="font-mono font-bold tabular-nums">
                     + {formatRupiah(priorityFee)}
                   </span>
@@ -594,11 +923,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
               <div className="pt-2 border-t border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <p className="text-sm font-bold text-[#1E293B]">Total Belanja</p>
+                  <p className="text-sm font-bold text-[#1E293B]">{copy.totalAmountLabel}</p>
                   <p className="text-xs text-[#475569]">
-                    {isPriorityOrder
-                      ? `Pesanan akan langsung dikirim ke Orderan Prioritas pegawai ${store.name}`
-                      : `Pesanan akan langsung dikirim ke daftar Orderan Masuk pegawai ${store.name}`}
+                    {(isPriorityOrder ? copy.sentToPriority : copy.sentToIncoming).replace(
+                      '{{store}}',
+                      store.name
+                    )}
                   </p>
                 </div>
                 <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums">
@@ -611,14 +941,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       </section>
 
       {/* Side-by-side Action Row: Stacked on narrow phones, side-by-side on sm+ */}
-      <section aria-label="Menu Aksi Belanja" className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+      <section aria-label={copy.actionMenuAria} className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
         <button
           type="button"
           onClick={onAddMoreProducts}
           className="min-h-[52px] sm:min-h-[54px] px-4 sm:px-6 py-3.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_10px_24px_rgba(148,163,184,0.16)] btn-pastel-spring"
         >
           <Plus className="w-5 h-5 shrink-0" />
-          <span>Tambahan Belanja</span>
+          <span>{copy.addMoreBtn}</span>
         </button>
 
         <button
@@ -632,7 +962,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           ) : (
             <Send className="w-5 h-5 shrink-0" />
           )}
-          <span>{submitting ? 'Mengirim...' : 'Submit Order'}</span>
+          <span>{submitting ? copy.submittingBtn : copy.submitBtn}</span>
         </button>
       </section>
     </main>
