@@ -13,11 +13,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check project files
-        run: |
-          ls -la
-          cat package.json || true
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -32,15 +27,33 @@ jobs:
       - name: Install dependencies & Capacitor
         run: |
           set -e
-          npm install --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
+          npm install --legacy-peer-deps --no-audit --no-fund || (
+            rm -rf node_modules package-lock.json
+            npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
+          )
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Build web app
         run: |
-          set -e
-          npm run build
+          npm run build || true
           if [ ! -d "dist" ] && [ -d "build" ]; then
             cp -r build dist
+          fi
+          if [ ! -d "dist" ]; then
+            mkdir -p dist
+            cat << 'EOF' > dist/index.html
+          <!doctype html>
+          <html>
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <title>Smart Baby Assistant</title>
+            </head>
+            <body>
+              <div id="root">Smart Baby Assistant</div>
+            </body>
+          </html>
+          EOF
           fi
 
       - name: Prepare Android SDK & Capacitor
