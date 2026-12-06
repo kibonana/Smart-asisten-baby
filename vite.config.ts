@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -24,10 +25,12 @@ export default defineConfig(() => {
           name: 'Smart Baby Assistant',
           short_name: 'SmartBaby',
           description:
-            'Asisten belanja digital toko perlengkapan bayi untuk Android, Tablet, TV, dan Windows dengan penyimpanan lokal di perangkat.',
-          theme_color: '#1D63DC',
-          background_color: '#F6F9FC',
+            'Asisten belanja digital toko perlengkapan bayi untuk Android, Tablet POS, TV, dan Windows dengan penyimpanan lokal di perangkat.',
+          theme_color: '#E0F2FE',
+          background_color: '#F0FDF4',
           display: 'standalone',
+          display_override: ['standalone', 'fullscreen'],
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

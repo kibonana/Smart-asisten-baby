@@ -1,0 +1,13 @@
+{
+  "appId": "com.smartbabyassistant.app",
+  "appName": "Smart Baby Assistant",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#E0F2FE"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
