@@ -41,6 +41,7 @@ import {
   CURRENT_APP_VERSION_CODE,
 } from './config/appVersion';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { safeParseJsonResponse } from './services/apiClient';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
 import {
@@ -427,9 +428,9 @@ export default function App() {
         try {
           const res = await fetch(`/api/stores/${storeId}/background`);
           if (res.ok) {
-            const data = await res.json();
-            if (typeof data.backgroundUrl === 'string') {
-              setCustomBackgroundUrl(data.backgroundUrl);
+            const parsed = await safeParseJsonResponse<{ backgroundUrl?: string }>(res);
+            if (parsed.isJson && typeof parsed.data?.backgroundUrl === 'string') {
+              setCustomBackgroundUrl(parsed.data.backgroundUrl);
               return;
             }
           }
@@ -446,9 +447,13 @@ export default function App() {
         if (!preferServer) {
           const res = await fetch(`/api/stores/${storeId}/background`);
           if (res.ok) {
-            const data = await res.json();
-            setCustomBackgroundUrl(typeof data.backgroundUrl === 'string' ? data.backgroundUrl : '');
-            return;
+            const parsed = await safeParseJsonResponse<{ backgroundUrl?: string }>(res);
+            if (parsed.isJson) {
+              setCustomBackgroundUrl(
+                typeof parsed.data?.backgroundUrl === 'string' ? parsed.data.backgroundUrl : ''
+              );
+              return;
+            }
           }
         }
         setCustomBackgroundUrl('');
@@ -473,9 +478,9 @@ export default function App() {
 
           try {
             const res = await fetch(`/api/stores/${barcodeStoreId}`);
-            const data = await res.json();
-            if (res.ok && data?.store) {
-              resolvedBarcodeStore = data.store as StorePublicInfo;
+            const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo }>(res);
+            if (res.ok && parsed.isJson && parsed.data?.store) {
+              resolvedBarcodeStore = parsed.data.store;
             }
           } catch {
             // Fall through to Firestore lookup
@@ -506,13 +511,13 @@ export default function App() {
             let syncedFromServer = false;
             const prodRes = await fetch(`/api/products?storeId=${store.id}`);
             if (prodRes.ok) {
-              const prodData = await prodRes.json();
-              if (Array.isArray(prodData.products) && prodData.products.length > 0) {
+              const prodParsed = await safeParseJsonResponse<{ products?: ProductRecord[] }>(
+                prodRes
+              );
+              const prodList = prodParsed.isJson ? prodParsed.data?.products : null;
+              if (Array.isArray(prodList) && prodList.length > 0) {
                 await dataRepository.bindActiveStore(store, { seedFromServerIfEmpty: false });
-                await dataRepository.syncProductsSnapshot(
-                  store.id,
-                  prodData.products as ProductRecord[]
-                );
+                await dataRepository.syncProductsSnapshot(store.id, prodList);
                 syncedFromServer = true;
               }
             }
@@ -567,9 +572,9 @@ export default function App() {
         try {
           const res = await fetch(`/api/stores/${meta.storeInfo.id}`);
           if (res.ok) {
-            const data = await res.json();
-            if (data?.store) {
-              resolvedStore = normalizeStoreEntity(data.store as StorePublicInfo);
+            const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo }>(res);
+            if (parsed.isJson && parsed.data?.store) {
+              resolvedStore = normalizeStoreEntity(parsed.data.store);
               await dataRepository.refreshActiveStore(resolvedStore);
               refreshedRemotely = true;
             }
@@ -672,9 +677,9 @@ export default function App() {
     try {
       const res = await fetch(`/api/stores/${selectedStore.id}`);
       if (res.ok) {
-        const data = await res.json();
-        if (data?.store) {
-          const latest = normalizeStoreEntity(data.store as StorePublicInfo);
+        const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo }>(res);
+        if (parsed.isJson && parsed.data?.store) {
+          const latest = normalizeStoreEntity(parsed.data.store);
           await dataRepository.refreshActiveStore(latest);
           setSelectedStore(latest);
           return;
@@ -1560,8 +1565,8 @@ export default function App() {
                   let active: StorePublicInfo | undefined;
                   const res = await fetch('/api/stores');
                   if (res.ok) {
-                    const data = await res.json();
-                    const list = (data?.stores || []) as StorePublicInfo[];
+                    const parsed = await safeParseJsonResponse<{ stores?: StorePublicInfo[] }>(res);
+                    const list = parsed.isJson ? parsed.data?.stores || [] : [];
                     active = list.find((s) => s.isRegistered && s.isSubscriptionValid);
                   }
                   if (!active && isFirebaseConfigured) {

@@ -39,17 +39,16 @@ import {
   formatRupiah,
 } from '../constants/categories';
 import { dataRepository } from '../services/dataRepository';
+import {
+  authenticateStaffPortalLogin,
+  toFriendlyAuthError,
+  unlockOwnerDashboard,
+} from '../services/authService';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
-  ensureCredentialVerifierSyncedInFirestore,
-  fetchStoreCredentialVerifierFromFirestore,
-  fetchStoreProductsFromFirestore,
-  findStoreByLoginUserIdInFirestore,
   isTrialStore,
   subscribeStoreOrdersInFirestore,
   subscribeStoreProductsInFirestore,
-  upsertStoreInFirestore,
-  verifySaltedVerifierHash,
 } from '../services/firestoreSync';
 import { upsertDeviceSaleOrder } from '../storage/deviceStoreDb';
 import { getActiveIndonesianHolidayTheme } from '../utils/indonesianHolidays';
@@ -653,175 +652,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setAuthLoading(true);
     try {
       const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (isOnlineNow) {
-        try {
-          const staffRes = await fetch('/api/staff/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: cleanUid, password: passwordInput }),
-          });
-          const staffData = await staffRes.json();
-
-          if (staffRes.ok && staffData?.store) {
-            const boundStore = await dataRepository.bindActiveStore(
-              staffData.store as StorePublicInfo
-            );
-            await dataRepository.saveOfflineStoreVerifier(boundStore, passwordInput);
-            if (isFirebaseConfigured && !isTrialStore(boundStore)) {
-              await upsertStoreInFirestore(boundStore).catch(() => {});
-              await ensureCredentialVerifierSyncedInFirestore(
-                boundStore,
-                'staff',
-                cleanUid,
-                passwordInput
-              ).catch(() => {});
-              const fsProducts = await fetchStoreProductsFromFirestore(boundStore.id).catch(
-                () => []
-              );
-              if (fsProducts.length > 0) {
-                await dataRepository.syncProductsSnapshot(boundStore.id, fsProducts).catch(
-                  () => {}
-                );
-              }
-            }
-            setStaffToken(String(staffData.token));
-            setOwnerToken(null);
-            setLoggedInStore(boundStore);
-            setActiveTab('products');
-            setPasswordInput('');
-            onStoreAuthenticated?.(boundStore);
-            return;
-          }
-
-          // Allow entering directly with Owner User ID & Password from Pengembang
-          const ownerRes = await fetch('/api/owner/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: cleanUid, password: passwordInput }),
-          });
-          const ownerData = await ownerRes.json();
-          if (ownerRes.ok && ownerData?.store) {
-            const boundStore = await dataRepository.bindActiveStore(
-              ownerData.store as StorePublicInfo
-            );
-            await dataRepository.saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
-            if (isFirebaseConfigured && !isTrialStore(boundStore)) {
-              await upsertStoreInFirestore(boundStore).catch(() => {});
-              await ensureCredentialVerifierSyncedInFirestore(
-                boundStore,
-                'owner',
-                cleanUid,
-                passwordInput
-              ).catch(() => {});
-              const fsProducts = await fetchStoreProductsFromFirestore(boundStore.id).catch(
-                () => []
-              );
-              if (fsProducts.length > 0) {
-                await dataRepository.syncProductsSnapshot(boundStore.id, fsProducts).catch(
-                  () => {}
-                );
-              }
-            }
-            setStaffToken(String(ownerData.token));
-            setOwnerToken(String(ownerData.token));
-            setLoggedInStore(boundStore);
-            setActiveTab('dashboard');
-            setPasswordInput('');
-            onStoreAuthenticated?.(boundStore);
-            return;
-          }
-
-          // Multi-device Firestore fallback (handles stores created on other instances or Owner-updated staff password)
-          if (
-            isFirebaseConfigured &&
-            cleanUid !== '280308' &&
-            cleanUid.toLowerCase() !== 'trial account'
-          ) {
-            const fsMatch = await findStoreByLoginUserIdInFirestore(cleanUid);
-            if (fsMatch && !isTrialStore(fsMatch.store)) {
-              const fsVerifier = await fetchStoreCredentialVerifierFromFirestore(
-                fsMatch.store.id,
-                fsMatch.matchedRole
-              );
-              if (fsVerifier && (await verifySaltedVerifierHash(passwordInput, fsVerifier))) {
-                if (!fsMatch.store.isActive || !fsMatch.store.isSubscriptionValid) {
-                  throw new Error(fsMatch.store.blockReason || copy.errStoreInactive);
-                }
-                const boundStore = await dataRepository.bindActiveStore(fsMatch.store, {
-                  seedFromServerIfEmpty: false,
-                });
-                const fsProducts = await fetchStoreProductsFromFirestore(boundStore.id).catch(
-                  () => []
-                );
-                if (fsProducts.length > 0) {
-                  await dataRepository.syncProductsSnapshot(boundStore.id, fsProducts).catch(
-                    () => {}
-                  );
-                }
-                if (fsMatch.matchedRole === 'owner') {
-                  await dataRepository.saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
-                  setStaffToken('offline-owner');
-                  setOwnerToken('offline-owner');
-                  setLoggedInStore(boundStore);
-                  setActiveTab('dashboard');
-                } else {
-                  await dataRepository.saveOfflineStoreVerifier(boundStore, passwordInput);
-                  setStaffToken('offline-staff');
-                  setOwnerToken(null);
-                  setLoggedInStore(boundStore);
-                  setActiveTab('products');
-                }
-                setPasswordInput('');
-                onStoreAuthenticated?.(boundStore);
-                return;
-              }
-            }
-          }
-
-          throw new Error(staffData?.error || ownerData?.error || copy.errInvalidCreds);
-        } catch (err: any) {
-          const isNetErr =
-            err instanceof TypeError ||
-            String(err?.message || '')
-              .toLowerCase()
-              .includes('fetch');
-          if (!isNetErr) throw err;
-        }
-      }
-
-      const offlineStaff = await dataRepository.verifyOfflineStoreLogin(cleanUid, passwordInput);
-      if (offlineStaff.ok && offlineStaff.store) {
-        const boundOffline = await dataRepository.bindActiveStore(offlineStaff.store, {
-          seedFromServerIfEmpty: false,
-        });
-        setStaffToken('offline-staff');
-        setOwnerToken(null);
-        setLoggedInStore(boundOffline);
-        setActiveTab('products');
-        setPasswordInput('');
-        onStoreAuthenticated?.(boundOffline);
-        return;
-      }
-
-      const offlineOwner = await dataRepository.verifyOfflineOwnerLogin(cleanUid, passwordInput);
-      if (offlineOwner.ok && offlineOwner.store) {
-        const boundOffline = await dataRepository.bindActiveStore(offlineOwner.store, {
-          seedFromServerIfEmpty: false,
-        });
-        setStaffToken('offline-owner');
-        setOwnerToken('offline-owner');
-        setLoggedInStore(boundOffline);
-        setActiveTab('dashboard');
-        setPasswordInput('');
-        onStoreAuthenticated?.(boundOffline);
-        return;
-      }
-
-      throw new Error(
-        offlineStaff.error || offlineOwner.error || copy.errOfflineLogin
-      );
-    } catch (err: any) {
-      setAuthError(tr(err?.message || copy.errLoginFailed));
+      const result = await authenticateStaffPortalLogin({
+        userId: cleanUid,
+        password: passwordInput,
+        isOnline: isOnlineNow,
+      });
+      setStaffToken(result.staffToken);
+      setOwnerToken(result.ownerToken);
+      setLoggedInStore(result.store);
+      setActiveTab(result.role === 'owner' ? 'dashboard' : 'products');
+      setPasswordInput('');
+      onStoreAuthenticated?.(result.store);
+    } catch (err: unknown) {
+      const friendly = toFriendlyAuthError(err, copy.errLoginFailed);
+      setAuthError(tr(friendly));
     } finally {
       setAuthLoading(false);
     }
@@ -839,81 +683,17 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setOwnerAuthLoading(true);
     try {
       const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (isOnlineNow) {
-        try {
-          const res = await fetch('/api/owner/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              storeId: loggedInStore.id,
-              userId: cleanUid,
-              password: ownerPasswordInput,
-            }),
-          });
-          const data = await res.json();
-          if (res.ok) {
-            await dataRepository.saveOfflineOwnerVerifier(
-              loggedInStore,
-              cleanUid,
-              ownerPasswordInput
-            );
-            if (isFirebaseConfigured && !isTrialStore(loggedInStore)) {
-              await upsertStoreInFirestore(loggedInStore).catch(() => {});
-              await ensureCredentialVerifierSyncedInFirestore(
-                loggedInStore,
-                'owner',
-                cleanUid,
-                ownerPasswordInput
-              ).catch(() => {});
-            }
-            setOwnerToken(String(data.token));
-            setOwnerPasswordInput('');
-            return;
-          }
-
-          if (isFirebaseConfigured && !isTrialStore(loggedInStore)) {
-            const fsVerifier = await fetchStoreCredentialVerifierFromFirestore(
-              loggedInStore.id,
-              'owner'
-            );
-            if (
-              fsVerifier &&
-              fsVerifier.userId.trim().toLowerCase() === cleanUid.toLowerCase() &&
-              (await verifySaltedVerifierHash(ownerPasswordInput, fsVerifier))
-            ) {
-              await dataRepository.saveOfflineOwnerVerifier(
-                loggedInStore,
-                cleanUid,
-                ownerPasswordInput
-              );
-              setOwnerToken('offline-owner');
-              setOwnerPasswordInput('');
-              return;
-            }
-          }
-
-          throw new Error(data.error || copy.errOwnerInvalid);
-        } catch (err: any) {
-          const isNetErr =
-            err instanceof TypeError ||
-            String(err?.message || '')
-              .toLowerCase()
-              .includes('fetch');
-          if (!isNetErr) throw err;
-        }
-      }
-
-      const offlineOwner = await dataRepository.verifyOfflineOwnerLogin(
-        cleanUid,
-        ownerPasswordInput
-      );
-      if (!offlineOwner.ok || !offlineOwner.store || offlineOwner.store.id !== loggedInStore.id) {
-        throw new Error(offlineOwner.error || copy.errOwnerOfflineMismatch);
-      }
-      setOwnerToken('offline-owner');
+      const nextOwnerToken = await unlockOwnerDashboard({
+        store: loggedInStore,
+        userId: cleanUid,
+        password: ownerPasswordInput,
+        isOnline: isOnlineNow,
+      });
+      setOwnerToken(nextOwnerToken);
       setOwnerPasswordInput('');
-    } catch (err: any) {
-      setOwnerAuthError(tr(err?.message || copy.errOwnerVerifyFailed));
+    } catch (err: unknown) {
+      const friendly = toFriendlyAuthError(err, copy.errOwnerVerifyFailed);
+      setOwnerAuthError(tr(friendly));
     } finally {
       setOwnerAuthLoading(false);
     }

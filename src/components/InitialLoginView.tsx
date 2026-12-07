@@ -1,33 +1,12 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, LogIn, User, WifiOff } from 'lucide-react';
 import {
-  saveOfflineOwnerVerifier,
-  saveOfflineStoreVerifier,
-  verifyOfflineOwnerLogin,
-  verifyOfflineStoreLogin,
-} from '../storage/deviceStoreDb';
-import {
-  findDevBackupRowByUserId,
-  saveOfflineDevVerifier,
-  verifyOfflineDevLogin,
-} from '../storage/developerDeviceDb';
-import { dataRepository } from '../services/dataRepository';
-import { isFirebaseConfigured } from '../services/firebase';
-import {
-  ensureCredentialVerifierSyncedInFirestore,
-  fetchSalesAccountWithVerifierFromFirestore,
-  fetchStoreCredentialVerifierFromFirestore,
-  fetchStoreProductsFromFirestore,
-  findStoreByLoginUserIdInFirestore,
-  isTrialStore,
-  upsertStoreInFirestore,
-  verifySaltedVerifierHash,
-} from '../services/firestoreSync';
-import {
-  saveOfflineSalesVerifier,
-  verifyOfflineSalesLogin,
-} from '../storage/salesDeviceDb';
-import type { ProductRecord, SalesAccountRecord, StorePublicInfo } from '../types';
+  authenticateUnifiedLogin,
+  toFriendlyAuthError,
+  TRIAL_PASSWORD,
+  TRIAL_USER_ID,
+} from '../services/authService';
+import type { SalesAccountRecord, StorePublicInfo } from '../types';
 import { useI18n } from '../i18n/I18nContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import {
@@ -53,163 +32,6 @@ interface InitialLoginViewProps {
   onSalesLoginSuccess?: (sales: SalesAccountRecord) => void;
 }
 
-function buildOfflineTrialStore(): StorePublicInfo {
-  const now = new Date();
-  const plusOneYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
-  return {
-    id: 999901,
-    store_id: 999901,
-    name: 'Toko Trial Smart Baby',
-    userId: 'trial account',
-    ownerUserId: 'trial account',
-    subscriptionPlan: '12_months',
-    subscriptionEndAt: plusOneYear,
-    adMode: 'store',
-    adPlan: '12_months',
-    adEndAt: plusOneYear,
-    isActive: true,
-    isRegistered: false,
-    isTrial: true,
-    isSubscriptionValid: true,
-    isAdPackageValid: true,
-    blockReason: '',
-  };
-}
-
-function buildOfflineTrialProducts(storeId: number): ProductRecord[] {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: 9901,
-      storeId,
-      store_id: storeId,
-      categorySlug: 'susu-bayi',
-      name: 'Lactogen 1 Gold Formula Bayi',
-      brand: 'Nestle',
-      variant: '0–6 Bulan',
-      sizeVolume: '750 g',
-      barcode: '8992696410121',
-      description: 'Susu formula bayi awal dengan probiotik L. reuteri, zat besi, dan prebiotik FOS/GOS.',
-      composition: 'Laktosa, minyak nabati, protein whey, DHA, ARA, L. reuteri, vitamin & mineral.',
-      specifications: 'Kemasan kotak 750 gram, usia 0–6 bulan.',
-      benefits: 'Membantu memenuhi kebutuhan nutrisi awal si kecil.',
-      usageInstructions: 'Larutkan 3 sendok takar ke dalam 90 ml air matang hangat.',
-      ageRecommendation: 'Bayi 0–6 bulan',
-      verifiedSource: 'Data Demo Trial',
-      aiVerified: true,
-      aiPriceTier: 'GOLD',
-      competitorPriceNote: 'Ekonomis di kelas susu bayi 750 g',
-      primaryPhotoUrl: '',
-      frontPackagingUrl: '',
-      backPackagingUrl: '',
-      originalPrice: 125000,
-      discountType: 'percent',
-      discountValue: 10,
-      storePrice: 112500,
-      stockQty: 14,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: 9902,
-      storeId,
-      store_id: storeId,
-      categorySlug: 'susu-bayi',
-      name: 'Morinaga Chil-Mil PHP',
-      brand: 'Morinaga',
-      variant: '6–12 Bulan',
-      sizeVolume: '800 g',
-      barcode: '8992802410104',
-      description: 'Formula lanjutan dengan protein terhidrolisis parsial untuk bayi sensitif.',
-      composition: 'Whey terhidrolisis parsial, laktosa, AA, DHA, prebiotik GOS, nukleotida.',
-      specifications: 'Kaleng 800 gram, mudah larut.',
-      benefits: 'Ramah pencernaan bayi sensitif dan mendukung tumbuh kembang optimal.',
-      usageInstructions: 'Gunakan sendok takar bawaan dengan air matang hangat 70°C.',
-      ageRecommendation: 'Bayi 6–12 bulan',
-      verifiedSource: 'Data Demo Trial',
-      aiVerified: true,
-      aiPriceTier: 'PREMIUM',
-      competitorPriceNote: 'Varian sensitif kelas premium',
-      primaryPhotoUrl: '',
-      frontPackagingUrl: '',
-      backPackagingUrl: '',
-      originalPrice: 285000,
-      discountType: 'none',
-      discountValue: 0,
-      storePrice: 285000,
-      stockQty: 9,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: 9903,
-      storeId,
-      store_id: storeId,
-      categorySlug: 'popok',
-      name: 'MamyPoko Royal Soft Pants M42',
-      brand: 'MamyPoko',
-      variant: 'Celana Size M',
-      sizeVolume: '42 pcs',
-      barcode: '8993189270019',
-      description: 'Popok celana berbahan kapas organik lembut dengan daya serap hingga 12 jam.',
-      composition: 'Pulp kayu lembut, lapisan kapas organik, gel penyerap super.',
-      specifications: 'Isi 42 lembar, ukuran M (7–12 kg), indikator pipis.',
-      benefits: 'Mencegah ruam popok dan menjaga kulit bayi tetap kering semalaman.',
-      usageInstructions: 'Ganti popok setiap 4–6 jam atau saat garis indikator berubah warna.',
-      ageRecommendation: 'Berat bayi 7–12 kg',
-      verifiedSource: 'Data Demo Trial',
-      aiVerified: true,
-      aiPriceTier: 'PLATINUM',
-      competitorPriceNote: 'Harga menengah untuk popok celana isi 42',
-      primaryPhotoUrl: '',
-      frontPackagingUrl: '',
-      backPackagingUrl: '',
-      originalPrice: 118000,
-      discountType: 'nominal',
-      discountValue: 12000,
-      storePrice: 106000,
-      stockQty: 20,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: 9904,
-      storeId,
-      store_id: storeId,
-      categorySlug: 'botol-susu',
-      name: 'Pigeon Wide Neck PPSU SoftTouch',
-      brand: 'Pigeon',
-      variant: 'Botol Anti-Kolik',
-      sizeVolume: '240 ml',
-      barcode: '4902508003490',
-      description: 'Botol susu PPSU bebas BPA tahan panas dengan dot silikon peristaltik.',
-      composition: 'Polyphenylsulfone (PPSU) Food Grade, dot silikon lembut bebas BPA.',
-      specifications: 'Kapasitas 240 ml, tahan sterilisasi hingga 180°C.',
-      benefits: 'Mengurangi risiko kolik dan memudahkan transisi menyusui.',
-      usageInstructions: 'Cuci dan sterilkan botol serta dot selama 5 menit sebelum pemakaian.',
-      ageRecommendation: 'Bayi 3+ bulan',
-      verifiedSource: 'Data Demo Trial',
-      aiVerified: true,
-      aiPriceTier: 'PLATINUM',
-      competitorPriceNote: 'Pilihan utama kategori botol PPSU 240 ml',
-      primaryPhotoUrl: '',
-      frontPackagingUrl: '',
-      backPackagingUrl: '',
-      originalPrice: 149000,
-      discountType: 'none',
-      discountValue: 0,
-      storePrice: 149000,
-      stockQty: 12,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ];
-}
-
 export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   isOnline,
   sessionNotice = '',
@@ -225,23 +47,6 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [trialLoading, setTrialLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  const syncStoreCloudAfterLogin = async (
-    store: StorePublicInfo,
-    role: 'staff' | 'owner',
-    cleanUserId: string,
-    rawPassword: string
-  ) => {
-    if (!isFirebaseConfigured || isTrialStore(store)) return;
-    await upsertStoreInFirestore(store).catch(() => {});
-    await ensureCredentialVerifierSyncedInFirestore(store, role, cleanUserId, rawPassword).catch(
-      () => {}
-    );
-    const fsProducts = await fetchStoreProductsFromFirestore(store.id).catch(() => []);
-    if (fsProducts.length > 0) {
-      await dataRepository.syncProductsSnapshot(store.id, fsProducts).catch(() => {});
-    }
-  };
 
   const performLogin = async (rawUserId: string, rawPassword: string, isTrialTrigger = false) => {
     setErrorMsg('');
@@ -260,263 +65,23 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
     }
 
     try {
-      if (isOnline) {
-        try {
-          let res = await fetch('/api/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: cleanUserId, password: rawPassword }),
-          });
-          let data = await res.json();
+      const result = await authenticateUnifiedLogin({
+        userId: cleanUserId,
+        password: rawPassword,
+        isOnline,
+      });
 
-          if (
-            !res.ok &&
-            data?.code === 'USER_NOT_FOUND' &&
-            cleanUserId !== '280308' &&
-            cleanUserId.toLowerCase() !== 'trial account'
-          ) {
-            const devBackupRow = await findDevBackupRowByUserId(cleanUserId);
-            if (devBackupRow) {
-              res = await fetch('/api/auth/login', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  userId: cleanUserId,
-                  password: rawPassword,
-                  deviceBackupRow: devBackupRow,
-                }),
-              });
-              data = await res.json();
-            } else {
-              const offlineStaffCheck = await verifyOfflineStoreLogin(cleanUserId, rawPassword).catch(
-                () => ({
-                  ok: false,
-                  store: undefined,
-                })
-              );
-              const offlineOwnerCheck =
-                offlineStaffCheck.ok
-                  ? { ok: false, store: undefined }
-                  : await verifyOfflineOwnerLogin(cleanUserId, rawPassword).catch(() => ({
-                      ok: false,
-                      store: undefined,
-                    }));
-              const matchedStore = offlineStaffCheck.store || offlineOwnerCheck.store;
-              if ((offlineStaffCheck.ok || offlineOwnerCheck.ok) && matchedStore) {
-                res = await fetch('/api/auth/login', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    userId: cleanUserId,
-                    password: rawPassword,
-                    deviceStoreInfo: matchedStore,
-                  }),
-                });
-                data = await res.json();
-              }
-            }
-          }
-
-          if (
-            !res.ok &&
-            (data?.code === 'USER_NOT_FOUND' || data?.code === 'AUTH_FAILED') &&
-            isFirebaseConfigured &&
-            cleanUserId !== '280308' &&
-            cleanUserId.toLowerCase() !== 'trial account'
-          ) {
-            const fsMatch = await findStoreByLoginUserIdInFirestore(cleanUserId);
-            if (fsMatch && !isTrialStore(fsMatch.store)) {
-              const fsVerifier = await fetchStoreCredentialVerifierFromFirestore(
-                fsMatch.store.id,
-                fsMatch.matchedRole
-              );
-              if (fsVerifier && (await verifySaltedVerifierHash(rawPassword, fsVerifier))) {
-                if (!fsMatch.store.isActive || !fsMatch.store.isSubscriptionValid) {
-                  throw new Error(
-                    fsMatch.store.blockReason ||
-                      'Masa paket toko tidak aktif atau telah dinonaktifkan Pengembang.'
-                  );
-                }
-
-                if (data?.code === 'USER_NOT_FOUND') {
-                  try {
-                    const retryRes = await fetch('/api/auth/login', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        userId: cleanUserId,
-                        password: rawPassword,
-                        deviceStoreInfo: fsMatch.store,
-                      }),
-                    });
-                    if (retryRes.ok) {
-                      res = retryRes;
-                      data = await retryRes.json();
-                    }
-                  } catch {
-                    // Proceed with Firestore-verified session below
-                  }
-                }
-
-                if (!res.ok) {
-                  const boundStore = await dataRepository.bindActiveStore(fsMatch.store, {
-                    seedFromServerIfEmpty: false,
-                  });
-                  const fsProducts = await fetchStoreProductsFromFirestore(boundStore.id).catch(
-                    () => []
-                  );
-                  if (fsProducts.length > 0) {
-                    await dataRepository.syncProductsSnapshot(boundStore.id, fsProducts).catch(
-                      () => {}
-                    );
-                  }
-                  if (fsMatch.matchedRole === 'owner') {
-                    await saveOfflineOwnerVerifier(boundStore, cleanUserId, rawPassword);
-                  } else {
-                    await saveOfflineStoreVerifier(boundStore, rawPassword);
-                  }
-                  setPassword('');
-                  onStoreLoginSuccess(
-                    boundStore,
-                    fsMatch.matchedRole,
-                    fsMatch.matchedRole === 'owner' ? 'offline-owner' : 'offline-staff'
-                  );
-                  return;
-                }
-              }
-            }
-
-            const fsSales = await fetchSalesAccountWithVerifierFromFirestore(cleanUserId);
-            if (fsSales && (await verifySaltedVerifierHash(rawPassword, fsSales.verifier))) {
-              if (!fsSales.account.isActive) {
-                throw new Error('Akun Sales Anda sedang dinonaktifkan oleh Pengembang.');
-              }
-              await saveOfflineSalesVerifier(fsSales.account, rawPassword).catch(() => {});
-              setPassword('');
-              onSalesLoginSuccess?.(fsSales.account);
-              return;
-            }
-          }
-
-          if (!res.ok) {
-            throw new Error(data.error || 'User ID atau password salah.');
-          }
-
-          if (data.role === 'developer' && data.token) {
-            await saveOfflineDevVerifier(rawPassword).catch(() => {});
-            setPassword('');
-            onDeveloperLoginSuccess(String(data.token));
-            return;
-          }
-
-          if (data.role === 'trial' && data.store) {
-            const trialStore = data.store as StorePublicInfo;
-            const boundStore = await dataRepository.bindActiveStore(trialStore, {
-              seedFromServerIfEmpty: true,
-            });
-            setPassword('');
-            onStoreLoginSuccess(boundStore, 'trial', String(data.token || ''));
-            return;
-          }
-
-          if (data.role === 'staff' && data.store) {
-            const store = data.store as StorePublicInfo;
-            const boundStore = await dataRepository.bindActiveStore(store, {
-              seedFromServerIfEmpty: true,
-            });
-            await saveOfflineStoreVerifier(boundStore, rawPassword);
-            await syncStoreCloudAfterLogin(boundStore, 'staff', cleanUserId, rawPassword);
-            setPassword('');
-            onStoreLoginSuccess(boundStore, 'staff', String(data.token || ''));
-            return;
-          }
-
-          if (data.role === 'owner' && data.store) {
-            const store = data.store as StorePublicInfo;
-            const boundStore = await dataRepository.bindActiveStore(store, {
-              seedFromServerIfEmpty: true,
-            });
-            await saveOfflineOwnerVerifier(boundStore, cleanUserId, rawPassword);
-            await syncStoreCloudAfterLogin(boundStore, 'owner', cleanUserId, rawPassword);
-            setPassword('');
-            onStoreLoginSuccess(boundStore, 'owner', String(data.token || ''));
-            return;
-          }
-
-          throw new Error('Respons login tidak valid.');
-        } catch (err: any) {
-          const isNetworkErr =
-            err instanceof TypeError ||
-            String(err?.message || '')
-              .toLowerCase()
-              .includes('fetch');
-          if (!isNetworkErr) {
-            throw err;
-          }
-        }
+      setPassword('');
+      if (result.role === 'developer') {
+        onDeveloperLoginSuccess(result.token);
+      } else if (result.role === 'sales') {
+        onSalesLoginSuccess?.(result.account);
+      } else {
+        onStoreLoginSuccess(result.store, result.role, result.token);
       }
-
-      // Offline fallback for Trial Account
-      if (cleanUserId.toLowerCase() === 'trial account' && rawPassword === '1111') {
-        const offlineTrialStore = buildOfflineTrialStore();
-        const boundStore = await dataRepository.bindActiveStore(offlineTrialStore, {
-          seedFromServerIfEmpty: false,
-        });
-        const existing = await dataRepository.listProducts(boundStore.id, {
-          includeInactive: true,
-        });
-        if (existing.length === 0) {
-          await dataRepository.syncProductsSnapshot(
-            boundStore.id,
-            buildOfflineTrialProducts(boundStore.id)
-          );
-        }
-        setPassword('');
-        onStoreLoginSuccess(boundStore, 'trial', 'offline-trial');
-        return;
-      }
-
-      // Offline fallback for Developer account (only on devices where Developer has logged in)
-      if (cleanUserId === '280308') {
-        const offlineDev = await verifyOfflineDevLogin(cleanUserId, rawPassword);
-        if (!offlineDev.ok) {
-          throw new Error(offlineDev.error || 'Gagal masuk akun Pengembang dalam mode offline.');
-        }
-        setPassword('');
-        onDeveloperLoginSuccess('offline-dev');
-        return;
-      }
-
-      // Offline / unreachable server fallback using device-stored salted PBKDF2 verifier
-      const offlineResult = await verifyOfflineStoreLogin(cleanUserId, rawPassword);
-      if (offlineResult.ok && offlineResult.store) {
-        setPassword('');
-        onStoreLoginSuccess(offlineResult.store, 'staff', 'offline-staff');
-        return;
-      }
-
-      const offlineOwnerResult = await verifyOfflineOwnerLogin(cleanUserId, rawPassword);
-      if (offlineOwnerResult.ok && offlineOwnerResult.store) {
-        setPassword('');
-        onStoreLoginSuccess(offlineOwnerResult.store, 'owner', 'offline-owner');
-        return;
-      }
-
-      const offlineSalesResult = await verifyOfflineSalesLogin(cleanUserId, rawPassword);
-      if (offlineSalesResult.ok && offlineSalesResult.account) {
-        setPassword('');
-        onSalesLoginSuccess?.(offlineSalesResult.account);
-        return;
-      }
-
-      throw new Error(
-        offlineResult.error ||
-          offlineOwnerResult.error ||
-          offlineSalesResult.error ||
-          'Gagal masuk dalam mode offline. Periksa User ID & Password Anda.'
-      );
-    } catch (err: any) {
-      setErrorMsg(tr(err?.message || 'User ID atau password tidak sesuai.'));
+    } catch (err: unknown) {
+      const friendly = toFriendlyAuthError(err, 'User ID atau password tidak sesuai.');
+      setErrorMsg(tr(friendly));
     } finally {
       setLoading(false);
       setTrialLoading(false);
@@ -530,9 +95,9 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
 
   const handleTrialLogin = async () => {
     if (loading || trialLoading) return;
-    setUserId('trial account');
-    setPassword('1111');
-    await performLogin('trial account', '1111', true);
+    setUserId(TRIAL_USER_ID);
+    setPassword(TRIAL_PASSWORD);
+    await performLogin(TRIAL_USER_ID, TRIAL_PASSWORD, true);
   };
 
   const isBusy = loading || trialLoading;

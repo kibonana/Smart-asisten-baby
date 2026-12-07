@@ -1,4 +1,5 @@
 import { CATEGORIES, CATEGORY_MAP } from '../constants/categories';
+import { safeParseJsonResponse } from './apiClient';
 import {
   bindDeviceToStore,
   clearDeviceCustomBackground,
@@ -448,9 +449,9 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       try {
         const res = await fetch(`/api/products?storeId=${sid}`);
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.products)) {
-            const normalizedRemote = (data.products as ProductRecord[]).map((p) =>
+          const parsed = await safeParseJsonResponse<{ products?: ProductRecord[] }>(res);
+          if (parsed.isJson && Array.isArray(parsed.data?.products)) {
+            const normalizedRemote = parsed.data.products.map((p) =>
               normalizeProductEntity(p, sid)
             );
             if (normalizedRemote.length > 0) {
@@ -510,11 +511,9 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         if (options?.sessionId) params.set('sessionId', options.sessionId);
         const res = await fetch(`/api/products?${params.toString()}`);
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.products) && data.products.length > 0) {
-            return (data.products as ProductRecord[]).map((p) =>
-              normalizeProductEntity(p, sid)
-            );
+          const parsed = await safeParseJsonResponse<{ products?: ProductRecord[] }>(res);
+          if (parsed.isJson && Array.isArray(parsed.data?.products) && parsed.data.products.length > 0) {
+            return parsed.data.products.map((p) => normalizeProductEntity(p, sid));
           }
         }
       } catch {
@@ -580,11 +579,9 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         if (options?.sessionId) params.set('sessionId', options.sessionId);
         const res = await fetch(`/api/products?${params.toString()}`);
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.products) && data.products.length > 0) {
-            return (data.products as ProductRecord[]).map((p) =>
-              normalizeProductEntity(p, sid)
-            );
+          const parsed = await safeParseJsonResponse<{ products?: ProductRecord[] }>(res);
+          if (parsed.isJson && Array.isArray(parsed.data?.products) && parsed.data.products.length > 0) {
+            return parsed.data.products.map((p) => normalizeProductEntity(p, sid));
           }
         }
       } catch {

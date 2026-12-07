@@ -285,6 +285,48 @@ const EXACT_DYNAMIC_MAP: Record<string, Record<AppLanguage, string>> = {
     pt: 'A duração máxima do vídeo de anúncio é de 3 minutos!',
     ms: 'Tempoh maksimum video iklan ialah 3 minit!',
   },
+  'Password Trial Account salah. Gunakan password demo: 1111.': {
+    id: 'Password Trial Account salah. Gunakan password demo: 1111.',
+    zh: '试用账号密码错误，请使用演示密码：1111。',
+    en: 'Incorrect Trial Account password. Use the demo password: 1111.',
+    pt: 'Palavra-passe da Conta de Teste incorreta. Use a palavra-passe demo: 1111.',
+    ms: 'Kata laluan Akaun Percubaan salah. Gunakan kata laluan demo: 1111.',
+  },
+  'User ID tidak ditemukan atau password salah. Periksa kembali kredensial Anda.': {
+    id: 'User ID tidak ditemukan atau password salah. Periksa kembali kredensial Anda.',
+    zh: '未找到账号 ID 或密码错误，请重新核对您的登录信息。',
+    en: 'User ID not found or incorrect password. Please double-check your credentials.',
+    pt: 'ID de Utilizador não encontrado ou palavra-passe incorreta. Verifique as suas credenciais.',
+    ms: 'ID Pengguna tidak ditemui atau kata laluan salah. Sila semak semula maklumat anda.',
+  },
+  'Layanan autentikasi lokal/cloud sedang diproses. Silakan coba masuk kembali.': {
+    id: 'Layanan autentikasi lokal/cloud sedang diproses. Silakan coba masuk kembali.',
+    zh: '本地/云端验证服务正在准备中，请重试登录。',
+    en: 'Local/cloud authentication service is initializing. Please try signing in again.',
+    pt: 'O serviço de autenticação local/cloud está a ser processado. Tente iniciar sessão novamente.',
+    ms: 'Perkhidmatan pengesahan tempatan/awan sedang diproses. Sila cuba log masuk semula.',
+  },
+  'Koneksi internet tidak stabil atau server tidak terjangkau. Pastikan perangkat terhubung atau gunakan akun yang sudah pernah masuk di perangkat ini.': {
+    id: 'Koneksi internet tidak stabil atau server tidak terjangkau. Pastikan perangkat terhubung atau gunakan akun yang sudah pernah masuk di perangkat ini.',
+    zh: '网络连接不稳定或无法连接服务器，请确保网络畅通或使用曾在此设备登录过的账号。',
+    en: 'Unstable internet connection or server unreachable. Ensure you are connected or use an account that previously signed in on this device.',
+    pt: 'Ligação à internet instável ou servidor inacessível. Verifique a ligação ou use uma conta já autenticada neste dispositivo.',
+    ms: 'Sambungan internet tidak stabil atau pelayan tidak dapat dicapai. Pastikan peranti disambungkan atau gunakan akaun yang pernah log masuk pada peranti ini.',
+  },
+  'Password Pengembang salah.': {
+    id: 'Password Pengembang salah.',
+    zh: '开发者密码错误。',
+    en: 'Incorrect Developer password.',
+    pt: 'Palavra-passe de Programador incorreta.',
+    ms: 'Kata laluan Pembangun salah.',
+  },
+  'Password Pengembang wajib diisi.': {
+    id: 'Password Pengembang wajib diisi.',
+    zh: '请填写开发者密码。',
+    en: 'Developer password is required.',
+    pt: 'A palavra-passe de Programador é obrigatória.',
+    ms: 'Kata laluan Pembangun wajib diisi.',
+  },
 };
 
 export function translateDynamicMessage(text: string, lang: AppLanguage): string {

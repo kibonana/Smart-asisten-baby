@@ -54,14 +54,14 @@ import {
   loadDeveloperDeviceSnapshot,
   recordLocalDeveloperActivity,
   revokeDevMediaUrls,
-  saveOfflineDevVerifier,
   syncDeveloperDataToDevice,
-  verifyOfflineDevLogin,
 } from '../storage/developerDeviceDb';
 import {
   loadCachedPricingConfig,
   saveCachedPricingConfig,
 } from '../storage/salesDeviceDb';
+import { safeFetchJson, safeParseJsonResponse } from '../services/apiClient';
+import { authenticateDeveloperAccount, toFriendlyAuthError } from '../services/authService';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   approveStoreRequestInFirestore,
@@ -351,36 +351,68 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       try {
         const localSnap = await loadDeveloperDeviceSnapshot().catch(() => null);
 
+        const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+
         if (token === 'offline-dev') {
-          if (localSnap) {
-            setStores(localSnap.stores);
-            setLastDeviceSyncedAt(localSnap.lastSyncedAt || '');
-            if (options?.isInitialLoginSync && localSnap.state?.lastTab) {
-              setActiveTab(localSnap.state.lastTab);
+          let resolvedStores = localSnap?.stores || [];
+          if (isFirebaseConfigured && isOnlineNow) {
+            const fsStores = await listStoresFromFirestore().catch(() => []);
+            if (fsStores.length > 0) {
+              resolvedStores = fsStores;
             }
-            setLastActivity(
-              localSnap.state?.lastActivityText
-                ? localSnap.state
-                : {
-                    lastTab: localSnap.state?.lastTab || 'pelanggan',
-                    lastActivityText: copyRef.current.actOfflineLogin,
-                    lastUpdatedAt: new Date().toISOString(),
-                  }
-            );
+            const fsDevAds = await fetchDeveloperAdsFromFirestore().catch(() => ({
+              videos: [] as AdVideoRecord[],
+              banners: [] as AdBannerRecord[],
+            }));
+            if (fsDevAds.videos.length > 0 || fsDevAds.banners.length > 0) {
+              await syncDeveloperDataToDevice({
+                stores: resolvedStores,
+                storeBackupRows: localSnap?.storeBackupRows || [],
+                videos: fsDevAds.videos,
+                banners: fsDevAds.banners,
+                state: localSnap?.state,
+              }).catch(() => {});
+            }
           }
+          setStores(resolvedStores);
+          setLastDeviceSyncedAt(localSnap?.lastSyncedAt || '');
+          if (options?.isInitialLoginSync && localSnap?.state?.lastTab) {
+            setActiveTab(localSnap.state.lastTab);
+          }
+          setLastActivity(
+            localSnap?.state?.lastActivityText
+              ? localSnap.state
+              : {
+                  lastTab: localSnap?.state?.lastTab || 'pelanggan',
+                  lastActivityText: copyRef.current.actOfflineLogin,
+                  lastUpdatedAt: new Date().toISOString(),
+                }
+          );
           return;
         }
 
-        const res = await fetch('/api/dev/sync', {
+        const syncRes = await safeFetchJson<{
+          stores?: StoreAdminRecord[];
+          videos?: AdVideoRecord[];
+          banners?: AdBannerRecord[];
+          state?: DeveloperStateRecord;
+          storeBackupRows?: DeveloperStoreBackupRow[];
+          error?: string;
+        }>('/api/dev/sync', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (res.status === 401) {
+        if (!syncRes.backendAvailable) {
+          throw new Error('Backend server tidak tersedia.');
+        }
+        if (syncRes.status === 401) {
           setDevToken(null);
           setAuthError(copyRef.current.errSessionExpired);
           return;
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || copyRef.current.errSyncDev);
+        if (!syncRes.ok || !syncRes.data) {
+          throw new Error(syncRes.error || copyRef.current.errSyncDev);
+        }
+        const data = syncRes.data;
 
         let serverStores = (data.stores || []) as StoreAdminRecord[];
         let serverVideos = (data.videos || []) as AdVideoRecord[];
@@ -452,13 +484,20 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             const refreshedRes = await fetch('/api/dev/sync', {
               headers: { Authorization: `Bearer ${token}` },
             });
-            if (refreshedRes.ok) {
-              const refreshed = await refreshedRes.json();
-              serverStores = (refreshed.stores || []) as StoreAdminRecord[];
-              serverVideos = (refreshed.videos || []) as AdVideoRecord[];
-              serverBanners = (refreshed.banners || []) as AdBannerRecord[];
-              serverState = refreshed.state as DeveloperStateRecord | undefined;
-              serverBackupRows = (refreshed.storeBackupRows || []) as DeveloperStoreBackupRow[];
+            const refreshedParsed = await safeParseJsonResponse<{
+              stores?: StoreAdminRecord[];
+              videos?: AdVideoRecord[];
+              banners?: AdBannerRecord[];
+              state?: DeveloperStateRecord;
+              storeBackupRows?: DeveloperStoreBackupRow[];
+            }>(refreshedRes);
+            if (refreshedRes.ok && refreshedParsed.isJson && refreshedParsed.data) {
+              const refreshed = refreshedParsed.data;
+              serverStores = refreshed.stores || [];
+              serverVideos = refreshed.videos || [];
+              serverBanners = refreshed.banners || [];
+              serverState = refreshed.state;
+              serverBackupRows = refreshed.storeBackupRows || [];
             }
             if (missingBackupRows.length > 0 || shouldRestoreMedia) {
               setNotice({
@@ -687,28 +726,13 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     }
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/dev/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: cleanPass }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errWrongDevPass);
-      await saveOfflineDevVerifier(cleanPass).catch(() => {});
-      setDevToken(data.token);
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      const result = await authenticateDeveloperAccount(cleanPass, isOnlineNow, '/api/dev/login');
+      setDevToken(result.token);
       setDevPasswordInput('');
-    } catch (err: any) {
-      const isNetworkErr =
-        err instanceof TypeError || String(err?.message || '').toLowerCase().includes('fetch');
-      if (isNetworkErr) {
-        const offlineRes = await verifyOfflineDevLogin('280308', cleanPass);
-        if (offlineRes.ok) {
-          setDevToken('offline-dev');
-          setDevPasswordInput('');
-          return;
-        }
-      }
-      setAuthError(err?.message ? tr(err.message) : copy.errLoginFailed);
+    } catch (err: unknown) {
+      const friendly = toFriendlyAuthError(err, copy.errLoginFailed);
+      setAuthError(tr(friendly));
     } finally {
       setAuthLoading(false);
     }

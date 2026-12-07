@@ -1,3 +1,4 @@
+import { safeParseJsonResponse } from '../services/apiClient';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   fetchDeveloperAdsFromFirestore,
@@ -331,8 +332,8 @@ export async function bindDeviceToStore(
     try {
       const res = await fetch(`/api/products?storeId=${store.id}`);
       if (res.ok) {
-        const data = await res.json();
-        const serverProducts = (data.products || []) as ProductRecord[];
+        const parsed = await safeParseJsonResponse<{ products?: ProductRecord[] }>(res);
+        const serverProducts = parsed.isJson ? parsed.data?.products || [] : [];
         if (serverProducts.length > 0) {
           const db = await openDeviceDb();
           const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
@@ -1113,9 +1114,9 @@ export async function getHomeAdsForDevice(
     try {
       const res = await fetch(`/api/ads/home?storeId=${store.id}`);
       if (res.ok) {
-        const payload = (await res.json()) as HomeAdsPayload;
-        if (payload.hasAds || store.adMode !== 'store') {
-          return payload;
+        const parsed = await safeParseJsonResponse<HomeAdsPayload>(res);
+        if (parsed.isJson && parsed.data && (parsed.data.hasAds || store.adMode !== 'store')) {
+          return parsed.data;
         }
       }
     } catch {
@@ -1163,8 +1164,8 @@ export async function getHomeAdsForDevice(
     try {
       const res = await fetch(`/api/ads/home?storeId=${store.id}`);
       if (res.ok) {
-        const payload = (await res.json()) as HomeAdsPayload;
-        if (payload.hasAds) return payload;
+        const parsed = await safeParseJsonResponse<HomeAdsPayload>(res);
+        if (parsed.isJson && parsed.data?.hasAds) return parsed.data;
       }
     } catch {
       // Ignore offline error
@@ -1177,35 +1178,40 @@ export async function getHomeAdsForDevice(
     try {
       const res = await fetch('/api/ads/developer');
       if (res.ok) {
-        const data = await res.json();
-        let videos = (data.videos || []) as AdVideoRecord[];
-        let banners = (data.banners || []) as AdBannerRecord[];
+        const parsed = await safeParseJsonResponse<{
+          videos?: AdVideoRecord[];
+          banners?: AdBannerRecord[];
+        }>(res);
+        if (parsed.isJson && parsed.data) {
+          let videos = parsed.data.videos || [];
+          let banners = parsed.data.banners || [];
 
-        if (isOnlineNow && isFirebaseConfigured && videos.length === 0 && banners.length === 0) {
-          const fsDev = await fetchDeveloperAdsFromFirestore();
-          if (fsDev.videos.length > 0) videos = fsDev.videos;
-          if (fsDev.banners.length > 0) banners = fsDev.banners;
+          if (isOnlineNow && isFirebaseConfigured && videos.length === 0 && banners.length === 0) {
+            const fsDev = await fetchDeveloperAdsFromFirestore();
+            if (fsDev.videos.length > 0) videos = fsDev.videos;
+            if (fsDev.banners.length > 0) banners = fsDev.banners;
+          }
+
+          // Cache developer ads metadata for offline fallback
+          const meta = await getDeviceMeta();
+          await saveDeviceMeta({
+            ...meta,
+            cachedDevAds: { videos, banners },
+          });
+
+          const hasVideoAds = videos.length > 0;
+          const hasBannerAds = banners.length > 0;
+          const { topVideos, bottomVideos } = splitVideos(videos);
+          return {
+            hasAds: hasVideoAds || hasBannerAds,
+            hasVideoAds,
+            hasBannerAds,
+            adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+            topVideos,
+            bottomVideos,
+            banners,
+          };
         }
-
-        // Cache developer ads metadata for offline fallback
-        const meta = await getDeviceMeta();
-        await saveDeviceMeta({
-          ...meta,
-          cachedDevAds: { videos, banners },
-        });
-
-        const hasVideoAds = videos.length > 0;
-        const hasBannerAds = banners.length > 0;
-        const { topVideos, bottomVideos } = splitVideos(videos);
-        return {
-          hasAds: hasVideoAds || hasBannerAds,
-          hasVideoAds,
-          hasBannerAds,
-          adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
-          topVideos,
-          bottomVideos,
-          banners,
-        };
       }
     } catch {
       // Fall through to Firestore / offline cache
