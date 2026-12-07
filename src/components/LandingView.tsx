@@ -28,6 +28,14 @@ import { TrialInfoBadge } from './TrialInfoBadge';
 
 export type BerandaFeatureIntent = 'compare' | 'recommend' | 'info' | 'ai_search';
 
+const QUICK_FEATURES_TITLE: Record<string, string> = {
+  id: 'Asisten Pintar Konsumen',
+  zh: '顾客智能导购功能',
+  en: 'Smart Customer Tools',
+  pt: 'Ferramentas Inteligentes',
+  ms: 'Alat Pintar Pengguna',
+};
+
 interface LandingViewProps {
   selectedStore: StorePublicInfo | null;
   homeAds: HomeAdsPayload;
@@ -45,7 +53,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSelectConsumer,
   onSelectStaff,
 }) => {
-  const { t, tr } = useI18n();
+  const { language, t, tr } = useI18n();
   const isPriorityLockedByTrial = Boolean(isTrialMode || selectedStore?.isTrial);
   const isBarcodeUnlocked = Boolean(
     !isPriorityLockedByTrial &&
@@ -236,261 +244,266 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 <WavingHandHeartIcon className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 -mt-0.5" />
               </div>
 
-              <p className="text-sm sm:text-base lg:text-lg text-[#475569] font-medium leading-relaxed max-w-2xl mb-5 sm:mb-6 animate-pastel-enter stagger-2">
+              <p className="text-sm sm:text-base lg:text-lg text-[#475569] font-medium leading-relaxed max-w-2xl mb-4 sm:mb-5 animate-pastel-enter stagger-2">
                 {isBarcodeConsumerMode ? t('landing.heroDescCustomer') : t('landing.heroDescStore')}
               </p>
 
-              {/* 3 INTERACTIVE PASTEL GRID FEATURE CARDS */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-3.5 mb-5 sm:mb-6 animate-pastel-enter stagger-3">
-                <div className="relative h-full">
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('compare')}
-                    className="btn-pastel-spring group w-full h-full min-h-[72px] sm:min-h-[126px] p-3.5 sm:p-4 rounded-3xl bg-gradient-to-br from-[#F0F9FF] to-[#E0F2FE] hover:from-[#E0F2FE] hover:to-[#BAE6FD]/75 border border-sky-200 hover:border-sky-300 shadow-[0_8px_20px_rgba(125,211,252,0.22)] flex sm:flex-col items-center sm:items-start justify-between gap-3 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between w-auto sm:w-full gap-2.5 shrink-0">
-                      <CompareScaleBadgeIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <PandaCharacterBadge className="hidden sm:block w-8 h-8 shrink-0 group-hover:rotate-6 transition-transform" />
-                    </div>
-                    <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                      <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        {t('landing.feature1Title')}
-                      </span>
-                      <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        {t('landing.feature1Desc')}
-                      </span>
-                    </div>
-                  </button>
-                  <TrialInfoBadge
-                    enabled={isPriorityLockedByTrial}
-                    featureKey="compare"
-                    positionClass="top-2.5 right-2.5"
-                  />
+              {blockedWarning && (
+                <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="mt-0.5">{blockedWarning}</p>
+                  </div>
                 </div>
+              )}
 
-                <div className="relative h-full">
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('recommend')}
-                    className="btn-pastel-spring group w-full h-full min-h-[72px] sm:min-h-[126px] p-3.5 sm:p-4 rounded-3xl bg-gradient-to-br from-[#FFFDF2] to-[#FEF3C7] hover:from-[#FEF9C3] hover:to-[#FDE68A]/85 border border-amber-200 hover:border-amber-300 shadow-[0_8px_20px_rgba(253,230,138,0.28)] flex sm:flex-col items-center sm:items-start justify-between gap-3 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between w-auto sm:w-full gap-2.5 shrink-0">
-                      <MagicWandStarIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <StarCharacterBadge
-                        variant="yellow"
-                        className="hidden sm:block w-8 h-8 shrink-0 group-hover:rotate-6 transition-transform"
-                      />
-                    </div>
-                    <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                      <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        {t('landing.feature2Title')}
-                      </span>
-                      <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        {t('landing.feature2Desc')}
-                      </span>
-                    </div>
-                  </button>
-                  <TrialInfoBadge
-                    enabled={isPriorityLockedByTrial}
-                    featureKey="recommend"
-                    positionClass="top-2.5 right-2.5"
-                  />
-                </div>
-
-                <div className="relative h-full">
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick('info')}
-                    className="btn-pastel-spring group w-full h-full min-h-[72px] sm:min-h-[126px] p-3.5 sm:p-4 rounded-3xl bg-gradient-to-br from-[#F0FDF4] to-[#D1FAE5] hover:from-[#DCFCE7] hover:to-[#A7F3D0]/80 border border-emerald-200 hover:border-emerald-300 shadow-[0_8px_20px_rgba(167,243,208,0.28)] flex sm:flex-col items-center sm:items-start justify-between gap-3 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between w-auto sm:w-full gap-2.5 shrink-0">
-                      <StoryBookHeartIcon className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 group-hover:scale-105 transition-transform" />
-                      <StarCharacterBadge
-                        variant="lavender"
-                        className="hidden sm:block w-8 h-8 shrink-0 group-hover:-rotate-6 transition-transform"
-                      />
-                    </div>
-                    <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                      <span className="block font-display text-[15px] sm:text-base font-extrabold text-[#1E293B] leading-snug">
-                        {t('landing.feature3Title')}
-                      </span>
-                      <span className="block text-xs font-medium text-[#475569] mt-0.5 leading-snug">
-                        {t('landing.feature3Desc')}
-                      </span>
-                    </div>
-                  </button>
-                  <TrialInfoBadge
-                    enabled={isPriorityLockedByTrial}
-                    featureKey="info"
-                    positionClass="top-2.5 right-2.5"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {blockedWarning && (
-              <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="mt-0.5">{blockedWarning}</p>
-                </div>
-              </div>
-            )}
-
-            {/* MAIN MENU CHOICES */}
-            <div className="space-y-3 animate-pastel-enter stagger-4">
-              <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3.5`}>
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => handleConsumerClick()}
-                    className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
-                      selectedStore?.isSubscriptionValid
-                        ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
-                        : 'bg-slate-200 border-slate-300 text-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <span className="w-12 h-12 rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
-                        <PastelBagHeartIcon className="w-7 h-7" />
-                      </span>
-                      <div className="min-w-0">
-                        <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug text-[#1E293B]">
-                          {t('landing.shopBtn')} · {t('landing.shopBtnRole')}
-                        </span>
-                        <span className="block text-xs sm:text-sm mt-0.5 leading-snug text-[#334155] font-medium">
-                          {selectedStore?.name || t('app.name')}
-                        </span>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-5 h-5 shrink-0 text-[#0F172A] opacity-85 group-hover:translate-x-1 transition-transform" />
-                  </button>
-                  <TrialInfoBadge
-                    enabled={isPriorityLockedByTrial}
-                    featureKey="consumer_shop"
-                    positionClass="top-2 right-2"
-                  />
-                </div>
-
-                {!isBarcodeConsumerMode && (
+              {/* MAIN MENU CHOICES (Primary Actions First) */}
+              <div className="space-y-3 mb-5 sm:mb-6 animate-pastel-enter stagger-3">
+                <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3`}>
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={handleStaffClick}
-                      className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[88px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/45 ${
+                      onClick={() => handleConsumerClick()}
+                      className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
                         selectedStore?.isSubscriptionValid
-                          ? 'bg-gradient-to-br from-[#F8FAFC] to-[#E0F2FE]/80 hover:from-[#F0F9FF] hover:to-[#BAE6FD]/55 text-[#1E293B] border-sky-200 shadow-[0_8px_22px_rgba(148,163,184,0.16)]'
-                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                          ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
+                          : 'bg-slate-200 border-slate-300 text-slate-600'
                       }`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
-                          <Lock className="w-5 h-5" />
+                        <span className="w-12 h-12 rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
+                          <PastelBagHeartIcon className="w-7 h-7" />
                         </span>
                         <div className="min-w-0">
-                          <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
-                            {t('landing.staffBtn')}
+                          <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug text-[#1E293B]">
+                            {t('landing.shopBtn')} · {t('landing.shopBtnRole')}
                           </span>
-                          <span className="block text-xs sm:text-sm text-[#475569] mt-0.5 leading-snug">
-                            {t('staff.tabProducts')} · {t('staff.tabOrders')}
+                          <span className="block text-xs sm:text-sm mt-0.5 leading-snug text-[#334155] font-medium">
+                            {selectedStore?.name || t('app.name')}
                           </span>
                         </div>
                       </div>
-                      <ArrowRight className="w-5 h-5 text-[#0284C7] shrink-0 group-hover:translate-x-1 transition-transform" />
+                      <ArrowRight className="w-5 h-5 shrink-0 text-[#0F172A] opacity-85 group-hover:translate-x-1 transition-transform" />
                     </button>
                     <TrialInfoBadge
                       enabled={isPriorityLockedByTrial}
-                      featureKey="staff_portal"
+                      featureKey="consumer_shop"
                       positionClass="top-2 right-2"
                     />
+                  </div>
+
+                  {!isBarcodeConsumerMode && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={handleStaffClick}
+                        className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/45 ${
+                          selectedStore?.isSubscriptionValid
+                            ? 'bg-gradient-to-br from-[#F8FAFC] to-[#E0F2FE]/80 hover:from-[#F0F9FF] hover:to-[#BAE6FD]/55 text-[#1E293B] border-sky-200 shadow-[0_8px_22px_rgba(148,163,184,0.16)]'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
+                            <Lock className="w-5 h-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
+                              {t('landing.staffBtn')}
+                            </span>
+                            <span className="block text-xs sm:text-sm text-[#475569] mt-0.5 leading-snug">
+                              {t('staff.tabProducts')} · {t('staff.tabOrders')}
+                            </span>
+                          </div>
+                        </div>
+                        <ArrowRight className="w-5 h-5 text-[#0284C7] shrink-0 group-hover:translate-x-1 transition-transform" />
+                      </button>
+                      <TrialInfoBadge
+                        enabled={isPriorityLockedByTrial}
+                        featureKey="staff_portal"
+                        positionClass="top-2 right-2"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* ORDERAN PRIORITAS MENU ENTRY */}
+                {!isBarcodeConsumerMode && (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        disabled={!isBarcodeUnlocked && !isPriorityLockedByTrial}
+                        aria-disabled={!isBarcodeUnlocked}
+                        onClick={() => {
+                          if (isPriorityLockedByTrial) {
+                            setPriorityLockedNotice(t('landing.priorityLockedMsg'));
+                            return;
+                          }
+                          if (!isBarcodeUnlocked) {
+                            setPriorityLockedNotice(t('landing.priorityBlockedMsg'));
+                            return;
+                          }
+                          setPriorityLockedNotice('');
+                          setBarcodeModalOpen(true);
+                        }}
+                        className={`btn-pastel-spring group w-full flex items-center justify-between gap-3.5 pl-4 pr-10 py-3 sm:pl-5 sm:pr-11 rounded-2xl border ${
+                          isBarcodeUnlocked
+                            ? 'bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7]/90 hover:to-[#FDE68A]/80 border-amber-200 text-[#1E293B] cursor-pointer shadow-[0_6px_16px_rgba(253,230,138,0.25)]'
+                            : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 text-left min-w-0">
+                          <span
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                              isBarcodeUnlocked
+                                ? 'bg-[#FDE68A] text-[#92400E]'
+                                : 'bg-slate-200 text-slate-400'
+                            }`}
+                          >
+                            {isPriorityLockedByTrial ? (
+                              <Lock className="w-4 h-4" />
+                            ) : (
+                              <QrCode className="w-4 h-4" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <span
+                              className={`block font-display text-sm font-extrabold ${
+                                isBarcodeUnlocked ? 'text-[#1E293B]' : 'text-slate-500'
+                              }`}
+                            >
+                              {t('landing.priorityOrderBtn')}{' '}
+                              {!isBarcodeUnlocked && `(${t('landing.priorityLocked')})`}
+                            </span>
+                            <span
+                              className={`block text-[11px] sm:text-xs leading-snug line-clamp-1 ${
+                                isBarcodeUnlocked ? 'text-[#475569]' : 'text-slate-500'
+                              }`}
+                            >
+                              {isPriorityLockedByTrial
+                                ? t('landing.priorityLockedMsg')
+                                : t('landing.priorityOrderSub')}
+                            </span>
+                          </div>
+                        </div>
+                        {isBarcodeUnlocked ? (
+                          <ArrowRight className="w-4 h-4 text-[#B45309] group-hover:translate-x-0.5 transition-all shrink-0" />
+                        ) : (
+                          <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                      </button>
+                      <TrialInfoBadge
+                        enabled={isPriorityLockedByTrial}
+                        featureKey="priority_order"
+                        positionClass="top-2 right-2"
+                      />
+                    </div>
+
+                    {priorityLockedNotice && (
+                      <div
+                        role="status"
+                        className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold flex items-center gap-2"
+                      >
+                        <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+                        <span>{priorityLockedNotice}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
-              {/* ORDERAN PRIORITAS MENU ENTRY ON BERANDA */}
-              {!isBarcodeConsumerMode && (
-                <div className="space-y-2 animate-pastel-enter stagger-5">
-                  <div className="relative">
+              {/* QUICK CONSUMER AI SHORTCUTS */}
+              <div className="pt-4 border-t border-sky-100 animate-pastel-enter stagger-4">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-2.5">
+                  {QUICK_FEATURES_TITLE[language] || QUICK_FEATURES_TITLE.id}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                  <div className="relative h-full">
                     <button
                       type="button"
-                      disabled={!isBarcodeUnlocked && !isPriorityLockedByTrial}
-                      aria-disabled={!isBarcodeUnlocked}
-                      onClick={() => {
-                        if (isPriorityLockedByTrial) {
-                          setPriorityLockedNotice(t('landing.priorityLockedMsg'));
-                          return;
-                        }
-                        if (!isBarcodeUnlocked) {
-                          setPriorityLockedNotice(t('landing.priorityBlockedMsg'));
-                          return;
-                        }
-                        setPriorityLockedNotice('');
-                        setBarcodeModalOpen(true);
-                      }}
-                      className={`btn-pastel-spring group w-full flex items-center justify-between gap-3.5 pl-4 pr-10 py-3.5 sm:pl-5 sm:pr-11 rounded-3xl border ${
-                        isBarcodeUnlocked
-                          ? 'bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7]/90 hover:to-[#FDE68A]/80 border-amber-200 text-[#1E293B] cursor-pointer shadow-[0_8px_20px_rgba(253,230,138,0.28)]'
-                          : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                      }`}
+                      onClick={() => handleConsumerClick('compare')}
+                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#F0F9FF] to-[#E0F2FE] hover:from-[#E0F2FE] hover:to-[#BAE6FD]/75 border border-sky-200 hover:border-sky-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
                     >
-                      <div className="flex items-center gap-3 text-left min-w-0">
-                        <span
-                          className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                            isBarcodeUnlocked
-                              ? 'bg-[#FDE68A] text-[#92400E]'
-                              : 'bg-slate-200 text-slate-400'
-                          }`}
-                        >
-                          {isPriorityLockedByTrial ? (
-                            <Lock className="w-5 h-5" />
-                          ) : (
-                            <QrCode className="w-5 h-5" />
-                          )}
-                        </span>
-                        <div className="min-w-0">
-                          <span
-                            className={`block font-display text-sm sm:text-base font-extrabold ${
-                              isBarcodeUnlocked ? 'text-[#1E293B]' : 'text-slate-500'
-                            }`}
-                          >
-                            {t('landing.priorityOrderBtn')}{' '}
-                            {!isBarcodeUnlocked && `(${t('landing.priorityLocked')})`}
-                          </span>
-                          <span
-                            className={`block text-xs leading-snug line-clamp-2 ${
-                              isBarcodeUnlocked ? 'text-[#475569]' : 'text-slate-500'
-                            }`}
-                          >
-                            {isPriorityLockedByTrial
-                              ? t('landing.priorityLockedMsg')
-                              : t('landing.priorityOrderSub')}
-                          </span>
-                        </div>
+                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
+                        <CompareScaleBadgeIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
+                        <PandaCharacterBadge className="hidden sm:block w-7 h-7 shrink-0 group-hover:rotate-6 transition-transform" />
                       </div>
-                      {isBarcodeUnlocked ? (
-                        <ArrowRight className="w-5 h-5 text-[#B45309] group-hover:translate-x-0.5 transition-all shrink-0" />
-                      ) : (
-                        <Lock className="w-5 h-5 text-slate-400 shrink-0" />
-                      )}
+                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
+                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
+                          {t('landing.feature1Title')}
+                        </span>
+                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
+                          {t('landing.feature1Desc')}
+                        </span>
+                      </div>
                     </button>
                     <TrialInfoBadge
                       enabled={isPriorityLockedByTrial}
-                      featureKey="priority_order"
+                      featureKey="compare"
                       positionClass="top-2 right-2"
                     />
                   </div>
 
-                  {priorityLockedNotice && (
-                    <div
-                      role="status"
-                      className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold flex items-center gap-2"
+                  <div className="relative h-full">
+                    <button
+                      type="button"
+                      onClick={() => handleConsumerClick('recommend')}
+                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#FFFDF2] to-[#FEF3C7] hover:from-[#FEF9C3] hover:to-[#FDE68A]/85 border border-amber-200 hover:border-amber-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
                     >
-                      <Lock className="w-4 h-4 shrink-0 text-amber-700" />
-                      <span>{priorityLockedNotice}</span>
-                    </div>
-                  )}
+                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
+                        <MagicWandStarIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
+                        <StarCharacterBadge
+                          variant="yellow"
+                          className="hidden sm:block w-7 h-7 shrink-0 group-hover:rotate-6 transition-transform"
+                        />
+                      </div>
+                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
+                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
+                          {t('landing.feature2Title')}
+                        </span>
+                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
+                          {t('landing.feature2Desc')}
+                        </span>
+                      </div>
+                    </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="recommend"
+                      positionClass="top-2 right-2"
+                    />
+                  </div>
+
+                  <div className="relative h-full">
+                    <button
+                      type="button"
+                      onClick={() => handleConsumerClick('info')}
+                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#F0FDF4] to-[#D1FAE5] hover:from-[#DCFCE7] hover:to-[#A7F3D0]/80 border border-emerald-200 hover:border-emerald-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
+                        <StoryBookHeartIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
+                        <StarCharacterBadge
+                          variant="lavender"
+                          className="hidden sm:block w-7 h-7 shrink-0 group-hover:-rotate-6 transition-transform"
+                        />
+                      </div>
+                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
+                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
+                          {t('landing.feature3Title')}
+                        </span>
+                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
+                          {t('landing.feature3Desc')}
+                        </span>
+                      </div>
+                    </button>
+                    <TrialInfoBadge
+                      enabled={isPriorityLockedByTrial}
+                      featureKey="info"
+                      positionClass="top-2 right-2"
+                    />
+                  </div>
                 </div>
-              )}
+              </div>
             </div>
           </div>
         </div>
@@ -523,7 +536,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       </section>
 
       {/* VERY BOTTOM BANNER IMAGE ADS */}
-      {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} />}
+      {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />}
 
       {/* ORDERAN PRIORITAS MODAL */}
       {barcodeModalOpen && (

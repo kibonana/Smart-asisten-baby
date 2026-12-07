@@ -7,24 +7,34 @@ import {
   fetchStoreReviewsFromFirestore,
   isTrialStore,
 } from '../services/firestoreSync';
-import type {
-  AdBannerRecord,
-  AdVideoRecord,
-  BrandSalesRow,
-  BrandSalesSummary,
-  CategorySlug,
-  DashboardReport,
-  DiscountType,
-  HomeAdsPayload,
-  PriceTier,
-  ProductRecord,
-  ReportDateFilter,
-  SalesOrderRecord,
-  StorePublicInfo,
+import {
+  MAX_AD_BRANDS,
+  type AdBannerRecord,
+  type AdBrandCampaignSummary,
+  type AdVideoRecord,
+  type BrandSalesRow,
+  type BrandSalesSummary,
+  type CategorySlug,
+  type DashboardReport,
+  type DiscountType,
+  type HomeAdsPayload,
+  type PriceTier,
+  type ProductRecord,
+  type ReportDateFilter,
+  type SalesOrderRecord,
+  type StorePublicInfo,
 } from '../types';
+import {
+  computeAdExpiryIsoClient,
+  interleaveAdsFairlyByBrand,
+  normalizeAdBrandKey,
+  normalizeAdMonthsClient,
+  resolveRecordBrandKey,
+  summarizeAdBrandCampaigns,
+} from '../utils/adBrandUtils';
 
 const DB_NAME = 'SmartBabyAssistantDeviceDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_META = 'meta';
 const STORE_PRODUCTS = 'products';
@@ -52,6 +62,7 @@ interface DeviceMetaRecord {
     videos: AdVideoRecord[];
     banners: AdBannerRecord[];
   };
+  storeAdBrands?: Record<number, AdBrandCampaignSummary[]>;
   customBackgrounds?: Record<number, string>;
   offlineAuth?: OfflineAuthVerifier;
   offlineOwnerAuth?: OfflineAuthVerifier;
@@ -59,6 +70,8 @@ interface DeviceMetaRecord {
 }
 
 interface DeviceAdVideoRow {
+  adKey: string;
+  brandKey: string;
   slotNumber: number;
   storeId: number;
   blob: Blob;
@@ -73,6 +86,8 @@ interface DeviceAdVideoRow {
 }
 
 interface DeviceAdBannerRow {
+  adKey: string;
+  brandKey: string;
   slotNumber: number;
   storeId: number;
   blob: Blob;
@@ -86,8 +101,11 @@ interface DeviceAdBannerRow {
 }
 
 function normalizeMonths(months?: number): number {
-  if (months === 1 || months === 3 || months === 6 || months === 12) return months;
-  return 3;
+  return normalizeAdMonthsClient(months);
+}
+
+function makeDeviceAdKey(storeId: number, brandKey: string, slotNumber: number): string {
+  return `${storeId}::${normalizeAdBrandKey(brandKey)}::${slotNumber}`;
 }
 
 function computeClientAdExpiryIso(months?: number): string {
@@ -155,14 +173,6 @@ function trackObjectUrl(blob: Blob, cacheKey?: string): string {
   const url = URL.createObjectURL(blob);
   blobObjectUrlCache.set(blob, url);
   if (cacheKey) {
-    const prevUrl = keyedObjectUrls.get(cacheKey);
-    if (prevUrl && prevUrl !== url) {
-      try {
-        URL.revokeObjectURL(prevUrl);
-      } catch {
-        // ignore revoke error
-      }
-    }
     keyedObjectUrls.set(cacheKey, url);
   }
   return url;
@@ -178,6 +188,7 @@ function openDeviceDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      const upgradeTx = req.transaction;
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
       }
@@ -186,11 +197,33 @@ function openDeviceDb(): Promise<IDBDatabase> {
         ps.createIndex('byCategory', 'categorySlug', { unique: false });
         ps.createIndex('byStoreId', 'storeId', { unique: false });
       }
-      if (!db.objectStoreNames.contains(STORE_AD_VIDEOS)) {
-        db.createObjectStore(STORE_AD_VIDEOS, { keyPath: 'slotNumber' });
-      }
-      if (!db.objectStoreNames.contains(STORE_AD_BANNERS)) {
-        db.createObjectStore(STORE_AD_BANNERS, { keyPath: 'slotNumber' });
+      for (const adStoreName of [STORE_AD_VIDEOS, STORE_AD_BANNERS]) {
+        if (db.objectStoreNames.contains(adStoreName) && upgradeTx) {
+          const existingOs = upgradeTx.objectStore(adStoreName);
+          if (existingOs.keyPath !== 'adKey') {
+            const readReq = existingOs.getAll();
+            readReq.onsuccess = () => {
+              const rows = Array.isArray(readReq.result) ? readReq.result : [];
+              db.deleteObjectStore(adStoreName);
+              const nextOs = db.createObjectStore(adStoreName, { keyPath: 'adKey' });
+              for (const row of rows as Array<Record<string, unknown>>) {
+                const sid = Number(row.storeId) || 0;
+                const slot = Number(row.slotNumber) || 1;
+                const bKey = normalizeAdBrandKey(
+                  typeof row.brandKey === 'string' ? row.brandKey : undefined,
+                  typeof row.brandName === 'string' ? row.brandName : undefined
+                );
+                nextOs.put({
+                  ...row,
+                  brandKey: bKey,
+                  adKey: makeDeviceAdKey(sid, bKey, slot),
+                });
+              }
+            };
+          }
+        } else if (!db.objectStoreNames.contains(adStoreName)) {
+          db.createObjectStore(adStoreName, { keyPath: 'adKey' });
+        }
       }
       if (!db.objectStoreNames.contains(STORE_ACTIVITY)) {
         const act = db.createObjectStore(STORE_ACTIVITY, { keyPath: 'id', autoIncrement: true });
@@ -882,42 +915,236 @@ export async function deleteDeviceProduct(storeId: number, productId: number): P
   return true;
 }
 
-// --- DEVICE VIDEO ADS (10 SLOTS, STORED IN DEVICE INDEXEDDB) ---
+// --- DEVICE VIDEO ADS (UP TO 10 BRANDS x 10 SLOTS IN DEVICE INDEXEDDB) ---
+
+async function assertDeviceBrandCapacity(storeId: number, brandKey: string): Promise<void> {
+  const [videos, banners, campaigns] = await Promise.all([
+    listDeviceAdVideos(storeId),
+    listDeviceAdBanners(storeId),
+    listDeviceAdBrandCampaigns(storeId),
+  ]);
+  const existingKeys = new Set<string>();
+  for (const c of campaigns) existingKeys.add(normalizeAdBrandKey(c.brandKey, c.brandName));
+  for (const v of videos) existingKeys.add(resolveRecordBrandKey(v));
+  for (const b of banners) existingKeys.add(resolveRecordBrandKey(b));
+
+  const targetKey = normalizeAdBrandKey(brandKey);
+  if (!existingKeys.has(targetKey) && existingKeys.size >= MAX_AD_BRANDS) {
+    throw new Error(`Maksimal ${MAX_AD_BRANDS} brand iklan aktif secara bersamaan.`);
+  }
+}
+
+export async function listDeviceAdBrandCampaigns(
+  storeId: number
+): Promise<AdBrandCampaignSummary[]> {
+  const meta = await getDeviceMeta();
+  const saved = meta.storeAdBrands?.[storeId] || [];
+  const active = saved.filter((c) => !isAdExpired(c.expiresAt));
+  if (active.length !== saved.length) {
+    await saveDeviceMeta({
+      ...meta,
+      storeAdBrands: {
+        ...(meta.storeAdBrands || {}),
+        [storeId]: active,
+      },
+    }).catch(() => {});
+  }
+  return active;
+}
+
+export async function saveDeviceAdBrandCampaign(
+  storeId: number,
+  input: {
+    brandKey?: string;
+    brandName: string;
+    packageMonths?: number;
+    expiresAt?: string | null;
+  }
+): Promise<{
+  campaign: AdBrandCampaignSummary;
+  updatedVideos: AdVideoRecord[];
+  updatedBanners: AdBannerRecord[];
+}> {
+  const cleanName = input.brandName.trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama brand wajib diisi.');
+  }
+  const bKey = normalizeAdBrandKey(input.brandKey, cleanName);
+  await assertDeviceBrandCapacity(storeId, bKey);
+
+  const packageMonths = normalizeMonths(input.packageMonths);
+  const expiresAt = input.expiresAt || computeAdExpiryIsoClient(packageMonths);
+  const now = new Date().toISOString();
+
+  const db = await openDeviceDb();
+  const tx = db.transaction([STORE_AD_VIDEOS, STORE_AD_BANNERS], 'readwrite');
+  const vOs = tx.objectStore(STORE_AD_VIDEOS);
+  const bOs = tx.objectStore(STORE_AD_BANNERS);
+
+  const [allV, allB] = await Promise.all([
+    reqToPromise(vOs.getAll()) as Promise<DeviceAdVideoRow[]>,
+    reqToPromise(bOs.getAll()) as Promise<DeviceAdBannerRow[]>,
+  ]);
+
+  let vCount = 0;
+  for (const v of allV) {
+    if (v.storeId !== storeId) continue;
+    const rowBKey = normalizeAdBrandKey(v.brandKey, v.brandName);
+    if (rowBKey === bKey && !isAdExpired(v.expiresAt)) {
+      vCount += 1;
+      vOs.put({
+        ...v,
+        adKey: makeDeviceAdKey(storeId, bKey, v.slotNumber),
+        brandKey: bKey,
+        brandName: cleanName,
+        packageMonths,
+        expiresAt,
+        updatedAt: now,
+      });
+    }
+  }
+
+  let bCount = 0;
+  for (const b of allB) {
+    if (b.storeId !== storeId) continue;
+    const rowBKey = normalizeAdBrandKey(b.brandKey, b.brandName);
+    if (rowBKey === bKey && !isAdExpired(b.expiresAt)) {
+      bCount += 1;
+      bOs.put({
+        ...b,
+        adKey: makeDeviceAdKey(storeId, bKey, b.slotNumber),
+        brandKey: bKey,
+        brandName: cleanName,
+        packageMonths,
+        expiresAt,
+        updatedAt: now,
+      });
+    }
+  }
+
+  await txDone(tx);
+
+  const meta = await getDeviceMeta();
+  const prevList = (meta.storeAdBrands?.[storeId] || []).filter(
+    (c) => normalizeAdBrandKey(c.brandKey, c.brandName) !== bKey && !isAdExpired(c.expiresAt)
+  );
+  const campaign: AdBrandCampaignSummary = {
+    brandKey: bKey,
+    brandName: cleanName,
+    packageMonths,
+    expiresAt,
+    videoCount: vCount,
+    bannerCount: bCount,
+    updatedAt: now,
+  };
+  await saveDeviceMeta({
+    ...meta,
+    storeAdBrands: {
+      ...(meta.storeAdBrands || {}),
+      [storeId]: [...prevList, campaign].slice(0, MAX_AD_BRANDS),
+    },
+  });
+
+  const [updatedVideos, updatedBanners] = await Promise.all([
+    listDeviceAdVideos(storeId),
+    listDeviceAdBanners(storeId),
+  ]);
+
+  return {
+    campaign,
+    updatedVideos: updatedVideos.filter((v) => resolveRecordBrandKey(v) === bKey),
+    updatedBanners: updatedBanners.filter((b) => resolveRecordBrandKey(b) === bKey),
+  };
+}
+
+export async function deleteDeviceAdBrandCampaign(
+  storeId: number,
+  brandKey: string
+): Promise<{ videoSlots: number[]; bannerSlots: number[] }> {
+  const bKey = normalizeAdBrandKey(brandKey);
+  const db = await openDeviceDb();
+  const tx = db.transaction([STORE_AD_VIDEOS, STORE_AD_BANNERS], 'readwrite');
+  const vOs = tx.objectStore(STORE_AD_VIDEOS);
+  const bOs = tx.objectStore(STORE_AD_BANNERS);
+
+  const [allV, allB] = await Promise.all([
+    reqToPromise(vOs.getAll()) as Promise<DeviceAdVideoRow[]>,
+    reqToPromise(bOs.getAll()) as Promise<DeviceAdBannerRow[]>,
+  ]);
+
+  const videoSlots: number[] = [];
+  for (const v of allV) {
+    if (v.storeId === storeId && normalizeAdBrandKey(v.brandKey, v.brandName) === bKey) {
+      videoSlots.push(v.slotNumber);
+      vOs.delete(v.adKey || makeDeviceAdKey(storeId, bKey, v.slotNumber));
+    }
+  }
+
+  const bannerSlots: number[] = [];
+  for (const b of allB) {
+    if (b.storeId === storeId && normalizeAdBrandKey(b.brandKey, b.brandName) === bKey) {
+      bannerSlots.push(b.slotNumber);
+      bOs.delete(b.adKey || makeDeviceAdKey(storeId, bKey, b.slotNumber));
+    }
+  }
+
+  await txDone(tx);
+
+  const meta = await getDeviceMeta();
+  const remaining = (meta.storeAdBrands?.[storeId] || []).filter(
+    (c) => normalizeAdBrandKey(c.brandKey, c.brandName) !== bKey
+  );
+  await saveDeviceMeta({
+    ...meta,
+    storeAdBrands: {
+      ...(meta.storeAdBrands || {}),
+      [storeId]: remaining,
+    },
+  });
+
+  return { videoSlots, bannerSlots };
+}
 
 export async function listDeviceAdVideos(storeId: number): Promise<AdVideoRecord[]> {
   const db = await openDeviceDb();
   const tx = db.transaction(STORE_AD_VIDEOS, 'readonly');
   const rows = (await reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll())) as DeviceAdVideoRow[];
   const storeRows = rows.filter((r) => r.storeId === storeId);
-  const expiredSlots = storeRows.filter((r) => isAdExpired(r.expiresAt)).map((r) => r.slotNumber);
+  const expiredKeys = storeRows
+    .filter((r) => isAdExpired(r.expiresAt))
+    .map((r) => r.adKey || makeDeviceAdKey(storeId, normalizeAdBrandKey(r.brandKey, r.brandName), r.slotNumber));
 
-  if (expiredSlots.length > 0) {
+  if (expiredKeys.length > 0) {
     const cleanTx = db.transaction(STORE_AD_VIDEOS, 'readwrite');
     const os = cleanTx.objectStore(STORE_AD_VIDEOS);
-    for (const slot of expiredSlots) {
-      os.delete(slot);
+    for (const k of expiredKeys) {
+      os.delete(k);
     }
     await txDone(cleanTx);
   }
 
   return storeRows
     .filter((r) => !isAdExpired(r.expiresAt))
-    .sort((a, b) => a.slotNumber - b.slotNumber)
-    .map((r) => ({
-      id: `dev-vid-${r.storeId}-${r.slotNumber}`,
-      ownerType: 'store' as const,
-      storeId: r.storeId,
-      slotNumber: r.slotNumber,
-      videoUrl: trackObjectUrl(r.blob, `vid-${r.storeId}-${r.slotNumber}-${r.updatedAt}`),
-      mimeType: r.mimeType,
-      durationSeconds: r.durationSeconds,
-      fileSizeBytes: r.fileSizeBytes,
-      brandName: r.brandName || '',
-      packageMonths: normalizeMonths(r.packageMonths),
-      expiresAt: r.expiresAt || null,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-    }));
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
+    .map((r) => {
+      const bKey = normalizeAdBrandKey(r.brandKey, r.brandName);
+      return {
+        id: `dev-vid-${r.storeId}-${bKey}-${r.slotNumber}`,
+        ownerType: 'store' as const,
+        storeId: r.storeId,
+        slotNumber: r.slotNumber,
+        videoUrl: trackObjectUrl(r.blob, `vid-${r.storeId}-${bKey}-${r.slotNumber}-${r.updatedAt}`),
+        mimeType: r.mimeType,
+        durationSeconds: r.durationSeconds,
+        fileSizeBytes: r.fileSizeBytes,
+        brandKey: bKey,
+        brandName: r.brandName || '',
+        packageMonths: normalizeMonths(r.packageMonths),
+        expiresAt: r.expiresAt || null,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    });
 }
 
 export async function saveDeviceAdVideo(
@@ -926,26 +1153,35 @@ export async function saveDeviceAdVideo(
   file: Blob,
   mimeType: string,
   durationSeconds: number,
-  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
+  options?: { brandKey?: string; brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<AdVideoRecord> {
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+  const bKey = normalizeAdBrandKey(options?.brandKey, brandName);
+  await assertDeviceBrandCapacity(storeId, bKey);
+
+  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
   const db = await openDeviceDb();
   const now = new Date().toISOString();
   const txRead = db.transaction(STORE_AD_VIDEOS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(slotNumber))) as
+  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(adKey))) as
     | DeviceAdVideoRow
     | undefined;
 
   const packageMonths = normalizeMonths(options?.packageMonths);
   const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
-  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
+  const resolvedMime = mimeType || file.type || 'video/mp4';
+  const storedBlob = new Blob([await file.arrayBuffer()], { type: resolvedMime });
 
   const row: DeviceAdVideoRow = {
+    adKey,
+    brandKey: bKey,
     slotNumber,
     storeId,
-    blob: file,
-    mimeType: mimeType || 'video/mp4',
+    blob: storedBlob,
+    mimeType: resolvedMime,
     durationSeconds: Math.round(durationSeconds * 10) / 10,
-    fileSizeBytes: file.size,
+    fileSizeBytes: storedBlob.size,
     brandName,
     packageMonths,
     expiresAt,
@@ -958,14 +1194,15 @@ export async function saveDeviceAdVideo(
   await txDone(txWrite);
 
   return {
-    id: `dev-vid-${storeId}-${slotNumber}`,
+    id: `dev-vid-${storeId}-${bKey}-${slotNumber}`,
     ownerType: 'store',
     storeId,
     slotNumber,
-    videoUrl: trackObjectUrl(file, `vid-${storeId}-${slotNumber}-${row.updatedAt}`),
+    videoUrl: trackObjectUrl(storedBlob, `vid-${storeId}-${bKey}-${slotNumber}-${row.updatedAt}`),
     mimeType: row.mimeType,
     durationSeconds: row.durationSeconds,
     fileSizeBytes: row.fileSizeBytes,
+    brandKey: bKey,
     brandName: row.brandName,
     packageMonths: row.packageMonths,
     expiresAt: row.expiresAt,
@@ -974,20 +1211,26 @@ export async function saveDeviceAdVideo(
   };
 }
 
-export async function deleteDeviceAdVideo(storeId: number, slotNumber: number): Promise<void> {
+export async function deleteDeviceAdVideo(
+  storeId: number,
+  slotNumber: number,
+  brandKey = 'default'
+): Promise<void> {
+  const bKey = normalizeAdBrandKey(brandKey);
+  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
   const db = await openDeviceDb();
   const txRead = db.transaction(STORE_AD_VIDEOS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(slotNumber))) as
+  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(adKey))) as
     | DeviceAdVideoRow
     | undefined;
   if (!existing || existing.storeId !== storeId) return;
 
   const tx = db.transaction(STORE_AD_VIDEOS, 'readwrite');
-  tx.objectStore(STORE_AD_VIDEOS).delete(slotNumber);
+  tx.objectStore(STORE_AD_VIDEOS).delete(adKey);
   await txDone(tx);
 }
 
-// --- DEVICE BANNER IMAGE ADS (10 SLOTS, STORED IN DEVICE INDEXEDDB) ---
+// --- DEVICE BANNER IMAGE ADS (UP TO 10 BRANDS x 10 SLOTS IN DEVICE INDEXEDDB) ---
 
 export async function listDeviceAdBanners(storeId: number): Promise<AdBannerRecord[]> {
   const db = await openDeviceDb();
@@ -996,34 +1239,40 @@ export async function listDeviceAdBanners(storeId: number): Promise<AdBannerReco
     tx.objectStore(STORE_AD_BANNERS).getAll()
   )) as DeviceAdBannerRow[];
   const storeRows = rows.filter((r) => r.storeId === storeId);
-  const expiredSlots = storeRows.filter((r) => isAdExpired(r.expiresAt)).map((r) => r.slotNumber);
+  const expiredKeys = storeRows
+    .filter((r) => isAdExpired(r.expiresAt))
+    .map((r) => r.adKey || makeDeviceAdKey(storeId, normalizeAdBrandKey(r.brandKey, r.brandName), r.slotNumber));
 
-  if (expiredSlots.length > 0) {
+  if (expiredKeys.length > 0) {
     const cleanTx = db.transaction(STORE_AD_BANNERS, 'readwrite');
     const os = cleanTx.objectStore(STORE_AD_BANNERS);
-    for (const slot of expiredSlots) {
-      os.delete(slot);
+    for (const k of expiredKeys) {
+      os.delete(k);
     }
     await txDone(cleanTx);
   }
 
   return storeRows
     .filter((r) => !isAdExpired(r.expiresAt))
-    .sort((a, b) => a.slotNumber - b.slotNumber)
-    .map((r) => ({
-      id: `dev-ban-${r.storeId}-${r.slotNumber}`,
-      ownerType: 'store' as const,
-      storeId: r.storeId,
-      slotNumber: r.slotNumber,
-      imageUrl: trackObjectUrl(r.blob, `ban-${r.storeId}-${r.slotNumber}-${r.updatedAt}`),
-      mimeType: r.mimeType,
-      fileSizeBytes: r.fileSizeBytes,
-      brandName: r.brandName || '',
-      packageMonths: normalizeMonths(r.packageMonths),
-      expiresAt: r.expiresAt || null,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-    }));
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
+    .map((r) => {
+      const bKey = normalizeAdBrandKey(r.brandKey, r.brandName);
+      return {
+        id: `dev-ban-${r.storeId}-${bKey}-${r.slotNumber}`,
+        ownerType: 'store' as const,
+        storeId: r.storeId,
+        slotNumber: r.slotNumber,
+        imageUrl: trackObjectUrl(r.blob, `ban-${r.storeId}-${bKey}-${r.slotNumber}-${r.updatedAt}`),
+        mimeType: r.mimeType,
+        fileSizeBytes: r.fileSizeBytes,
+        brandKey: bKey,
+        brandName: r.brandName || '',
+        packageMonths: normalizeMonths(r.packageMonths),
+        expiresAt: r.expiresAt || null,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    });
 }
 
 export async function saveDeviceAdBanner(
@@ -1031,25 +1280,34 @@ export async function saveDeviceAdBanner(
   slotNumber: number,
   file: Blob,
   mimeType: string,
-  options?: { brandName?: string; packageMonths?: number; expiresAt?: string | null }
+  options?: { brandKey?: string; brandName?: string; packageMonths?: number; expiresAt?: string | null }
 ): Promise<AdBannerRecord> {
+  const brandName = (options?.brandName || '').trim().slice(0, 80);
+  const bKey = normalizeAdBrandKey(options?.brandKey, brandName);
+  await assertDeviceBrandCapacity(storeId, bKey);
+
+  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
   const db = await openDeviceDb();
   const now = new Date().toISOString();
   const txRead = db.transaction(STORE_AD_BANNERS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(slotNumber))) as
+  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(adKey))) as
     | DeviceAdBannerRow
     | undefined;
 
   const packageMonths = normalizeMonths(options?.packageMonths);
   const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
-  const brandName = (options?.brandName || '').trim().slice(0, 80);
+
+  const resolvedMime = mimeType || file.type || 'image/jpeg';
+  const storedBlob = new Blob([await file.arrayBuffer()], { type: resolvedMime });
 
   const row: DeviceAdBannerRow = {
+    adKey,
+    brandKey: bKey,
     slotNumber,
     storeId,
-    blob: file,
-    mimeType: mimeType || 'image/jpeg',
-    fileSizeBytes: file.size,
+    blob: storedBlob,
+    mimeType: resolvedMime,
+    fileSizeBytes: storedBlob.size,
     brandName,
     packageMonths,
     expiresAt,
@@ -1062,13 +1320,14 @@ export async function saveDeviceAdBanner(
   await txDone(txWrite);
 
   return {
-    id: `dev-ban-${storeId}-${slotNumber}`,
+    id: `dev-ban-${storeId}-${bKey}-${slotNumber}`,
     ownerType: 'store',
     storeId,
     slotNumber,
-    imageUrl: trackObjectUrl(file, `ban-${storeId}-${slotNumber}-${row.updatedAt}`),
+    imageUrl: trackObjectUrl(storedBlob, `ban-${storeId}-${bKey}-${slotNumber}-${row.updatedAt}`),
     mimeType: row.mimeType,
     fileSizeBytes: row.fileSizeBytes,
+    brandKey: bKey,
     brandName: row.brandName,
     packageMonths: row.packageMonths,
     expiresAt: row.expiresAt,
@@ -1077,17 +1336,34 @@ export async function saveDeviceAdBanner(
   };
 }
 
-export async function deleteDeviceAdBanner(storeId: number, slotNumber: number): Promise<void> {
+export async function deleteDeviceAdBanner(
+  storeId: number,
+  slotNumber: number,
+  brandKey = 'default'
+): Promise<void> {
+  const bKey = normalizeAdBrandKey(brandKey);
+  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
   const db = await openDeviceDb();
   const txRead = db.transaction(STORE_AD_BANNERS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(slotNumber))) as
+  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(adKey))) as
     | DeviceAdBannerRow
     | undefined;
   if (!existing || existing.storeId !== storeId) return;
 
   const tx = db.transaction(STORE_AD_BANNERS, 'readwrite');
-  tx.objectStore(STORE_AD_BANNERS).delete(slotNumber);
+  tx.objectStore(STORE_AD_BANNERS).delete(adKey);
   await txDone(tx);
+}
+
+export async function listDeviceAdBrandSummaries(
+  storeId: number
+): Promise<AdBrandCampaignSummary[]> {
+  const [videos, banners, campaigns] = await Promise.all([
+    listDeviceAdVideos(storeId),
+    listDeviceAdBanners(storeId),
+    listDeviceAdBrandCampaigns(storeId),
+  ]);
+  return summarizeAdBrandCampaigns(videos, banners, campaigns);
 }
 
 // --- HOME ADS RESOLUTION (DEVICE STORE ADS vs DEVELOPER ADS) ---
@@ -1107,43 +1383,50 @@ export async function getHomeAdsForDevice(
   options?: { preferServer?: boolean }
 ): Promise<HomeAdsPayload> {
   const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-  const shouldCheckServerFirst =
-    Boolean(store?.id) && options?.preferServer !== false && isOnlineNow;
+  const isStoreAdOwner = Boolean(
+    store && (isTrialStore(store) || (store.adMode === 'store' && store.isAdPackageValid))
+  );
 
-  if (shouldCheckServerFirst && store?.id) {
-    try {
-      const res = await fetch(`/api/ads/home?storeId=${store.id}`);
-      if (res.ok) {
-        const parsed = await safeParseJsonResponse<HomeAdsPayload>(res);
-        if (parsed.isJson && parsed.data && (parsed.data.hasAds || store.adMode !== 'store')) {
-          return parsed.data;
-        }
-      }
-    } catch {
-      // Fallback to Firestore / local device storage if offline
-    }
-  }
+  // When store manages its own ads (or Trial Mode), merge local device ads + Firestore + server store ads first
+  if (store && isStoreAdOwner) {
+    const serverStorePromise =
+      options?.preferServer !== false && isOnlineNow && !isTrialStore(store)
+        ? fetch(`/api/ads/home?storeId=${store.id}`)
+            .then((res) => (res.ok ? safeParseJsonResponse<HomeAdsPayload>(res) : null))
+            .then((parsed) =>
+              parsed?.isJson && parsed.data?.adSource === 'store' ? parsed.data : null
+            )
+            .catch(() => null)
+        : Promise.resolve(null);
 
-  if (store && store.adMode === 'store' && store.isAdPackageValid) {
-    const [storeVideos, storeBanners, fsStoreAds] = await Promise.all([
+    const [storeVideos, storeBanners, fsStoreAds, serverStoreAds] = await Promise.all([
       listDeviceAdVideos(store.id),
       listDeviceAdBanners(store.id),
       isOnlineNow && isFirebaseConfigured && !isTrialStore(store)
         ? fetchStoreAdsFromFirestore(store.id)
         : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
+      serverStorePromise,
     ]);
 
-    const videoMap = new Map<number, AdVideoRecord>();
-    for (const v of fsStoreAds.videos) videoMap.set(v.slotNumber, v);
-    for (const v of storeVideos) videoMap.set(v.slotNumber, v);
-    const mergedVideos = Array.from(videoMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+    const videoMap = new Map<string, AdVideoRecord>();
+    for (const v of fsStoreAds.videos) videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+    if (serverStoreAds) {
+      for (const v of [...serverStoreAds.topVideos, ...serverStoreAds.bottomVideos]) {
+        videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+      }
+    }
+    for (const v of storeVideos) videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+    const mergedVideos = interleaveAdsFairlyByBrand(Array.from(videoMap.values()));
 
-    const bannerMap = new Map<number, AdBannerRecord>();
-    for (const b of fsStoreAds.banners) bannerMap.set(b.slotNumber, b);
-    for (const b of storeBanners) bannerMap.set(b.slotNumber, b);
-    const mergedBanners = Array.from(bannerMap.values()).sort(
-      (a, b) => a.slotNumber - b.slotNumber
-    );
+    const bannerMap = new Map<string, AdBannerRecord>();
+    for (const b of fsStoreAds.banners) bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+    if (serverStoreAds) {
+      for (const b of serverStoreAds.banners) {
+        bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+      }
+    }
+    for (const b of storeBanners) bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+    const mergedBanners = interleaveAdsFairlyByBrand(Array.from(bannerMap.values()));
 
     const hasVideoAds = mergedVideos.length > 0;
     const hasBannerAds = mergedBanners.length > 0;
@@ -1159,16 +1442,22 @@ export async function getHomeAdsForDevice(
         banners: mergedBanners,
       };
     }
-
-    // Fallback: check server store ads (useful if store ads were synced to server or on secondary device)
+  } else if (Boolean(store?.id) && options?.preferServer !== false && isOnlineNow && store?.id) {
     try {
       const res = await fetch(`/api/ads/home?storeId=${store.id}`);
       if (res.ok) {
         const parsed = await safeParseJsonResponse<HomeAdsPayload>(res);
-        if (parsed.isJson && parsed.data?.hasAds) return parsed.data;
+        if (parsed.isJson && parsed.data && parsed.data.hasAds) {
+          return {
+            ...parsed.data,
+            topVideos: interleaveAdsFairlyByBrand(parsed.data.topVideos || []),
+            bottomVideos: interleaveAdsFairlyByBrand(parsed.data.bottomVideos || []),
+            banners: interleaveAdsFairlyByBrand(parsed.data.banners || []),
+          };
+        }
       }
     } catch {
-      // Ignore offline error
+      // Fallback to Firestore / local device storage if offline
     }
   }
 
@@ -1893,6 +2182,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
     videos
       .filter((v) => v.storeId === store.id && !isAdExpired(v.expiresAt))
       .map(async (v) => ({
+        brandKey: normalizeAdBrandKey(v.brandKey, v.brandName),
         slotNumber: v.slotNumber,
         mimeType: v.mimeType,
         durationSeconds: v.durationSeconds,
@@ -1910,6 +2200,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
     banners
       .filter((b) => b.storeId === store.id && !isAdExpired(b.expiresAt))
       .map(async (b) => ({
+        brandKey: normalizeAdBrandKey(b.brandKey, b.brandName),
         slotNumber: b.slotNumber,
         mimeType: b.mimeType,
         fileSizeBytes: b.fileSizeBytes,
@@ -1923,6 +2214,8 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
   );
 
   const customBg = await getDeviceCustomBackground(store.id);
+  const meta = await getDeviceMeta();
+  const adBrands = (meta.storeAdBrands?.[store.id] || []).filter((c) => !isAdExpired(c.expiresAt));
 
   return JSON.stringify(
     {
@@ -1932,6 +2225,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
       storeName: store.name,
       userId: store.userId,
       customBackgroundDataUrl: customBg || undefined,
+      adBrands,
       products: products.filter((p) => p.storeId === store.id),
       adVideos: serializedVideos,
       adBanners: serializedBanners,
@@ -1969,8 +2263,12 @@ export async function importStoreBackupJson(
   for (const v of videos) {
     if (typeof v?.dataUrl === 'string' && !isAdExpired(v.expiresAt)) {
       const blob = await dataUrlToBlob(v.dataUrl, v.mimeType || 'video/mp4');
+      const slot = Number(v.slotNumber);
+      const bKey = normalizeAdBrandKey(v.brandKey, v.brandName);
       videoRows.push({
-        slotNumber: Number(v.slotNumber),
+        adKey: makeDeviceAdKey(store.id, bKey, slot),
+        brandKey: bKey,
+        slotNumber: slot,
         storeId: store.id,
         blob,
         mimeType: v.mimeType || 'video/mp4',
@@ -1989,8 +2287,12 @@ export async function importStoreBackupJson(
   for (const b of banners) {
     if (typeof b?.dataUrl === 'string' && !isAdExpired(b.expiresAt)) {
       const blob = await dataUrlToBlob(b.dataUrl, b.mimeType || 'image/jpeg');
+      const slot = Number(b.slotNumber);
+      const bKey = normalizeAdBrandKey(b.brandKey, b.brandName);
       bannerRows.push({
-        slotNumber: Number(b.slotNumber),
+        adKey: makeDeviceAdKey(store.id, bKey, slot),
+        brandKey: bKey,
+        slotNumber: slot,
         storeId: store.id,
         blob,
         mimeType: b.mimeType || 'image/jpeg',
@@ -2041,12 +2343,19 @@ export async function importStoreBackupJson(
     parsed.customBackgroundDataUrl.startsWith('data:image/')
       ? { [store.id]: parsed.customBackgroundDataUrl }
       : {};
+  const importedAdBrands = Array.isArray(parsed.adBrands)
+    ? (parsed.adBrands as AdBrandCampaignSummary[]).filter((c) => !isAdExpired(c.expiresAt))
+    : [];
   await saveDeviceMeta({
     ...meta,
     boundStoreId: store.id,
     storeInfo: store,
     seededStoreIds: Array.from(new Set([...(meta.seededStoreIds || []), store.id])),
     customBackgrounds: restoredBackground,
+    storeAdBrands: {
+      ...(meta.storeAdBrands || {}),
+      [store.id]: importedAdBrands,
+    },
   });
 
   return {

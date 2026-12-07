@@ -11,6 +11,15 @@ export type CategorySlug =
 export type PriceTier = 'GOLD' | 'PLATINUM' | 'PREMIUM';
 
 export type DiscountType = 'none' | 'percent' | 'nominal';
+export type PlanDiscountType = 'percent' | 'nominal';
+
+export interface PlanPackageConfig {
+  name: string;
+  price: number;
+  discountEnabled: boolean;
+  discountType: PlanDiscountType;
+  discountValue: number;
+}
 
 export type SubscriptionPlanId = '3_months' | '6_months' | '12_months';
 export type AdOwnerType = 'none' | 'store' | 'developer';
@@ -58,10 +67,13 @@ export interface StoreAdminRecord extends StorePublicInfo {
   updatedAt: string;
 }
 
+export const MAX_AD_BRANDS = 10;
+
 export interface AdVideoRecord {
   id: number | string;
   ownerType: 'store' | 'developer';
   storeId: number | null;
+  brandKey?: string;
   slotNumber: number;
   videoUrl: string;
   mimeType: string;
@@ -78,6 +90,7 @@ export interface AdBannerRecord {
   id: number | string;
   ownerType: 'store' | 'developer';
   storeId: number | null;
+  brandKey?: string;
   slotNumber: number;
   imageUrl: string;
   mimeType: string;
@@ -86,6 +99,16 @@ export interface AdBannerRecord {
   packageMonths?: number;
   expiresAt?: string | null;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdBrandCampaignSummary {
+  brandKey: string;
+  brandName: string;
+  packageMonths: number;
+  expiresAt: string | null;
+  videoCount: number;
+  bannerCount: number;
   updatedAt: string;
 }
 
@@ -366,6 +389,16 @@ export interface PricingConfigRecord {
     '3_months': number;
     '6_months': number;
     '12_months': number;
+  };
+  storePlanPackages?: {
+    '3_months': PlanPackageConfig;
+    '6_months': PlanPackageConfig;
+    '12_months': PlanPackageConfig;
+  };
+  adPlanPackages?: {
+    '3_months': PlanPackageConfig;
+    '6_months': PlanPackageConfig;
+    '12_months': PlanPackageConfig;
   };
   storeDiscountType: DiscountType;
   storeDiscountValue: number;

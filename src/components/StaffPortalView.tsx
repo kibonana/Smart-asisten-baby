@@ -104,6 +104,55 @@ type StaffTab =
   | 'ads'
   | 'background';
 
+type StaffMenuGroup = 'catalog' | 'orders' | 'appearance' | 'owner';
+
+const STAFF_GROUP_LABELS: Record<
+  string,
+  {
+    catalog: string;
+    orders: string;
+    appearance: string;
+    owner: string;
+    toolsBtn: string;
+  }
+> = {
+  id: {
+    catalog: 'Katalog & Stok',
+    orders: 'Orderan & Kasir',
+    appearance: 'Iklan & Tampilan',
+    owner: 'Owner & Laporan',
+    toolsBtn: 'Printer & Backup',
+  },
+  zh: {
+    catalog: '目录与库存',
+    orders: '订单与收银',
+    appearance: '广告与外观',
+    owner: '店主与报表',
+    toolsBtn: '打印机与备份',
+  },
+  en: {
+    catalog: 'Catalog & Stock',
+    orders: 'Orders & POS',
+    appearance: 'Ads & Theme',
+    owner: 'Owner & Reports',
+    toolsBtn: 'Printer & Backup',
+  },
+  pt: {
+    catalog: 'Catálogo e Estoque',
+    orders: 'Pedidos e Caixa',
+    appearance: 'Anúncios e Tema',
+    owner: 'Dono e Relatórios',
+    toolsBtn: 'Impressora e Backup',
+  },
+  ms: {
+    catalog: 'Katalog & Stok',
+    orders: 'Pesanan & Juruwang',
+    appearance: 'Iklan & Tema',
+    owner: 'Pemilik & Laporan',
+    toolsBtn: 'Pencetak & Sandaran',
+  },
+};
+
 interface ProductFormState {
   id?: number;
   categorySlug: CategorySlug;
@@ -270,6 +319,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 }) => {
   const { language, tr, getCategoryName, getTierLabel, formatDateLocalized } = useI18n();
   const copy = STAFF_PORTAL_COPY[language];
+  const groupLabels = STAFF_GROUP_LABELS[language] || STAFF_GROUP_LABELS.id;
   const initialSessionAuth = initialOwnerAuth || initialTrialAuth;
   // In-memory tokens ONLY (never localStorage/sessionStorage)
   const [staffToken, setStaffToken] = useState<string | null>(() =>
@@ -310,6 +360,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [activeTab, setActiveTab] = useState<StaffTab>(() =>
     initialOwnerAuth ? 'dashboard' : 'products'
   );
+  const [showDeviceTools, setShowDeviceTools] = useState(false);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [staffCategories, setStaffCategories] = useState<StoreCategoryRecord[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
@@ -1688,11 +1739,22 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     </div>
   );
 
+  const activeMenuGroup: StaffMenuGroup =
+    activeTab === 'products' || activeTab === 'inventory'
+      ? 'catalog'
+      : activeTab === 'incoming' || activeTab === 'priority' || activeTab === 'history'
+        ? 'orders'
+        : activeTab === 'ads' || activeTab === 'background'
+          ? 'appearance'
+          : 'owner';
+
+  const totalIncomingBadge = regularIncomingOrders.length + (trialBadgeEnabled ? 0 : priorityIncomingOrders.length);
+
   // --- AUTHENTICATED WORKSPACE ---
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-8 space-y-6">
-      {/* Staff Top Toolbar */}
-      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.18)]">
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-7 space-y-5">
+      {/* Staff Top Toolbar (Grouped Categories + Clean Sub-Pills) */}
+      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3.5 shadow-[0_14px_36px_rgba(148,163,184,0.18)]">
         {loggedInStore && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-sky-100 text-xs sm:text-sm">
             <p className="font-bold text-[#1E293B]">
@@ -1702,7 +1764,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 {loggedInStore.ownerUserId ? ` · ${copy.ownerPrefix} ${loggedInStore.ownerUserId}` : ''})
               </span>
             </p>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <p className="text-emerald-700 font-semibold">
                 {copy.planActiveUntil(formatDateLocalized(loggedInStore.subscriptionEndAt))}
               </p>
@@ -1715,19 +1777,142 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2.5">
+        {/* Level 1: 4 Grouped Main Categories + Tools & Logout */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (activeMenuGroup !== 'catalog') setActiveTab('products');
+              }}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                activeMenuGroup === 'catalog'
+                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+              }`}
+            >
+              <Package className="w-4 h-4 shrink-0" />
+              <span className="truncate">{groupLabels.catalog}</span>
+              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-white/80 text-[#0369A1]">
+                {products.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeMenuGroup !== 'orders') setActiveTab('incoming');
+              }}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                activeMenuGroup === 'orders'
+                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+              }`}
+            >
+              <Inbox className="w-4 h-4 shrink-0" />
+              <span className="truncate">{groupLabels.orders}</span>
+              <span
+                className={`font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full ${
+                  totalIncomingBadge > 0
+                    ? 'bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]'
+                    : 'bg-white/80 text-[#475569]'
+                }`}
+              >
+                {totalIncomingBadge}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeMenuGroup !== 'appearance') {
+                  setActiveTab(canManageStoreAds ? 'ads' : 'background');
+                }
+              }}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                activeMenuGroup === 'appearance'
+                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+              }`}
+            >
+              <Film className="w-4 h-4 shrink-0" />
+              <span className="truncate">{groupLabels.appearance}</span>
+            </button>
+
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setActiveTab('products')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-                  activeTab === 'products'
+                onClick={() => setActiveTab('dashboard')}
+                className={`w-full min-h-[44px] pl-4 pr-7 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                  activeMenuGroup === 'owner'
                     ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Package className="w-4 h-4" />
+                {ownerToken ? (
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 shrink-0" />
+                )}
+                <span className="truncate">{groupLabels.owner}</span>
+              </button>
+              <TrialInfoBadge
+                enabled={trialBadgeEnabled}
+                featureKey="staff_owner"
+                positionClass="-top-1.5 -right-1.5"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDeviceTools((prev) => !prev)}
+              aria-expanded={showDeviceTools}
+              className={`min-h-[44px] px-3.5 py-2 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring ${
+                showDeviceTools
+                  ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
+                  : 'bg-white border-sky-200 text-[#475569] hover:bg-[#F0F9FF]'
+              }`}
+            >
+              <HardDrive className="w-4 h-4 shrink-0 text-[#0284C7]" />
+              <span>{groupLabels.toolsBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStaffToken(null);
+                setOwnerToken(null);
+                setLoggedInStore(null);
+                setIncomingOrders([]);
+                setUserIdInput('');
+                setPasswordInput('');
+                onClearInitialOwnerAuth?.();
+                onBackHome();
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
+            >
+              <LogOut className="w-4 h-4 text-[#0284C7]" />
+              {copy.logoutToHome}
+            </button>
+          </div>
+        </div>
+
+        {/* Level 2: Compact Sub-Menu Strip for the Active Category */}
+        {activeMenuGroup === 'catalog' && (
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveTab('products')}
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'products'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5" />
                 {copy.tabProducts(products.length)}
               </button>
               <TrialInfoBadge
@@ -1741,13 +1926,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('inventory')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
                   activeTab === 'inventory'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Wallet className="w-4 h-4" />
+                <Wallet className="w-3.5 h-3.5" />
                 {copy.tabInventory}
               </button>
               <TrialInfoBadge
@@ -1756,28 +1941,24 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 positionClass="-top-1.5 -right-1.5"
               />
             </div>
+          </div>
+        )}
 
+        {activeMenuGroup === 'orders' && (
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setActiveTab('incoming')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
                   activeTab === 'incoming'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Inbox className="w-4 h-4" />
+                <Inbox className="w-3.5 h-3.5" />
                 {copy.tabOrders(regularIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}
-                <span
-                  className={`font-mono text-xs font-extrabold tabular-nums px-2 py-0.5 rounded-full ${
-                    activeTab === 'incoming'
-                      ? 'bg-white/80 text-[#0369A1]'
-                      : regularIncomingOrders.length > 0
-                        ? 'bg-[#7DD3FC] text-[#1E293B]'
-                        : 'bg-sky-100 text-[#475569]'
-                  }`}
-                >
+                <span className="font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full bg-white/85 text-[#0369A1]">
                   {regularIncomingOrders.length}
                 </span>
               </button>
@@ -1802,30 +1983,22 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   }
                   setActiveTab('priority');
                 }}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
                   trialBadgeEnabled
                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
                     : activeTab === 'priority'
-                      ? 'bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] text-[#1E293B] border border-[#FCD34D] shadow-sm cursor-pointer'
+                      ? 'bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] text-[#1E293B] border border-[#FCD34D] shadow-xs cursor-pointer'
                       : 'bg-[#FFFDF5] border border-[#FDE68A] text-[#92400E] hover:bg-[#FEF3C7] cursor-pointer'
                 }`}
               >
                 {trialBadgeEnabled ? (
-                  <Lock className="w-4 h-4 shrink-0" />
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
                 {copy.tabPriority(priorityIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}
                 {!trialBadgeEnabled && (
-                  <span
-                    className={`font-mono text-xs font-extrabold tabular-nums px-2 py-0.5 rounded-full ${
-                      activeTab === 'priority'
-                        ? 'bg-white/80 text-[#92400E]'
-                        : priorityIncomingOrders.length > 0
-                          ? 'bg-[#FDE68A] text-[#78350F]'
-                          : 'bg-[#FEF3C7] text-[#92400E]'
-                    }`}
-                  >
+                  <span className="font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full bg-white/85 text-[#92400E]">
                     {priorityIncomingOrders.length}
                   </span>
                 )}
@@ -1841,13 +2014,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('history')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
                   activeTab === 'history'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <History className="w-4 h-4" />
+                <History className="w-3.5 h-3.5" />
                 {copy.tabHistory(0).replace(/\s*\([^)]*\)\s*$/, '')}
               </button>
               <TrialInfoBadge
@@ -1856,39 +2029,23 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 positionClass="-top-1.5 -right-1.5"
               />
             </div>
+          </div>
+        )}
 
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setActiveTab('dashboard')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-                  activeTab === 'dashboard'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
-                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-                }`}
-              >
-                {ownerToken ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                {copy.tabOwner}
-              </button>
-              <TrialInfoBadge
-                enabled={trialBadgeEnabled}
-                featureKey="staff_owner"
-                positionClass="-top-1.5 -right-1.5"
-              />
-            </div>
-
+        {activeMenuGroup === 'appearance' && (
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
             {canManageStoreAds && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setActiveTab('ads')}
-                  className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                  className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
                     activeTab === 'ads'
-                      ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                      ? 'bg-[#0284C7] text-white shadow-xs'
                       : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                   }`}
                 >
-                  <Film className="w-4 h-4" />
+                  <Film className="w-3.5 h-3.5" />
                   {copy.tabAds}
                 </button>
                 <TrialInfoBadge
@@ -1903,13 +2060,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('background')}
-                className={`min-h-[44px] pl-4 pr-7 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
                   activeTab === 'background'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Paintbrush className="w-4 h-4" />
+                <Paintbrush className="w-3.5 h-3.5" />
                 {copy.tabBackground}
               </button>
               <TrialInfoBadge
@@ -1919,27 +2076,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               />
             </div>
           </div>
-
-          <div className="flex items-center gap-2 self-end lg:self-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setStaffToken(null);
-                setOwnerToken(null);
-                setLoggedInStore(null);
-                setIncomingOrders([]);
-                setUserIdInput('');
-                setPasswordInput('');
-                onClearInitialOwnerAuth?.();
-                onBackHome();
-              }}
-              className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
-            >
-              <LogOut className="w-4 h-4 text-[#0284C7]" />
-              {copy.logoutToHome}
-            </button>
-          </div>
-        </div>
+        )}
       </div>
 
       {bannerMessage && (
@@ -1961,71 +2098,72 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </div>
       )}
 
-      {loggedInStore && (
-        <ConnectPrinterBar
-          trialBadgeEnabled={trialBadgeEnabled}
-          onNotice={(msg) => setBannerMessage({ ...msg, text: tr(msg.text) })}
-        />
+      {/* Collapsible Device Tools (Printer + Backup/Restore) */}
+      {loggedInStore && showDeviceTools && (
+        <div className="space-y-3 animate-pastel-fade">
+          <ConnectPrinterBar
+            trialBadgeEnabled={trialBadgeEnabled}
+            onNotice={(msg) => setBannerMessage({ ...msg, text: tr(msg.text) })}
+          />
+          <div className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-[0_14px_34px_rgba(148,163,184,0.16)]">
+            <TrialInfoBadge
+              enabled={trialBadgeEnabled}
+              featureKey="staff_backup"
+              positionClass="top-2.5 right-2.5"
+            />
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
+                <HardDrive className="w-5 h-5" />
+              </span>
+              <div>
+                <p className="text-sm font-extrabold text-[#1E293B]">
+                  {copy.localStorageTitle(loggedInStore.name)}
+                </p>
+                <p className="text-xs text-[#475569] mt-0.5">
+                  {copy.localStorageDesc(
+                    storageSummary?.productCount ?? products.length,
+                    storageSummary?.videoCount ?? 0,
+                    storageSummary?.bannerCount ?? 0,
+                    incomingOrders.length
+                  )}
+                  {storageSummary ? ` (${storageSummary.usedMB} MB)` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={handleExportBackup}
+                className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 btn-pastel-spring"
+              >
+                <Download className="w-3.5 h-3.5 text-[#0284C7]" />
+                {copy.saveBackup}
+              </button>
+              <label className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring">
+                <Upload className="w-3.5 h-3.5 text-[#0284C7]" />
+                {copy.restoreBackup}
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  disabled={backupBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    handleImportBackup(f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* TAB 1: KELOLA PRODUK */}
       {activeTab === 'products' && (
         <section className="space-y-4">
-          {loggedInStore && (
-            <div className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-[0_14px_34px_rgba(148,163,184,0.16)]">
-              <TrialInfoBadge
-                enabled={trialBadgeEnabled}
-                featureKey="staff_backup"
-                positionClass="top-2.5 right-2.5"
-              />
-              <div className="flex items-start gap-3">
-                <span className="w-10 h-10 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
-                  <HardDrive className="w-5 h-5" />
-                </span>
-                <div>
-                  <p className="text-sm font-extrabold text-[#1E293B]">
-                    {copy.localStorageTitle(loggedInStore.name)}
-                  </p>
-                  <p className="text-xs text-[#475569] mt-0.5">
-                    {copy.localStorageDesc(
-                      storageSummary?.productCount ?? products.length,
-                      storageSummary?.videoCount ?? 0,
-                      storageSummary?.bannerCount ?? 0,
-                      incomingOrders.length
-                    )}
-                    {storageSummary ? ` (${storageSummary.usedMB} MB)` : ''}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={backupBusy}
-                  onClick={handleExportBackup}
-                  className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 btn-pastel-spring"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#0284C7]" />
-                  {copy.saveBackup}
-                </button>
-                <label className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring">
-                  <Upload className="w-3.5 h-3.5 text-[#0284C7]" />
-                  {copy.restoreBackup}
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    disabled={backupBusy}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      handleImportBackup(f);
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-          )}
 
           {/* Action Bar: Search & Add New */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2635,7 +2773,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           storeId={loggedInStore.id}
           authToken={staffToken || ''}
           onAdsChanged={() => {
-            loadProducts(loggedInStore.id);
             onAdsChanged?.();
           }}
         />

@@ -91,6 +91,7 @@ interface VideoAdInterstitialModalProps {
   videos: AdVideoRecord[];
   skipDelaySeconds: 5 | 10;
   contextLabel?: string;
+  onVideoShown?: (video: AdVideoRecord) => void;
   onComplete: () => void;
 }
 
@@ -99,6 +100,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   videos,
   skipDelaySeconds,
   contextLabel = 'Sponsor Smart Baby Assistant',
+  onVideoShown,
   onComplete,
 }) => {
   const { language, t } = useI18n();
@@ -106,6 +108,8 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const completedRef = useRef(false);
   const mutedRef = useRef(false);
+  const failedKeysRef = useRef<Record<string, boolean>>({});
+  const lastRecordedSlotRef = useRef<string>('');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState<number>(skipDelaySeconds);
   const [muted, setMuted] = useState(false);
@@ -115,9 +119,18 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     'portrait',
   );
 
-  const handleSafeComplete = useCallback(() => {
+  const handleSkipClick = useCallback(() => {
     if (completedRef.current) return;
     completedRef.current = true;
+    const vid = videoRef.current;
+    if (vid) {
+      try {
+        vid.pause();
+        vid.currentTime = 0;
+      } catch {
+        // Ignore media teardown errors
+      }
+    }
     onComplete();
   }, [onComplete]);
 
@@ -128,6 +141,8 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     }
     completedRef.current = false;
     mutedRef.current = false;
+    failedKeysRef.current = {};
+    lastRecordedSlotRef.current = '';
     setCurrentIndex(0);
     setSecondsLeft(skipDelaySeconds);
     setMuted(false);
@@ -136,18 +151,22 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     setVideoOrientation('portrait');
   }, [open, skipDelaySeconds]);
 
-  // Countdown runs for skipDelaySeconds (e.g. 5..4..3..2..1..0) to unlock Skip button only.
-  // When secondsLeft reaches 0, video MUST keep playing until user taps Skip or video ends.
+  // Countdown runs ONLY to unlock the Skip button (never pauses, stops, resets, or closes the video).
   useEffect(() => {
     if (!open || videos.length === 0) return;
-    if (secondsLeft <= 0) return;
 
     const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [open, videos.length, secondsLeft]);
+  }, [open, videos.length, skipDelaySeconds]);
 
   const activeVideo =
     videos.length > 0 && currentIndex < videos.length ? videos[currentIndex] : null;
@@ -182,6 +201,42 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     }
   }, [open, activeVideoUrl]);
 
+  const handleVideoEnded = useCallback(() => {
+    if (completedRef.current || videos.length === 0) return;
+
+    // Advance across playable videos and wrap back to video #1 continuously until Skip is clicked
+    for (let step = 1; step <= videos.length; step += 1) {
+      const candidateIdx = (currentIndex + step) % videos.length;
+      const candidate = videos[candidateIdx];
+      if (!failedKeysRef.current[`${candidate.id}::${candidate.videoUrl}`]) {
+        if (candidateIdx === currentIndex) {
+          const vid = videoRef.current;
+          if (vid) {
+            try {
+              vid.currentTime = 0;
+            } catch {
+              // Ignore seek errors on unseekable streams
+            }
+            void attemptPlayback();
+          }
+        } else {
+          setCurrentIndex(candidateIdx);
+        }
+        return;
+      }
+    }
+
+    const vid = videoRef.current;
+    if (vid) {
+      try {
+        vid.currentTime = 0;
+      } catch {
+        // Ignore seek errors
+      }
+      void attemptPlayback();
+    }
+  }, [videos, currentIndex, attemptPlayback]);
+
   useEffect(() => {
     if (!open || !activeVideoId || !activeVideoUrl) return;
     setVideoLoadFailed(false);
@@ -189,9 +244,60 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     void attemptPlayback();
   }, [open, activeVideoId, activeVideoUrl, attemptPlayback]);
 
+  const canSkip = secondsLeft <= 0 || videoLoadFailed;
+
+  // Guard: when Skip button unlocks (secondsLeft hits 0), keep video playing uninterrupted
+  useEffect(() => {
+    if (!open || !canSkip || completedRef.current || videoLoadFailed) return;
+    const vid = videoRef.current;
+    if (vid && vid.paused && !vid.ended) {
+      void attemptPlayback();
+    }
+  }, [open, canSkip, videoLoadFailed, attemptPlayback]);
+
+  // Playback watchdog: recover automatically if mobile browser pauses/stalls or stops on last frame
+  useEffect(() => {
+    if (!open || videoLoadFailed || videos.length === 0) return;
+    let nearEndTicks = 0;
+
+    const watchdog = window.setInterval(() => {
+      const vid = videoRef.current;
+      if (!vid || completedRef.current) return;
+
+      if (vid.ended) {
+        nearEndTicks = 0;
+        handleVideoEnded();
+        return;
+      }
+
+      if (
+        Number.isFinite(vid.duration) &&
+        vid.duration > 0.5 &&
+        vid.currentTime >= vid.duration - 0.12
+      ) {
+        nearEndTicks += 1;
+        if (nearEndTicks >= 2) {
+          nearEndTicks = 0;
+          handleVideoEnded();
+          return;
+        }
+      } else {
+        nearEndTicks = 0;
+      }
+
+      if (vid.paused && vid.readyState >= 2) {
+        void attemptPlayback();
+      }
+    }, 350);
+
+    return () => window.clearInterval(watchdog);
+  }, [open, videoLoadFailed, videos.length, attemptPlayback, handleVideoEnded]);
+
   if (!open || !activeVideo) return null;
 
-  const canSkip = secondsLeft <= 0 || videoLoadFailed;
+  const playableVideoCount = videos.filter(
+    (v) => !failedKeysRef.current[`${v.id}::${v.videoUrl}`]
+  ).length;
 
   const toggleSound = () => {
     const nextMuted = !muted;
@@ -206,21 +312,21 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
     }
   };
 
-  const handleVideoEnded = () => {
-    if (currentIndex + 1 < videos.length) {
-      setCurrentIndex((prev) => prev + 1);
-      return;
-    }
-    // Only close automatically once the entire video / playlist has truly finished playing
-    handleSafeComplete();
-  };
-
   const handleVideoError = () => {
-    if (currentIndex + 1 < videos.length) {
-      setCurrentIndex((prev) => prev + 1);
-      return;
+    const brokenKey = `${activeVideo.id}::${activeVideo.videoUrl}`;
+    const nextFailed = { ...failedKeysRef.current, [brokenKey]: true };
+    failedKeysRef.current = nextFailed;
+
+    for (let step = 1; step <= videos.length; step += 1) {
+      const candidateIdx = (currentIndex + step) % videos.length;
+      const candidate = videos[candidateIdx];
+      if (!nextFailed[`${candidate.id}::${candidate.videoUrl}`]) {
+        setCurrentIndex(candidateIdx);
+        return;
+      }
     }
-    // Never trap the user on an unplayable video URL
+
+    // Never trap the user if every video URL fails to load
     setVideoLoadFailed(true);
   };
 
@@ -251,9 +357,27 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
             playsInline
             preload="auto"
             muted={muted}
-            loop={false}
+            loop={playableVideoCount <= 1}
+            onLoadedData={() => {
+              if (videoRef.current?.paused && !videoRef.current.ended) {
+                void attemptPlayback();
+              }
+            }}
             onCanPlay={() => {
               if (videoRef.current?.paused && !videoRef.current.ended) {
+                void attemptPlayback();
+              }
+            }}
+            onPlay={() => {
+              const slotTag = `${currentIndex}::${activeVideo.id}`;
+              if (lastRecordedSlotRef.current !== slotTag) {
+                lastRecordedSlotRef.current = slotTag;
+                onVideoShown?.(activeVideo);
+              }
+            }}
+            onStalled={() => {
+              const vid = videoRef.current;
+              if (vid && open && !completedRef.current && !videoLoadFailed && !vid.ended && vid.readyState >= 2) {
                 void attemptPlayback();
               }
             }}
@@ -285,7 +409,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
             <p className="text-sm font-semibold">{ui.loadFail}</p>
             <button
               type="button"
-              onClick={handleSafeComplete}
+              onClick={handleSkipClick}
               className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
             >
               {ui.continueShopping}
@@ -323,7 +447,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
             {canSkip ? (
               <button
                 type="button"
-                onClick={handleSafeComplete}
+                onClick={handleSkipClick}
                 className="min-h-[44px] px-4 sm:px-5 py-1.5 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.04] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm 2xl:text-base inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_18px_rgba(253,230,138,0.45)] btn-pastel-spring whitespace-nowrap"
               >
                 <span>{t('ad.skipNow')}</span>
@@ -331,7 +455,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
               </button>
             ) : (
               <div
-                aria-live="polite"
+                aria-live="off"
                 className="min-h-[44px] px-3.5 sm:px-4 py-1.5 rounded-full bg-slate-900/85 border border-white/25 text-white/95 font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 tabular-nums backdrop-blur-md whitespace-nowrap"
               >
                 <span>{ui.skipCountdown(secondsLeft)}</span>

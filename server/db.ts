@@ -2,26 +2,29 @@ import crypto from 'crypto';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
-import type {
-  AdBannerRecord,
-  AdOwnerType,
-  AdVideoRecord,
-  BrandSalesRow,
-  BrandSalesSummary,
-  CategorySlug,
-  DiscountType,
-  HomeAdsPayload,
-  OrderHistoryPeriod,
-  OrderStatus,
-  PriceTier,
-  ProductRecord,
-  ReportDateFilter,
-  SalesOrderItemRecord,
-  SalesOrderRecord,
-  StoreAdminRecord,
-  StorePublicInfo,
-  SubscriptionPlanId,
+import {
+  MAX_AD_BRANDS,
+  type AdBannerRecord,
+  type AdBrandCampaignSummary,
+  type AdOwnerType,
+  type AdVideoRecord,
+  type BrandSalesRow,
+  type BrandSalesSummary,
+  type CategorySlug,
+  type DiscountType,
+  type HomeAdsPayload,
+  type OrderHistoryPeriod,
+  type OrderStatus,
+  type PriceTier,
+  type ProductRecord,
+  type ReportDateFilter,
+  type SalesOrderItemRecord,
+  type SalesOrderRecord,
+  type StoreAdminRecord,
+  type StorePublicInfo,
+  type SubscriptionPlanId,
 } from '../src/types.ts';
+import { interleaveAdsFairlyByBrand, normalizeAdBrandKey } from '../src/utils/adBrandUtils.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -215,7 +218,10 @@ export function initDatabase(): void {
     db.exec(`ALTER TABLE product_specs ADD COLUMN competitor_price_note TEXT NOT NULL DEFAULT '';`);
   }
 
-  // Safe incremental column upgrades on ad_videos and ad_banners tables for brand ad duration
+  // Safe incremental column upgrades on ad_videos and ad_banners tables for brand ad duration & multi-brand
+  if (!hasColumn('ad_videos', 'brand_key')) {
+    db.exec(`ALTER TABLE ad_videos ADD COLUMN brand_key TEXT NOT NULL DEFAULT 'default';`);
+  }
   if (!hasColumn('ad_videos', 'brand_name')) {
     db.exec(`ALTER TABLE ad_videos ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
   }
@@ -225,7 +231,15 @@ export function initDatabase(): void {
   if (!hasColumn('ad_videos', 'expires_at')) {
     db.exec(`ALTER TABLE ad_videos ADD COLUMN expires_at TEXT;`);
   }
+  db.exec(`DROP INDEX IF EXISTS idx_ad_videos_slot;`);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_videos_brand_slot
+      ON ad_videos(owner_type, COALESCE(store_id, 0), brand_key, slot_number);
+  `);
 
+  if (!hasColumn('ad_banners', 'brand_key')) {
+    db.exec(`ALTER TABLE ad_banners ADD COLUMN brand_key TEXT NOT NULL DEFAULT 'default';`);
+  }
   if (!hasColumn('ad_banners', 'brand_name')) {
     db.exec(`ALTER TABLE ad_banners ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
   }
@@ -235,6 +249,28 @@ export function initDatabase(): void {
   if (!hasColumn('ad_banners', 'expires_at')) {
     db.exec(`ALTER TABLE ad_banners ADD COLUMN expires_at TEXT;`);
   }
+  db.exec(`DROP INDEX IF EXISTS idx_ad_banners_slot;`);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_banners_brand_slot
+      ON ad_banners(owner_type, COALESCE(store_id, 0), brand_key, slot_number);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ad_brand_campaigns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      store_id INTEGER,
+      brand_key TEXT NOT NULL,
+      brand_name TEXT NOT NULL DEFAULT '',
+      package_months INTEGER NOT NULL DEFAULT 3,
+      expires_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_brand_campaigns_key
+      ON ad_brand_campaigns(owner_type, COALESCE(store_id, 0), brand_key);
+  `);
 
   // Safe incremental column upgrades on store_inventory for product pricing & discounts
   if (!hasColumn('store_inventory', 'original_price')) {
@@ -375,11 +411,12 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    -- 8. Video Iklan Berbayar (10 slot per toko atau per pengembang)
+    -- 8. Video Iklan Berbayar (10 slot per brand, maks 10 brand per toko/pengembang)
     CREATE TABLE IF NOT EXISTS ad_videos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
       store_id INTEGER,
+      brand_key TEXT NOT NULL DEFAULT 'default',
       slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
       title TEXT NOT NULL DEFAULT '',
       file_name TEXT NOT NULL,
@@ -394,14 +431,12 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_videos_slot
-      ON ad_videos(owner_type, COALESCE(store_id, 0), slot_number);
-
-    -- 9. Gambar Banner Iklan Berbayar (10 slot per toko atau per pengembang)
+    -- 9. Gambar Banner Iklan Berbayar (10 slot per brand, maks 10 brand per toko/pengembang)
     CREATE TABLE IF NOT EXISTS ad_banners (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
       store_id INTEGER,
+      brand_key TEXT NOT NULL DEFAULT 'default',
       slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
@@ -414,8 +449,22 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_banners_slot
-      ON ad_banners(owner_type, COALESCE(store_id, 0), slot_number);
+    -- 9b. Daftar Campaign Brand Iklan Berbayar (maks 10 brand aktif bersamaan)
+    CREATE TABLE IF NOT EXISTS ad_brand_campaigns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      store_id INTEGER,
+      brand_key TEXT NOT NULL,
+      brand_name TEXT NOT NULL DEFAULT '',
+      package_months INTEGER NOT NULL DEFAULT 3,
+      expires_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_brand_campaigns_key
+      ON ad_brand_campaigns(owner_type, COALESCE(store_id, 0), brand_key);
     CREATE INDEX IF NOT EXISTS idx_products_store_cat ON products(store_id, category_slug);
     CREATE INDEX IF NOT EXISTS idx_history_store_created ON search_comparison_history(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ratings_store_created ON customer_ratings(store_id, created_at);
@@ -1890,10 +1939,280 @@ export function purgeExpiredAds(): number {
     for (const b of expiredBanners) {
       delBan.run(b.id);
     }
+    if (tableExists('ad_brand_campaigns')) {
+      db.prepare(
+        `DELETE FROM ad_brand_campaigns
+         WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
+      ).run(nowIso);
+    }
   });
   runDelete();
 
   return expiredVideos.length + expiredBanners.length;
+}
+
+function getDistinctActiveAdBrandKeys(
+  ownerType: 'store' | 'developer',
+  storeId: number | null
+): Set<string> {
+  const keys = new Set<string>();
+  const scopeId = ownerType === 'store' ? storeId : null;
+  const vRows = (
+    ownerType === 'store'
+      ? db.prepare(`SELECT DISTINCT brand_key FROM ad_videos WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
+      : db.prepare(`SELECT DISTINCT brand_key FROM ad_videos WHERE owner_type = 'developer'`).all()
+  ) as Array<{ brand_key: string }>;
+  for (const r of vRows) keys.add(normalizeAdBrandKey(r.brand_key));
+
+  const bRows = (
+    ownerType === 'store'
+      ? db.prepare(`SELECT DISTINCT brand_key FROM ad_banners WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
+      : db.prepare(`SELECT DISTINCT brand_key FROM ad_banners WHERE owner_type = 'developer'`).all()
+  ) as Array<{ brand_key: string }>;
+  for (const r of bRows) keys.add(normalizeAdBrandKey(r.brand_key));
+
+  if (tableExists('ad_brand_campaigns')) {
+    const cRows = (
+      ownerType === 'store'
+        ? db.prepare(`SELECT DISTINCT brand_key FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
+        : db.prepare(`SELECT DISTINCT brand_key FROM ad_brand_campaigns WHERE owner_type = 'developer'`).all()
+    ) as Array<{ brand_key: string }>;
+    for (const r of cRows) keys.add(normalizeAdBrandKey(r.brand_key));
+  }
+  return keys;
+}
+
+function assertAdBrandLimitAvailable(
+  ownerType: 'store' | 'developer',
+  storeId: number | null,
+  brandKey: string
+): void {
+  const existingKeys = getDistinctActiveAdBrandKeys(ownerType, storeId);
+  if (!existingKeys.has(brandKey) && existingKeys.size >= MAX_AD_BRANDS) {
+    throw new Error(`Maksimal ${MAX_AD_BRANDS} brand iklan aktif bersamaan telah tercapai.`);
+  }
+}
+
+export function listAdBrandCampaigns(
+  ownerType: 'store' | 'developer',
+  storeId: number | null
+): AdBrandCampaignSummary[] {
+  purgeExpiredAds();
+  const scopeId = ownerType === 'store' ? storeId : null;
+  const videos = listAdVideos(ownerType, scopeId);
+  const banners = listAdBanners(ownerType, scopeId);
+
+  const map = new Map<string, AdBrandCampaignSummary>();
+  if (tableExists('ad_brand_campaigns')) {
+    const cRows = (
+      ownerType === 'store'
+        ? db
+            .prepare(
+              `SELECT * FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC`
+            )
+            .all(scopeId)
+        : db
+            .prepare(
+              `SELECT * FROM ad_brand_campaigns WHERE owner_type = 'developer' ORDER BY updated_at ASC`
+            )
+            .all()
+    ) as Array<any>;
+    for (const c of cRows) {
+      const k = normalizeAdBrandKey(c.brand_key, c.brand_name);
+      map.set(k, {
+        brandKey: k,
+        brandName: c.brand_name || '',
+        packageMonths: normalizeAdPackageMonths(c.package_months),
+        expiresAt: c.expires_at || null,
+        videoCount: 0,
+        bannerCount: 0,
+        updatedAt: c.updated_at || new Date().toISOString(),
+      });
+    }
+  }
+
+  for (const v of videos) {
+    const k = normalizeAdBrandKey(v.brandKey, v.brandName);
+    const prev = map.get(k);
+    map.set(k, {
+      brandKey: k,
+      brandName: (v.brandName || prev?.brandName || '').trim(),
+      packageMonths: normalizeAdPackageMonths(v.packageMonths ?? prev?.packageMonths),
+      expiresAt: v.expiresAt ?? prev?.expiresAt ?? null,
+      videoCount: (prev?.videoCount || 0) + 1,
+      bannerCount: prev?.bannerCount || 0,
+      updatedAt: prev?.updatedAt && prev.updatedAt > v.updatedAt ? prev.updatedAt : v.updatedAt,
+    });
+  }
+
+  for (const b of banners) {
+    const k = normalizeAdBrandKey(b.brandKey, b.brandName);
+    const prev = map.get(k);
+    map.set(k, {
+      brandKey: k,
+      brandName: (b.brandName || prev?.brandName || '').trim(),
+      packageMonths: normalizeAdPackageMonths(b.packageMonths ?? prev?.packageMonths),
+      expiresAt: b.expiresAt ?? prev?.expiresAt ?? null,
+      videoCount: prev?.videoCount || 0,
+      bannerCount: (prev?.bannerCount || 0) + 1,
+      updatedAt: prev?.updatedAt && prev.updatedAt > b.updatedAt ? prev.updatedAt : b.updatedAt,
+    });
+  }
+
+  return Array.from(map.values()).slice(0, MAX_AD_BRANDS);
+}
+
+export function upsertAdBrandCampaign(input: {
+  ownerType: 'store' | 'developer';
+  storeId: number | null;
+  brandKey?: string;
+  brandName: string;
+  packageMonths?: number;
+  expiresAt?: string | null;
+}): AdBrandCampaignSummary {
+  const scopeId = input.ownerType === 'store' ? input.storeId : null;
+  const brandName = String(input.brandName || '').trim().slice(0, 80);
+  if (!brandName) {
+    throw new Error('Nama brand wajib diisi terlebih dahulu.');
+  }
+  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
+  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
+
+  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
+  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
+
+  const tx = db.transaction(() => {
+    const existing = (
+      input.ownerType === 'store'
+        ? db
+            .prepare(
+              `SELECT id FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
+            )
+            .get(scopeId, brandKey)
+        : db
+            .prepare(
+              `SELECT id FROM ad_brand_campaigns WHERE owner_type = 'developer' AND brand_key = ?`
+            )
+            .get(brandKey)
+    ) as { id: number } | undefined;
+
+    if (existing) {
+      db.prepare(
+        `UPDATE ad_brand_campaigns
+         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(brandName, packageMonths, expiresAt, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO ad_brand_campaigns (
+           owner_type, store_id, brand_key, brand_name, package_months, expires_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(input.ownerType, scopeId, brandKey, brandName, packageMonths, expiresAt);
+    }
+
+    if (input.ownerType === 'store') {
+      db.prepare(
+        `UPDATE ad_videos
+         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
+         WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
+      ).run(brandName, packageMonths, expiresAt, scopeId, brandKey);
+      db.prepare(
+        `UPDATE ad_banners
+         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
+         WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
+      ).run(brandName, packageMonths, expiresAt, scopeId, brandKey);
+    } else {
+      db.prepare(
+        `UPDATE ad_videos
+         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
+         WHERE owner_type = 'developer' AND brand_key = ?`
+      ).run(brandName, packageMonths, expiresAt, brandKey);
+      db.prepare(
+        `UPDATE ad_banners
+         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
+         WHERE owner_type = 'developer' AND brand_key = ?`
+      ).run(brandName, packageMonths, expiresAt, brandKey);
+    }
+  });
+  tx();
+
+  const list = listAdBrandCampaigns(input.ownerType, scopeId);
+  return (
+    list.find((c) => c.brandKey === brandKey) || {
+      brandKey,
+      brandName,
+      packageMonths,
+      expiresAt,
+      videoCount: 0,
+      bannerCount: 0,
+      updatedAt: new Date().toISOString(),
+    }
+  );
+}
+
+export function deleteAdBrandCampaign(
+  ownerType: 'store' | 'developer',
+  storeId: number | null,
+  rawBrandKey: string
+): boolean {
+  const scopeId = ownerType === 'store' ? storeId : null;
+  const brandKey = normalizeAdBrandKey(rawBrandKey);
+
+  const videos = (
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
+          )
+          .all(scopeId, brandKey)
+      : db
+          .prepare(`SELECT file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ?`)
+          .all(brandKey)
+  ) as Array<{ file_name: string }>;
+
+  const banners = (
+    ownerType === 'store'
+      ? db
+          .prepare(
+            `SELECT file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
+          )
+          .all(scopeId, brandKey)
+      : db
+          .prepare(`SELECT file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ?`)
+          .all(brandKey)
+  ) as Array<{ file_name: string }>;
+
+  for (const v of videos) removeVideoFileSilently(v.file_name);
+  for (const b of banners) removeBannerFileSilently(b.file_name);
+
+  let removed = false;
+  const tx = db.transaction(() => {
+    if (ownerType === 'store') {
+      const r1 = db
+        .prepare(`DELETE FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
+        .run(scopeId, brandKey);
+      const r2 = db
+        .prepare(`DELETE FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
+        .run(scopeId, brandKey);
+      const r3 = db
+        .prepare(`DELETE FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
+        .run(scopeId, brandKey);
+      removed = r1.changes > 0 || r2.changes > 0 || r3.changes > 0;
+    } else {
+      const r1 = db
+        .prepare(`DELETE FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ?`)
+        .run(brandKey);
+      const r2 = db
+        .prepare(`DELETE FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ?`)
+        .run(brandKey);
+      const r3 = db
+        .prepare(`DELETE FROM ad_brand_campaigns WHERE owner_type = 'developer' AND brand_key = ?`)
+        .run(brandKey);
+      removed = r1.changes > 0 || r2.changes > 0 || r3.changes > 0;
+    }
+  });
+  tx();
+  return removed;
 }
 
 function mapAdVideo(row: any): AdVideoRecord {
@@ -1901,6 +2220,7 @@ function mapAdVideo(row: any): AdVideoRecord {
     id: row.id,
     ownerType: row.owner_type,
     storeId: row.store_id ?? null,
+    brandKey: normalizeAdBrandKey(row.brand_key, row.brand_name),
     slotNumber: Number(row.slot_number),
     videoUrl: `/api/videos/${encodeURIComponent(row.file_name)}`,
     mimeType: row.mime_type,
@@ -1938,6 +2258,7 @@ function mapAdBanner(row: any): AdBannerRecord {
     id: row.id,
     ownerType: row.owner_type,
     storeId: row.store_id ?? null,
+    brandKey: normalizeAdBrandKey(row.brand_key, row.brand_name),
     slotNumber: Number(row.slot_number),
     imageUrl: `/api/banners/${encodeURIComponent(row.file_name)}`,
     mimeType: row.mime_type,
@@ -1959,12 +2280,12 @@ export function listAdBanners(
     ownerType === 'store'
       ? db
           .prepare(
-            `SELECT * FROM ad_banners WHERE owner_type = 'store' AND store_id = ? ORDER BY slot_number ASC`
+            `SELECT * FROM ad_banners WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC, slot_number ASC`
           )
           .all(storeId)
       : db
           .prepare(
-            `SELECT * FROM ad_banners WHERE owner_type = 'developer' ORDER BY slot_number ASC`
+            `SELECT * FROM ad_banners WHERE owner_type = 'developer' ORDER BY updated_at ASC, slot_number ASC`
           )
           .all();
   return rows.map(mapAdBanner);
@@ -1973,6 +2294,7 @@ export function listAdBanners(
 export function upsertAdBanner(input: {
   ownerType: 'store' | 'developer';
   storeId: number | null;
+  brandKey?: string;
   slotNumber: number;
   fileName: string;
   mimeType: string;
@@ -1985,19 +2307,21 @@ export function upsertAdBanner(input: {
   const packageMonths = normalizeAdPackageMonths(input.packageMonths);
   const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
   const brandName = (input.brandName || '').trim().slice(0, 80);
+  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
+  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
 
   const existing = (
     input.ownerType === 'store'
       ? db
           .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
           )
-          .get(scopeId, input.slotNumber)
+          .get(scopeId, brandKey, input.slotNumber)
       : db
           .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
           )
-          .get(input.slotNumber)
+          .get(brandKey, input.slotNumber)
   ) as { id: number; file_name: string } | undefined;
 
   if (existing) {
@@ -2023,13 +2347,14 @@ export function upsertAdBanner(input: {
   const info = db
     .prepare(
       `INSERT INTO ad_banners (
-         owner_type, store_id, slot_number, file_name, mime_type, file_size_bytes,
+         owner_type, store_id, brand_key, slot_number, file_name, mime_type, file_size_bytes,
          brand_name, package_months, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.ownerType,
       scopeId,
+      brandKey,
       input.slotNumber,
       input.fileName,
       input.mimeType,
@@ -2045,20 +2370,22 @@ export function upsertAdBanner(input: {
 export function deleteAdBannerSlot(
   ownerType: 'store' | 'developer',
   storeId: number | null,
-  slotNumber: number
+  slotNumber: number,
+  rawBrandKey?: string
 ): boolean {
+  const brandKey = normalizeAdBrandKey(rawBrandKey);
   const existing = (
     ownerType === 'store'
       ? db
           .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
           )
-          .get(storeId, slotNumber)
+          .get(storeId, brandKey, slotNumber)
       : db
           .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`
+            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
           )
-          .get(slotNumber)
+          .get(brandKey, slotNumber)
   ) as { id: number; file_name: string } | undefined;
 
   if (!existing) return false;
@@ -2076,12 +2403,12 @@ export function listAdVideos(
     ownerType === 'store'
       ? db
           .prepare(
-            `SELECT * FROM ad_videos WHERE owner_type = 'store' AND store_id = ? ORDER BY slot_number ASC`
+            `SELECT * FROM ad_videos WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC, slot_number ASC`
           )
           .all(storeId)
       : db
           .prepare(
-            `SELECT * FROM ad_videos WHERE owner_type = 'developer' ORDER BY slot_number ASC`
+            `SELECT * FROM ad_videos WHERE owner_type = 'developer' ORDER BY updated_at ASC, slot_number ASC`
           )
           .all();
   return rows.map(mapAdVideo);
@@ -2090,6 +2417,7 @@ export function listAdVideos(
 export function upsertAdVideo(input: {
   ownerType: 'store' | 'developer';
   storeId: number | null;
+  brandKey?: string;
   slotNumber: number;
   title: string;
   fileName: string;
@@ -2104,19 +2432,21 @@ export function upsertAdVideo(input: {
   const packageMonths = normalizeAdPackageMonths(input.packageMonths);
   const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
   const brandName = (input.brandName || '').trim().slice(0, 80);
+  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
+  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
 
   const existing = (
     input.ownerType === 'store'
       ? db
           .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
           )
-          .get(scopeId, input.slotNumber)
+          .get(scopeId, brandKey, input.slotNumber)
       : db
           .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
           )
-          .get(input.slotNumber)
+          .get(brandKey, input.slotNumber)
   ) as { id: number; file_name: string } | undefined;
 
   if (existing) {
@@ -2145,13 +2475,14 @@ export function upsertAdVideo(input: {
   const info = db
     .prepare(
       `INSERT INTO ad_videos (
-         owner_type, store_id, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes,
+         owner_type, store_id, brand_key, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes,
          brand_name, package_months, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.ownerType,
       scopeId,
+      brandKey,
       input.slotNumber,
       input.title,
       input.fileName,
@@ -2169,20 +2500,22 @@ export function upsertAdVideo(input: {
 export function deleteAdVideoSlot(
   ownerType: 'store' | 'developer',
   storeId: number | null,
-  slotNumber: number
+  slotNumber: number,
+  rawBrandKey?: string
 ): boolean {
+  const brandKey = normalizeAdBrandKey(rawBrandKey);
   const existing = (
     ownerType === 'store'
       ? db
           .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND slot_number = ?`
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
           )
-          .get(storeId, slotNumber)
+          .get(storeId, brandKey, slotNumber)
       : db
           .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`
+            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
           )
-          .get(slotNumber)
+          .get(brandKey, slotNumber)
   ) as { id: number; file_name: string } | undefined;
 
   if (!existing) return false;
@@ -2231,6 +2564,9 @@ export function getHomeAdVideos(storeId: number | null): HomeAdsPayload {
       banners: [],
     };
   }
+
+  chosenVideos = interleaveAdsFairlyByBrand(chosenVideos);
+  chosenBanners = interleaveAdsFairlyByBrand(chosenBanners);
 
   const topSlotVideos = chosenVideos.filter((v) => v.slotNumber <= 5);
   const bottomSlotVideos = chosenVideos.filter((v) => v.slotNumber >= 6);

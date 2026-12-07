@@ -784,50 +784,70 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
 
         {/* 3. Paket Toko Terdaftar */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="font-display text-sm font-extrabold text-[#0369A1] uppercase tracking-wide flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4 text-[#0284C7]" />
-              {copy.sec3Title}
-            </h4>
-            {effectivePricing.storeDiscountType !== 'none' &&
-              effectivePricing.storeDiscountValue > 0 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
-                  <Sparkles className="w-3 h-3" />
-                  {copy.storePromoActive(
-                    effectivePricing.storeDiscountType === 'percent'
-                      ? `${effectivePricing.storeDiscountValue}%`
-                      : formatRupiah(effectivePricing.storeDiscountValue)
-                  )}
-                </span>
-              )}
-          </div>
+          {(() => {
+            const activeStorePromos = storePlanOptions.filter(
+              (p) => p.discountEnabled && p.price < p.basePrice
+            );
+            const promoBadgeText =
+              activeStorePromos.length === 1
+                ? activeStorePromos[0].discountType === 'percent'
+                  ? `${activeStorePromos[0].discountValue}%`
+                  : formatRupiah(activeStorePromos[0].discountAmount)
+                : activeStorePromos.length > 1
+                  ? `${activeStorePromos.length}x`
+                  : '';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-display text-sm font-extrabold text-[#0369A1] uppercase tracking-wide flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#0284C7]" />
+                  {copy.sec3Title}
+                </h4>
+                {activeStorePromos.length > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    <Sparkles className="w-3 h-3" />
+                    {copy.storePromoActive(promoBadgeText)}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             {storePlanOptions.map((plan) => {
               const selected = subscriptionPlan === plan.id;
-              const hasPromo = plan.price < plan.basePrice;
+              const hasPromo = plan.discountEnabled && plan.price < plan.basePrice;
+              const displayLabel = plan.hasCustomName
+                ? plan.label
+                : getPlanLabel(plan.id, plan.label);
               return (
                 <button
                   key={plan.id}
                   type="button"
                   onClick={() => setSubscriptionPlan(plan.id)}
-                  className={`text-left p-4 rounded-3xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[120px] btn-pastel-spring ${
+                  className={`text-left p-4 rounded-3xl border-2 transition-all cursor-pointer flex flex-col justify-between min-h-[126px] btn-pastel-spring ${
                     selected
                       ? 'border-[#38BDF8] bg-[#E0F2FE] ring-2 ring-[#BAE6FD]/70 shadow-sm'
                       : 'border-sky-200 bg-white hover:border-sky-300 hover:bg-[#F0F9FF]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display font-extrabold text-[#1E293B] text-base">
-                      {getPlanLabel(plan.id, plan.label)}
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-display font-extrabold text-[#1E293B] text-base leading-snug">
+                      {displayLabel}
                     </span>
                     {selected && <CheckCircle2 className="w-5 h-5 text-[#0284C7] shrink-0" />}
                   </div>
                   <div className="mt-2">
                     {hasPromo && (
-                      <p className="text-xs font-mono text-slate-400 line-through">
-                        {formatRupiah(plan.basePrice)}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                        <span className="text-xs font-mono text-slate-400 line-through">
+                          {formatRupiah(plan.basePrice)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                          {plan.discountType === 'percent'
+                            ? `-${plan.discountValue}%`
+                            : `-${formatRupiah(plan.discountAmount)}`}
+                        </span>
+                      </div>
                     )}
                     <p className="font-mono text-xl font-extrabold text-[#0369A1] tabular-nums">
                       {plan.priceLabel}
@@ -844,23 +864,33 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
 
         {/* 4. Paket Iklan Berbayar */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="font-display text-sm font-extrabold text-[#0369A1] uppercase tracking-wide flex items-center gap-1.5">
-              <Film className="w-4 h-4 text-[#0284C7]" />
-              {copy.sec4Title}
-            </h4>
-            {effectivePricing.adDiscountType !== 'none' &&
-              effectivePricing.adDiscountValue > 0 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] text-[11px] font-extrabold">
-                  <Tag className="w-3 h-3" />
-                  {copy.adPromoActive(
-                    effectivePricing.adDiscountType === 'percent'
-                      ? `${effectivePricing.adDiscountValue}%`
-                      : formatRupiah(effectivePricing.adDiscountValue)
-                  )}
-                </span>
-              )}
-          </div>
+          {(() => {
+            const activeAdPromos = adPlanOptions.filter(
+              (p) => p.discountEnabled && p.price < p.basePrice
+            );
+            const adBadgeText =
+              activeAdPromos.length === 1
+                ? activeAdPromos[0].discountType === 'percent'
+                  ? `${activeAdPromos[0].discountValue}%`
+                  : formatRupiah(activeAdPromos[0].discountAmount)
+                : activeAdPromos.length > 1
+                  ? `${activeAdPromos.length}x`
+                  : '';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-display text-sm font-extrabold text-[#0369A1] uppercase tracking-wide flex items-center gap-1.5">
+                  <Film className="w-4 h-4 text-[#0284C7]" />
+                  {copy.sec4Title}
+                </h4>
+                {activeAdPromos.length > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] text-[11px] font-extrabold">
+                    <Tag className="w-3 h-3" />
+                    {copy.adPromoActive(adBadgeText)}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <button
@@ -928,32 +958,44 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
               {adPlanOptions.map((plan) => {
                 const selected = adPlan === plan.id;
-                const hasPromo = plan.price < plan.basePrice;
+                const hasPromo = plan.discountEnabled && plan.price < plan.basePrice;
+                const displayAdLabel = plan.hasCustomName
+                  ? plan.label
+                  : getPlanLabel(plan.id, plan.label);
                 return (
                   <button
                     key={plan.id}
                     type="button"
                     onClick={() => setAdPlan(plan.id)}
-                    className={`text-left p-4 rounded-2xl border-2 transition-all cursor-pointer btn-pastel-spring ${
+                    className={`text-left p-4 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between btn-pastel-spring ${
                       selected
                         ? 'border-[#38BDF8] bg-[#F0F9FF] shadow-xs'
                         : 'border-sky-200 bg-white hover:border-sky-300'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-sm text-[#1E293B]">
-                        {getPlanLabel(plan.id, plan.label)}
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-display font-bold text-sm text-[#1E293B] leading-snug">
+                        {displayAdLabel}
                       </span>
-                      {selected && <CheckCircle2 className="w-4 h-4 text-[#0284C7]" />}
+                      {selected && <CheckCircle2 className="w-4 h-4 text-[#0284C7] shrink-0" />}
                     </div>
-                    {hasPromo && (
-                      <p className="text-[11px] font-mono text-slate-400 line-through mt-1">
-                        {formatRupiah(plan.basePrice)}
+                    <div className="mt-1.5">
+                      {hasPromo && (
+                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                          <span className="text-[11px] font-mono text-slate-400 line-through">
+                            {formatRupiah(plan.basePrice)}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                            {plan.discountType === 'percent'
+                              ? `-${plan.discountValue}%`
+                              : `-${formatRupiah(plan.discountAmount)}`}
+                          </span>
+                        </div>
+                      )}
+                      <p className="font-mono text-lg font-extrabold text-[#0369A1] tabular-nums">
+                        {plan.priceLabel}
                       </p>
-                    )}
-                    <p className="font-mono text-lg font-extrabold text-[#0369A1] tabular-nums mt-0.5">
-                      {plan.priceLabel}
-                    </p>
+                    </div>
                   </button>
                 );
               })}
@@ -1077,7 +1119,11 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
               <div className="space-y-2 text-xs sm:text-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#475569]">
-                    {copy.summaryStorePlan(getPlanLabel(selectedStorePlan.id, selectedStorePlan.label))}
+                    {copy.summaryStorePlan(
+                      selectedStorePlan.hasCustomName
+                        ? selectedStorePlan.label
+                        : getPlanLabel(selectedStorePlan.id, selectedStorePlan.label)
+                    )}
                   </span>
                   <span className="font-mono font-bold tabular-nums text-[#1E293B]">
                     {formatRupiah(selectedStorePlan.price)}
@@ -1087,7 +1133,9 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
                   <span className="text-[#475569]">
                     {copy.summaryAdLabel} (
                     {adMode === 'store' && selectedAdPlan
-                      ? copy.summaryAdStore(selectedAdPlan.months)
+                      ? selectedAdPlan.hasCustomName
+                        ? selectedAdPlan.label
+                        : copy.summaryAdStore(selectedAdPlan.months)
                       : adMode === 'developer'
                         ? copy.summaryAdDev
                         : copy.summaryAdNone}

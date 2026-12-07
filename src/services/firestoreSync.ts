@@ -18,6 +18,8 @@ import type {
   AdVideoRecord,
   CategorySlug,
   DiscountType,
+  PlanDiscountType,
+  PlanPackageConfig,
   PriceTier,
   PricingConfigRecord,
   ProductRecord,
@@ -31,7 +33,17 @@ import type {
   StoreRequestStatus,
   SubscriptionPlanId,
 } from '../types';
-import { DEFAULT_PRICING_CONFIG, getPlanMonths } from '../constants/categories';
+import {
+  DEFAULT_PRICING_CONFIG,
+  SUBSCRIPTION_PLANS,
+  AD_SUBSCRIPTION_PLANS,
+  ensureCompletePricingConfig,
+  getPlanMonths,
+} from '../constants/categories';
+import {
+  normalizeAdBrandKey,
+  resolveRecordBrandKey,
+} from '../utils/adBrandUtils';
 import {
   db,
   handleFirestoreError,
@@ -1270,7 +1282,8 @@ export async function upsertStoreAdInFirestore(
   if (!cleanUrl || cleanUrl.startsWith('blob:')) return;
 
   const slot = Math.min(10, Math.max(1, Math.round(Number(record.slotNumber) || 1)));
-  const adId = `store_${mediaKind}_${slot}`;
+  const bKey = resolveRecordBrandKey(record);
+  const adId = sanitizeId(`store_${bKey}_${mediaKind}_${slot}`, `store-ad-${slot}`);
   const path = `stores/${sid}/ads/${adId}`;
 
   try {
@@ -1294,6 +1307,7 @@ export async function upsertStoreAdInFirestore(
           ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
           : 0,
       fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
+      brandKey: clampString(bKey, 64),
       brandName: clampString(record.brandName || '', 80),
       packageMonths: Math.min(24, Math.max(1, Math.round(Number(record.packageMonths) || 3))),
       expiresAt: record.expiresAt ? clampString(record.expiresAt, 64) : null,
@@ -1308,18 +1322,52 @@ export async function upsertStoreAdInFirestore(
 export async function deleteStoreAdInFirestore(
   storeId: number,
   mediaKind: 'video' | 'banner',
-  slotNumber: number
+  slotNumber: number,
+  brandKey = 'default'
 ): Promise<void> {
   if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const slot = Math.min(10, Math.max(1, Math.round(Number(slotNumber) || 1)));
-  const adId = `store_${mediaKind}_${slot}`;
+  const bKey = normalizeAdBrandKey(brandKey);
+  const adId = sanitizeId(`store_${bKey}_${mediaKind}_${slot}`, `store-ad-${slot}`);
   const path = `stores/${sid}/ads/${adId}`;
   try {
     await deleteDoc(doc(db, 'stores', String(sid), 'ads', adId));
+    if (bKey === 'default') {
+      await deleteDoc(doc(db, 'stores', String(sid), 'ads', `store_${mediaKind}_${slot}`)).catch(
+        () => {}
+      );
+    }
   } catch (error) {
     handleOrFallback(error, OperationType.DELETE, path);
   }
+}
+
+export async function upsertStoreAdBrandSettingsInFirestore(
+  storeId: number,
+  videos: AdVideoRecord[],
+  banners: AdBannerRecord[],
+  fallbackStore?: StorePublicInfo | null
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  await Promise.all([
+    ...videos.map((v) => upsertStoreAdInFirestore(storeId, 'video', v, fallbackStore)),
+    ...banners.map((b) => upsertStoreAdInFirestore(storeId, 'banner', b, fallbackStore)),
+  ]);
+}
+
+export async function deleteStoreAdBrandInFirestore(
+  storeId: number,
+  brandKey: string,
+  videoSlots: number[],
+  bannerSlots: number[]
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const bKey = normalizeAdBrandKey(brandKey);
+  await Promise.all([
+    ...videoSlots.map((slot) => deleteStoreAdInFirestore(storeId, 'video', slot, bKey)),
+    ...bannerSlots.map((slot) => deleteStoreAdInFirestore(storeId, 'banner', slot, bKey)),
+  ]);
 }
 
 function splitAdsDocs(
@@ -1333,6 +1381,11 @@ function splitAdsDocs(
   for (const data of docs) {
     const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : null;
     if (isAdExpiredIso(expiresAt)) continue;
+    const brandName = typeof data.brandName === 'string' ? data.brandName : '';
+    const brandKey = normalizeAdBrandKey(
+      typeof data.brandKey === 'string' ? data.brandKey : undefined,
+      brandName
+    );
     const base = {
       id: String(data.id || ''),
       ownerType,
@@ -1340,7 +1393,8 @@ function splitAdsDocs(
       slotNumber: Number(data.slotNumber) || 1,
       mimeType: String(data.mimeType || ''),
       fileSizeBytes: Number(data.fileSizeBytes) || 0,
-      brandName: typeof data.brandName === 'string' ? data.brandName : '',
+      brandKey,
+      brandName,
       packageMonths: Number(data.packageMonths) || 3,
       expiresAt,
       createdAt: ensureIsoTimestamp(data.createdAt as string),
@@ -1360,8 +1414,8 @@ function splitAdsDocs(
     }
   }
 
-  videos.sort((a, b) => a.slotNumber - b.slotNumber);
-  banners.sort((a, b) => a.slotNumber - b.slotNumber);
+  videos.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber);
+  banners.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber);
   return { videos, banners };
 }
 
@@ -1423,7 +1477,8 @@ export async function upsertDeveloperAdInFirestore(
   if (!cleanUrl || cleanUrl.startsWith('blob:')) return;
 
   const slot = Math.min(10, Math.max(1, Math.round(Number(record.slotNumber) || 1)));
-  const adId = `dev_${mediaKind}_${slot}`;
+  const bKey = resolveRecordBrandKey(record);
+  const adId = sanitizeId(`dev_${bKey}_${mediaKind}_${slot}`, `dev-ad-${slot}`);
   const path = `developer_ads/${adId}`;
 
   try {
@@ -1445,6 +1500,7 @@ export async function upsertDeveloperAdInFirestore(
           ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
           : 0,
       fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
+      brandKey: clampString(bKey, 64),
       brandName: clampString(record.brandName || '', 80),
       packageMonths: Math.min(24, Math.max(1, Math.round(Number(record.packageMonths) || 3))),
       expiresAt: record.expiresAt ? clampString(record.expiresAt, 64) : null,
@@ -1458,17 +1514,46 @@ export async function upsertDeveloperAdInFirestore(
 
 export async function deleteDeveloperAdInFirestore(
   mediaKind: 'video' | 'banner',
-  slotNumber: number
+  slotNumber: number,
+  brandKey = 'default'
 ): Promise<void> {
   if (!isFirebaseConfigured) return;
   const slot = Math.min(10, Math.max(1, Math.round(Number(slotNumber) || 1)));
-  const adId = `dev_${mediaKind}_${slot}`;
+  const bKey = normalizeAdBrandKey(brandKey);
+  const adId = sanitizeId(`dev_${bKey}_${mediaKind}_${slot}`, `dev-ad-${slot}`);
   const path = `developer_ads/${adId}`;
   try {
     await deleteDoc(doc(db, 'developer_ads', adId));
+    if (bKey === 'default') {
+      await deleteDoc(doc(db, 'developer_ads', `dev_${mediaKind}_${slot}`)).catch(() => {});
+    }
   } catch (error) {
     handleOrFallback(error, OperationType.DELETE, path);
   }
+}
+
+export async function upsertDeveloperAdBrandSettingsInFirestore(
+  videos: AdVideoRecord[],
+  banners: AdBannerRecord[]
+): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  await Promise.all([
+    ...videos.map((v) => upsertDeveloperAdInFirestore('video', v)),
+    ...banners.map((b) => upsertDeveloperAdInFirestore('banner', b)),
+  ]);
+}
+
+export async function deleteDeveloperAdBrandInFirestore(
+  brandKey: string,
+  videoSlots: number[],
+  bannerSlots: number[]
+): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const bKey = normalizeAdBrandKey(brandKey);
+  await Promise.all([
+    ...videoSlots.map((slot) => deleteDeveloperAdInFirestore('video', slot, bKey)),
+    ...bannerSlots.map((slot) => deleteDeveloperAdInFirestore('banner', slot, bKey)),
+  ]);
 }
 
 export async function fetchDeveloperAdsFromFirestore(): Promise<{
@@ -1621,23 +1706,54 @@ function normalizePricingConfig(raw?: Record<string, unknown> | null): PricingCo
   const parseDiscountType = (v: unknown): DiscountType =>
     v === 'percent' || v === 'nominal' ? v : 'none';
 
-  return {
-    storePlans: {
-      '3_months': parsePrice(raw.store_plan_3, DEFAULT_PRICING_CONFIG.storePlans['3_months']),
-      '6_months': parsePrice(raw.store_plan_6, DEFAULT_PRICING_CONFIG.storePlans['6_months']),
-      '12_months': parsePrice(raw.store_plan_12, DEFAULT_PRICING_CONFIG.storePlans['12_months']),
-    },
-    adPlans: {
-      '3_months': parsePrice(raw.ad_plan_3, DEFAULT_PRICING_CONFIG.adPlans['3_months']),
-      '6_months': parsePrice(raw.ad_plan_6, DEFAULT_PRICING_CONFIG.adPlans['6_months']),
-      '12_months': parsePrice(raw.ad_plan_12, DEFAULT_PRICING_CONFIG.adPlans['12_months']),
-    },
+  const storePlans = {
+    '3_months': parsePrice(raw.store_plan_3, DEFAULT_PRICING_CONFIG.storePlans['3_months']),
+    '6_months': parsePrice(raw.store_plan_6, DEFAULT_PRICING_CONFIG.storePlans['6_months']),
+    '12_months': parsePrice(raw.store_plan_12, DEFAULT_PRICING_CONFIG.storePlans['12_months']),
+  };
+  const adPlans = {
+    '3_months': parsePrice(raw.ad_plan_3, DEFAULT_PRICING_CONFIG.adPlans['3_months']),
+    '6_months': parsePrice(raw.ad_plan_6, DEFAULT_PRICING_CONFIG.adPlans['6_months']),
+    '12_months': parsePrice(raw.ad_plan_12, DEFAULT_PRICING_CONFIG.adPlans['12_months']),
+  };
+
+  const parsePackageMap = (
+    rawMap: unknown,
+    defaults: Array<{ id: SubscriptionPlanId; label: string }>,
+    fallbackPrices: Record<SubscriptionPlanId, number>
+  ): Partial<Record<SubscriptionPlanId, PlanPackageConfig>> | undefined => {
+    if (!rawMap || typeof rawMap !== 'object') return undefined;
+    const obj = rawMap as Record<string, unknown>;
+    const out: Partial<Record<SubscriptionPlanId, PlanPackageConfig>> = {};
+    for (const def of defaults) {
+      const entry = obj[def.id];
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const rawName = String(item.name || '').trim().slice(0, 80);
+      const dType: PlanDiscountType = item.discount_type === 'nominal' ? 'nominal' : 'percent';
+      const rawVal = parsePrice(item.discount_value, 0);
+      out[def.id] = {
+        name: rawName || def.label,
+        price: parsePrice(item.price, fallbackPrices[def.id]),
+        discountEnabled: Boolean(item.discount_enabled),
+        discountType: dType,
+        discountValue: dType === 'percent' ? Math.min(100, rawVal) : rawVal,
+      };
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+
+  return ensureCompletePricingConfig({
+    storePlans,
+    adPlans,
+    storePlanPackages: parsePackageMap(raw.store_plan_details, SUBSCRIPTION_PLANS, storePlans) as PricingConfigRecord['storePlanPackages'],
+    adPlanPackages: parsePackageMap(raw.ad_plan_details, AD_SUBSCRIPTION_PLANS, adPlans) as PricingConfigRecord['adPlanPackages'],
     storeDiscountType: parseDiscountType(raw.store_discount_type),
     storeDiscountValue: parsePrice(raw.store_discount_value, 0),
     adDiscountType: parseDiscountType(raw.ad_discount_type),
     adDiscountValue: parsePrice(raw.ad_discount_value, 0),
     updatedAt: ensureIsoTimestamp(raw.updated_at as string),
-  };
+  });
 }
 
 export async function fetchPricingConfigFromFirestore(): Promise<PricingConfigRecord | null> {
@@ -1659,30 +1775,48 @@ export async function upsertPricingConfigInFirestore(
   if (!isFirebaseConfigured) {
     throw new Error('Firebase Firestore belum dikonfigurasi.');
   }
+  const normalized = ensureCompletePricingConfig(config);
   const now = new Date().toISOString();
+
+  const serializePkg = (pkg: PlanPackageConfig, fallbackName: string) => {
+    const price = Math.min(1_000_000_000, Math.max(0, Math.round(Number(pkg.price) || 0)));
+    const discountType: PlanDiscountType = pkg.discountType === 'nominal' ? 'nominal' : 'percent';
+    const rawVal = Math.max(0, Math.round(Number(pkg.discountValue) || 0));
+    const discountValue =
+      discountType === 'percent' ? Math.min(100, rawVal) : Math.min(1_000_000_000, rawVal);
+    return {
+      name: String(pkg.name || '').trim().slice(0, 80) || fallbackName,
+      price,
+      discount_enabled: Boolean(pkg.discountEnabled),
+      discount_type: discountType,
+      discount_value: discountValue,
+    };
+  };
+
+  const storeDetails = {
+    '3_months': serializePkg(normalized.storePlanPackages!['3_months'], SUBSCRIPTION_PLANS[0].label),
+    '6_months': serializePkg(normalized.storePlanPackages!['6_months'], SUBSCRIPTION_PLANS[1].label),
+    '12_months': serializePkg(normalized.storePlanPackages!['12_months'], SUBSCRIPTION_PLANS[2].label),
+  };
+  const adDetails = {
+    '3_months': serializePkg(normalized.adPlanPackages!['3_months'], AD_SUBSCRIPTION_PLANS[0].label),
+    '6_months': serializePkg(normalized.adPlanPackages!['6_months'], AD_SUBSCRIPTION_PLANS[1].label),
+    '12_months': serializePkg(normalized.adPlanPackages!['12_months'], AD_SUBSCRIPTION_PLANS[2].label),
+  };
+
   const payload = {
-    store_plan_3: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.storePlans['3_months']) || 0))),
-    store_plan_6: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.storePlans['6_months']) || 0))),
-    store_plan_12: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.storePlans['12_months']) || 0))),
-    ad_plan_3: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.adPlans['3_months']) || 0))),
-    ad_plan_6: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.adPlans['6_months']) || 0))),
-    ad_plan_12: Math.min(1_000_000_000, Math.max(0, Math.round(Number(config.adPlans['12_months']) || 0))),
-    store_discount_type:
-      config.storeDiscountType === 'percent' || config.storeDiscountType === 'nominal'
-        ? config.storeDiscountType
-        : 'none',
-    store_discount_value: Math.min(
-      1_000_000_000,
-      Math.max(0, Math.round(Number(config.storeDiscountValue) || 0))
-    ),
-    ad_discount_type:
-      config.adDiscountType === 'percent' || config.adDiscountType === 'nominal'
-        ? config.adDiscountType
-        : 'none',
-    ad_discount_value: Math.min(
-      1_000_000_000,
-      Math.max(0, Math.round(Number(config.adDiscountValue) || 0))
-    ),
+    store_plan_3: storeDetails['3_months'].price,
+    store_plan_6: storeDetails['6_months'].price,
+    store_plan_12: storeDetails['12_months'].price,
+    ad_plan_3: adDetails['3_months'].price,
+    ad_plan_6: adDetails['6_months'].price,
+    ad_plan_12: adDetails['12_months'].price,
+    store_plan_details: storeDetails,
+    ad_plan_details: adDetails,
+    store_discount_type: 'none' as const,
+    store_discount_value: 0,
+    ad_discount_type: 'none' as const,
+    ad_discount_value: 0,
     updated_at: now,
   };
 

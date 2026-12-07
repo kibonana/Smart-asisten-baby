@@ -1,10 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
+  AlertCircle,
   Calendar,
+  CheckCircle2,
   Film,
   Image as ImageIcon,
   Loader2,
+  Plus,
+  Save,
+  Sparkles,
   Tag,
   Trash2,
   Upload,
@@ -13,32 +17,53 @@ import {
 import { BRAND_AD_DURATION_OPTIONS } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
+import { isFirebaseConfigured } from '../services/firebase';
+import {
+  deleteDeveloperAdBrandInFirestore,
+  deleteDeveloperAdInFirestore,
+  deleteStoreAdBrandInFirestore,
+  deleteStoreAdInFirestore,
+  subscribeDeveloperAdsInFirestore,
+  subscribeStoreAdsInFirestore,
+  upsertDeveloperAdBrandSettingsInFirestore,
+  upsertDeveloperAdInFirestore,
+  upsertStoreAdBrandSettingsInFirestore,
+  upsertStoreAdInFirestore,
+} from '../services/firestoreSync';
 import {
   deleteDeviceAdBanner,
+  deleteDeviceAdBrandCampaign,
   deleteDeviceAdVideo,
   listDeviceAdBanners,
+  listDeviceAdBrandCampaigns,
   listDeviceAdVideos,
   saveDeviceAdBanner,
+  saveDeviceAdBrandCampaign,
   saveDeviceAdVideo,
 } from '../storage/deviceStoreDb';
 import {
   deleteDevAdBannerFromDevice,
+  deleteDevAdBrandCampaignFromDevice,
   deleteDevAdVideoFromDevice,
   loadDeveloperDeviceSnapshot,
   saveDevAdBannerToDevice,
+  saveDevAdBrandCampaignToDevice,
   saveDevAdVideoToDevice,
 } from '../storage/developerDeviceDb';
-import { isFirebaseConfigured } from '../services/firebase';
 import {
-  deleteDeveloperAdInFirestore,
-  deleteStoreAdInFirestore,
-  subscribeDeveloperAdsInFirestore,
-  subscribeStoreAdsInFirestore,
-  upsertDeveloperAdInFirestore,
-  upsertStoreAdInFirestore,
-} from '../services/firestoreSync';
+  MAX_AD_BRANDS,
+  type AdBannerRecord,
+  type AdBrandCampaignSummary,
+  type AdVideoRecord,
+} from '../types';
+import {
+  computeAdExpiryIsoClient,
+  makeNextDefaultBrandName,
+  normalizeAdBrandKey,
+  resolveRecordBrandKey,
+  summarizeAdBrandCampaigns,
+} from '../utils/adBrandUtils';
 import { dispatchLocalStoreSync } from '../utils/storeSync';
-import type { AdBannerRecord, AdVideoRecord } from '../types';
 
 interface VideoAdsManagerProps {
   title: string;
@@ -58,11 +83,9 @@ interface VideoAdsManagerProps {
   onAdsChanged?: () => void;
 }
 
-type AdMediaTab = 'video' | 'banner';
-type AdManagerStep = 'brand_setup' | 'upload_content';
-
 interface AdsCopy {
   errBrandRequired: string;
+  errMaxBrandsReached: (max: number) => string;
   errUnreadableDuration: string;
   errUnsupportedVideo: string;
   errLoadVideos: string;
@@ -82,6 +105,10 @@ interface AdsCopy {
   okBannerUploaded: (slot: number, brand: string, durLabel: string) => string;
   okBannerDeleted: (slot: number) => string;
   errBannerDelete: string;
+  okBrandSaved: (brand: string, durLabel: string, activeCount: number, max: number) => string;
+  errBrandSave: string;
+  okBrandDeleted: (brand: string) => string;
+  errBrandDelete: string;
   videoSlotEmpty: (slot: number) => string;
   videoSlotTitle: (slot: number) => string;
   videoActiveMeta: (secs: number, size: string) => string;
@@ -102,22 +129,14 @@ interface AdsCopy {
   uploadBanner: string;
   countVideo: string;
   countBanner: string;
-  step1Title: string;
-  step1Subtitle: string;
   brandLabel: string;
   brandPlaceholder: string;
   durationLabel: string;
   durationNoticePre: string;
   durationNoticePost: string;
-  viewActiveMaterials: (v: number, b: number) => string;
-  submitBtn: string;
-  changeBrandDuration: string;
-  brandPrefix: string;
-  notSet: string;
-  durationPrefix: string;
-  tabVideoLabel: (count: number) => string;
-  tabBannerLabel: (count: number) => string;
   loadingSlots: string;
+  videoSectionTitle: string;
+  videoSectionHint: string;
   videoInfoPre: string;
   videoInfoStrong1: string;
   videoInfoMid1: string;
@@ -133,14 +152,29 @@ interface AdsCopy {
   videoInfoRatio3: string;
   videoInfoPost: string;
   sec15Title: string;
-  sec15Hint: string;
   sec610Title: string;
-  sec610Hint: string;
+  multiBrandHeader: (count: number, max: number) => string;
+  multiBrandHint: string;
+  addNewBrandBtn: string;
+  newBrandDraftBadge: string;
+  deleteBrandBtn: string;
+  confirmDeleteBrandBtn: string;
+  cancelBtn: string;
+  saveBrandBtn: string;
+  savingBrandBtn: string;
+  saveFooterHint: string;
+  stepBadge1: string;
+  stepBadge2: string;
+  stepBadge3: string;
+  stepBadge4: string;
+  stepBadge5: string;
 }
 
 const ADS_COPY: Record<AppLanguage, AdsCopy> = {
   id: {
-    errBrandRequired: 'Nama brand wajib diisi terlebih dahulu.',
+    errBrandRequired: 'Nama brand wajib diisi terlebih dahulu sebelum upload atau simpan.',
+    errMaxBrandsReached: (max) =>
+      `Batas maksimal ${max} brand iklan aktif tercapai. Pilih salah satu brand yang ada untuk mengedit atau hapus brand lama terlebih dahulu.`,
     errUnreadableDuration: 'Durasi video tidak dapat dibaca.',
     errUnsupportedVideo: 'Format video tidak didukung browser. Gunakan MP4 atau WebM.',
     errLoadVideos: 'Gagal memuat video iklan.',
@@ -148,83 +182,89 @@ const ADS_COPY: Record<AppLanguage, AdsCopy> = {
     errLoadMedia: 'Gagal memuat media iklan.',
     errStoreNotBound: 'Toko belum terhubung di perangkat.',
     errVideoMaxSize: (slot) => `Video Baris ${slot}: Ukuran file maksimal 100 MB.`,
-    errVideoMaxDuration: () => 'Durasi video iklan maksimal adalah 3 menit!',
+    errVideoMaxDuration: () => 'Durasi video iklan maksimal adalah 3 menit (180 detik)!',
     errVideoSync: 'Gagal menyinkronkan video iklan ke server.',
     errVideoUpload: 'Gagal mengunggah video.',
     okVideoUploaded: (slot, brand, durLabel) =>
-      `Video Baris ${slot}${brand ? ` (${brand})` : ''} paket ${durLabel} berhasil diunggah dan langsung aktif sebagai iklan full-screen bersuara (mendukung 9:16, 16:9 & 1:1).`,
+      `Video Baris ${slot}${brand ? ` (${brand})` : ''} paket ${durLabel} langsung aktif dan siap diputar!`,
     okVideoDeleted: (slot) => `Video Baris ${slot} dihapus.`,
     errVideoDelete: 'Gagal menghapus video.',
     errBannerMaxSize: (slot) => `Banner Baris ${slot}: Ukuran gambar maksimal 15 MB.`,
     errBannerSync: 'Gagal menyinkronkan banner iklan ke server.',
     errBannerUpload: 'Gagal mengunggah gambar banner.',
     okBannerUploaded: (slot, brand, durLabel) =>
-      `Banner Baris ${slot}${brand ? ` (${brand})` : ''} paket ${durLabel} berhasil diunggah dan tampil di seluruh halaman konsumen.`,
+      `Banner Baris ${slot}${brand ? ` (${brand})` : ''} paket ${durLabel} langsung tampil di katalog konsumen!`,
     okBannerDeleted: (slot) => `Banner Baris ${slot} dihapus.`,
     errBannerDelete: 'Gagal menghapus banner.',
+    okBrandSaved: (brand, durLabel, activeCount, max) =>
+      `Settingan iklan brand "${brand}" (${durLabel}) berhasil disimpan! (${activeCount}/${max} brand aktif)`,
+    errBrandSave: 'Gagal menyimpan settingan iklan brand.',
+    okBrandDeleted: (brand) => `Kampanye iklan brand "${brand}" dihapus.`,
+    errBrandDelete: 'Gagal menghapus kampanye brand.',
     videoSlotEmpty: (slot) => `Baris Video ${slot} Kosong`,
     videoSlotTitle: (slot) => `Video Iklan Baris ${slot}`,
-    videoActiveMeta: (secs, size) =>
-      `Aktif (Full-Screen · Suara Otomatis) · ${secs} detik · ${size}`,
+    videoActiveMeta: (secs, size) => `Aktif · ${secs} detik · ${size}`,
     packageLabel: (durLabel) => `Paket ${durLabel}`,
     validUntil: (dateStr) => ` · Berlaku s/d ${dateStr}`,
-    videoSlotHint:
-      'Utama 1080×1920 px (9:16 Portrait Full-Screen), mendukung 16:9 & 1:1 · MP4/WebM maks 3 menit (180 detik).',
+    videoSlotHint: 'MP4/WebM maks 3 menit (180 detik) · 9:16, 16:9 atau 1:1.',
     uploading: 'Mengunggah...',
-    renewOrReplace: 'Perpanjang / Ganti',
+    renewOrReplace: 'Ganti Video',
     uploadVideo: 'Upload Video',
     deleteBtn: 'Hapus',
-    bannerSectionTitle: 'Baris 1–10 · Upload Gambar Banner Iklan',
-    bannerSectionHint: 'Otomatis tampil bergantian di seluruh halaman menu konsumen',
+    bannerSectionTitle: '10 Baris Upload Iklan Banner',
+    bannerSectionHint: 'Otomatis tampil bergantian di seluruh halaman konsumen',
     bannerAlt: (slot) => `Banner Iklan Baris ${slot}`,
     bannerSlotEmpty: (slot) => `Baris Banner ${slot} Kosong`,
     bannerSlotTitle: (slot) => `Banner Gambar Baris ${slot}`,
-    bannerActiveMeta: (size) => `Aktif di Semua Halaman Konsumen · ${size}`,
+    bannerActiveMeta: (size) => `Aktif di Semua Halaman · ${size}`,
     bannerSlotHint: 'Format JPG, PNG, atau WebP (disarankan rasio melebar 16:6 / 16:9).',
     uploadBanner: 'Upload Banner',
     countVideo: 'Video',
     countBanner: 'Banner',
-    step1Title: 'Data Brand & Durasi Iklan Berbayar',
-    step1Subtitle:
-      'Masukkan nama brand dan pilih masa tayang iklan sebelum masuk ke menu upload Iklan Video & Iklan Banner.',
     brandLabel: 'Nama Brand',
     brandPlaceholder: 'Contoh: Lactogen, Sweety, Cetaphil',
-    durationLabel: 'Durasi Iklan',
-    durationNoticePre: 'Konten iklan yang diunggah akan aktif selama ',
+    durationLabel: 'Durasi Berlangganan (Berapa Bulan)',
+    durationNoticePre: 'Konten iklan brand ini akan tayang aktif selama ',
     durationNoticePost:
-      '. Jika masa langganan brand berakhir dan tidak diperpanjang, iklan otomatis dihapus oleh sistem.',
-    viewActiveMaterials: (v, b) => `Lihat Materi Iklan Aktif (${v} Video · ${b} Banner)`,
-    submitBtn: 'Submit',
-    changeBrandDuration: 'Ubah Brand / Durasi',
-    brandPrefix: 'Brand:',
-    notSet: 'Belum diisi',
-    durationPrefix: 'Durasi Iklan:',
-    tabVideoLabel: (count) => `Iklan Video (${count}/10 Baris)`,
-    tabBannerLabel: (count) => `Iklan Banner (${count}/10 Baris)`,
+      '. Anda bisa menyimpan hingga 10 brand aktif berbeda secara bersamaan tanpa menimpa brand sebelumnya.',
     loadingSlots: 'Memuat slot iklan berbayar...',
+    videoSectionTitle: '10 Baris Upload Iklan Video',
+    videoSectionHint: 'Pratinjau langsung muncul seketika setelah upload baris 1–10',
     videoInfoPre: 'Video iklan diputar ',
     videoInfoStrong1: 'full-screen bersuara',
-    videoInfoMid1: ' sebanyak 2 kali pada alur konsumen: saat membuka Katalog (',
+    videoInfoMid1: ' saat konsumen masuk belanja & membuka Rincian Orderan (tombol ',
     videoInfoSkip1: 'Skip Iklan',
-    videoInfoMid2: ' setelah 5 detik) dan saat klik ',
+    videoInfoMid2: ' aktif setelah 5 detik tanpa menutup paksa video; atau saat ',
     videoInfoOrderBtn: 'Submit Order',
     videoInfoSkip2: 'Skip Iklan',
-    videoInfoMid3: ' setelah 10 detik). Rekomendasi utama: ',
-    videoInfoRatio1: '1080×1920 px (9:16 portrait)',
-    videoInfoMid4: ', mendukung ',
+    videoInfoMid3: ' setelah 10 detik). Mendukung ',
+    videoInfoRatio1: '9:16',
+    videoInfoMid4: ', ',
     videoInfoRatio2: '16:9',
-    videoInfoMid5: ' dan ',
+    videoInfoMid5: ' & ',
     videoInfoRatio3: '1:1',
-    videoInfoPost: ' tanpa terpotong.',
-    sec15Title: 'Baris 1–5 · Video Iklan Masuk Katalog & Order (9:16 / 16:9 / 1:1)',
-    sec15Hint:
-      'Diputar saat konsumen masuk Katalog (Skip 5 detik) & bergantian saat Submit Order',
-    sec610Title: 'Baris 6–10 · Video Iklan Tambahan & Submit Order (9:16 / 16:9 / 1:1)',
-    sec610Hint:
-      'Ikut antrean putar penuh bersuara saat Submit Order (Skip 10 detik) & rotasi Katalog',
+    videoInfoPost: '.',
+    sec15Title: 'Baris 1–5 · Video Utama',
+    sec610Title: 'Baris 6–10 · Video Tambahan',
+    multiBrandHeader: (count, max) => `Brand Iklan Aktif (${count}/${max} Brand)`,
+    multiBrandHint: 'Pilih brand di bawah untuk edit atau tambah brand baru hingga maksimal 10 brand.',
+    addNewBrandBtn: 'Tambah Brand Baru',
+    newBrandDraftBadge: 'Draft Brand Baru',
+    deleteBrandBtn: 'Hapus Brand Ini',
+    confirmDeleteBrandBtn: 'Konfirmasi Hapus Brand',
+    cancelBtn: 'Batal',
+    saveBrandBtn: 'Save Settingan Iklan',
+    savingBrandBtn: 'Menyimpan Settingan...',
+    saveFooterHint: 'Menyimpan nama brand, durasi langganan & seluruh video/banner brand aktif ini tanpa menimpa brand lain.',
+    stepBadge1: '1. Nama Brand',
+    stepBadge2: '2. Durasi Berlangganan',
+    stepBadge3: '3. 10 Baris Upload Iklan Video',
+    stepBadge4: '4. 10 Baris Upload Iklan Banner',
+    stepBadge5: '5. Simpan Settingan Iklan',
   },
   zh: {
-    errBrandRequired: '请先填写品牌名称。',
+    errBrandRequired: '请先填写品牌名称后再上传或保存。',
+    errMaxBrandsReached: (max) => `已达最多 ${max} 个同时在线广告品牌上限，请编辑现有品牌或先删除旧品牌。`,
     errUnreadableDuration: '无法读取视频时长。',
     errUnsupportedVideo: '浏览器不支持该视频格式，请使用 MP4 或 WebM。',
     errLoadVideos: '加载视频广告失败。',
@@ -232,244 +272,257 @@ const ADS_COPY: Record<AppLanguage, AdsCopy> = {
     errLoadMedia: '加载广告媒体失败。',
     errStoreNotBound: '设备尚未绑定门店。',
     errVideoMaxSize: (slot) => `第 ${slot} 行视频：文件大小不得超过 100 MB。`,
-    errVideoMaxDuration: (slot, secs) =>
-      `广告视频时长最长为 3 分钟（180 秒）！（第 ${slot} 行：${secs} 秒）`,
+    errVideoMaxDuration: (slot, secs) => `广告视频最长 3 分钟（180 秒）！（第 ${slot} 行：${secs} 秒）`,
     errVideoSync: '同步视频广告到服务器失败。',
     errVideoUpload: '上传视频失败。',
-    okVideoUploaded: (slot, brand, durLabel) =>
-      `第 ${slot} 行视频${brand ? `（${brand}）` : ''}（${durLabel}套餐）上传成功，已作为全屏有声广告上线（支持 9:16、16:9 与 1:1）。`,
+    okVideoUploaded: (slot, brand, durLabel) => `第 ${slot} 行视频${brand ? `（${brand}）` : ''}（${durLabel}）上传成功，已立即生效！`,
     okVideoDeleted: (slot) => `第 ${slot} 行视频已删除。`,
     errVideoDelete: '删除视频失败。',
-    errBannerMaxSize: (slot) => `第 ${slot} 行横幅：图片大小不得超过 15 MB。`,
+    errBannerMaxSize: (slot) => `第 ${slot} 行横幅：图片不得超过 15 MB。`,
     errBannerSync: '同步横幅广告到服务器失败。',
     errBannerUpload: '上传横幅图片失败。',
-    okBannerUploaded: (slot, brand, durLabel) =>
-      `第 ${slot} 行横幅${brand ? `（${brand}）` : ''}（${durLabel}套餐）上传成功，将在所有顾客页面轮播展示。`,
+    okBannerUploaded: (slot, brand, durLabel) => `第 ${slot} 行横幅${brand ? `（${brand}）` : ''}（${durLabel}）上传成功，已在顾客端轮播！`,
     okBannerDeleted: (slot) => `第 ${slot} 行横幅已删除。`,
     errBannerDelete: '删除横幅失败。',
+    okBrandSaved: (brand, durLabel, activeCount, max) => `品牌“${brand}”（${durLabel}）广告设置已保存！（${activeCount}/${max} 个品牌活跃）`,
+    errBrandSave: '保存品牌广告设置失败。',
+    okBrandDeleted: (brand) => `已删除品牌“${brand}”的广告活动。`,
+    errBrandDelete: '删除品牌广告活动失败。',
     videoSlotEmpty: (slot) => `第 ${slot} 行视频位空`,
     videoSlotTitle: (slot) => `第 ${slot} 行视频广告`,
-    videoActiveMeta: (secs, size) => `已激活（全屏 · 自动有声） · ${secs} 秒 · ${size}`,
+    videoActiveMeta: (secs, size) => `活跃 · ${secs} 秒 · ${size}`,
     packageLabel: (durLabel) => `${durLabel}套餐`,
     validUntil: (dateStr) => ` · 有效期至 ${dateStr}`,
-    videoSlotHint:
-      '推荐 1080×1920 像素（9:16 竖屏全屏），同时支持 16:9 与 1:1 · MP4/WebM 最长 3 分钟（180 秒）。',
+    videoSlotHint: 'MP4/WebM 最长 3 分钟（180 秒） · 支持 9:16、16:9 或 1:1。',
     uploading: '上传中...',
-    renewOrReplace: '续期 / 更换',
+    renewOrReplace: '更换视频',
     uploadVideo: '上传视频',
     deleteBtn: '删除',
-    bannerSectionTitle: '第 1–10 行 · 上传横幅广告图片',
-    bannerSectionHint: '在顾客菜单所有页面自动轮播展示',
+    bannerSectionTitle: '10 行横幅广告图片上传',
+    bannerSectionHint: '自动在顾客端所有页面轮播展示',
     bannerAlt: (slot) => `第 ${slot} 行横幅广告`,
     bannerSlotEmpty: (slot) => `第 ${slot} 行横幅位空`,
     bannerSlotTitle: (slot) => `第 ${slot} 行图片横幅`,
-    bannerActiveMeta: (size) => `已在所有顾客页面激活 · ${size}`,
-    bannerSlotHint: '支持 JPG、PNG 或 WebP 格式（建议宽屏比例 16:6 / 16:9）。',
+    bannerActiveMeta: (size) => `全页面活跃 · ${size}`,
+    bannerSlotHint: 'JPG、PNG 或 WebP 格式（建议 16:6 / 16:9 宽屏）。',
     uploadBanner: '上传横幅',
     countVideo: '视频',
     countBanner: '横幅',
-    step1Title: '品牌信息与付费广告时长',
-    step1Subtitle: '请先输入品牌名称并选择广告展示周期，然后进入视频广告与横幅广告上传菜单。',
     brandLabel: '品牌名称',
     brandPlaceholder: '例如：Lactogen、Sweety、Cetaphil',
-    durationLabel: '广告时长',
-    durationNoticePre: '上传的广告内容将持续展示 ',
-    durationNoticePost: '。若品牌订阅到期且未续费，系统将自动删除广告。',
-    viewActiveMaterials: (v, b) => `查看已生效广告素材（${v} 视频 · ${b} 横幅）`,
-    submitBtn: '下一步',
-    changeBrandDuration: '修改品牌 / 时长',
-    brandPrefix: '品牌：',
-    notSet: '未填写',
-    durationPrefix: '广告时长：',
-    tabVideoLabel: (count) => `视频广告（${count}/10 行）`,
-    tabBannerLabel: (count) => `横幅广告（${count}/10 行）`,
+    durationLabel: '订阅时长（月数）',
+    durationNoticePre: '该品牌广告内容将持续上线 ',
+    durationNoticePost: '。最多支持同时保存 10 个不同活跃品牌而互不覆盖。',
     loadingSlots: '正在加载付费广告位...',
-    videoInfoPre: '视频广告将在顾客购物流程中以',
+    videoSectionTitle: '10 行视频广告上传',
+    videoSectionHint: '第 1–10 行上传完成后立即显示预览',
+    videoInfoPre: '视频广告将在顾客进入购物和打开订单详情页时以',
     videoInfoStrong1: '全屏有声模式',
-    videoInfoMid1: '播放 2 次：进入商品目录时（5 秒后可点击',
+    videoInfoMid1: '播放（5 秒后可点',
     videoInfoSkip1: '跳过广告',
-    videoInfoMid2: '）以及点击',
+    videoInfoMid2: '，到点不强制关闭；提交订单时点击 ',
     videoInfoOrderBtn: '提交订单',
     videoInfoSkip2: '跳过广告',
-    videoInfoMid3: '时（10 秒后可跳过）。主要推荐：',
-    videoInfoRatio1: '1080×1920 px（9:16 竖屏）',
-    videoInfoMid4: '，同时支持 ',
+    videoInfoMid3: ' 10 秒可跳过）。支持 ',
+    videoInfoRatio1: '9:16',
+    videoInfoMid4: '、',
     videoInfoRatio2: '16:9',
-    videoInfoMid5: ' 和 ',
+    videoInfoMid5: ' 与 ',
     videoInfoRatio3: '1:1',
-    videoInfoPost: ' 无裁剪播放。',
-    sec15Title: '第 1–5 行 · 目录入口与下单视频广告（9:16 / 16:9 / 1:1）',
-    sec15Hint: '顾客进入目录时播放（5 秒可跳过）并在提交订单时轮流播放',
-    sec610Title: '第 6–10 行 · 附加视频广告与下单轮播（9:16 / 16:9 / 1:1）',
-    sec610Hint: '在提交订单时完整有声播放（10 秒可跳过）并参与目录轮播',
+    videoInfoPost: '。',
+    sec15Title: '第 1–5 行 · 主视频',
+    sec610Title: '第 6–10 行 · 附加视频',
+    multiBrandHeader: (count, max) => `活跃广告品牌（${count}/${max}）`,
+    multiBrandHint: '点击下方品牌进行编辑，或新增品牌（最多 10 个）。',
+    addNewBrandBtn: '新增品牌',
+    newBrandDraftBadge: '新品牌草稿',
+    deleteBrandBtn: '删除此品牌',
+    confirmDeleteBrandBtn: '确认删除品牌',
+    cancelBtn: '取消',
+    saveBrandBtn: 'Save 广告设置',
+    savingBrandBtn: '正在保存设置...',
+    saveFooterHint: '保存品牌名称、订阅时长与全部视频/横幅，不会覆盖其他已保存品牌。',
+    stepBadge1: '1. 品牌名称',
+    stepBadge2: '2. 订阅时长',
+    stepBadge3: '3. 10 行视频广告上传',
+    stepBadge4: '4. 10 行横幅广告上传',
+    stepBadge5: '5. 保存广告设置',
   },
   en: {
-    errBrandRequired: 'Brand name is required first.',
+    errBrandRequired: 'Brand name is required before uploading or saving.',
+    errMaxBrandsReached: (max) => `Maximum ${max} active ad brands reached. Edit an existing brand or delete an old one first.`,
     errUnreadableDuration: 'Unable to read video duration.',
     errUnsupportedVideo: 'Video format not supported by browser. Use MP4 or WebM.',
     errLoadVideos: 'Failed to load ad videos.',
     errLoadBanners: 'Failed to load ad banners.',
     errLoadMedia: 'Failed to load ad media.',
     errStoreNotBound: 'Store is not connected on this device.',
-    errVideoMaxSize: (slot) => `Video Slot ${slot}: Maximum file size is 100 MB.`,
-    errVideoMaxDuration: (slot, secs) =>
-      `Maximum ad video duration is 3 minutes (180s)! (Slot ${slot}: ${secs}s)`,
+    errVideoMaxSize: (slot) => `Video Row ${slot}: Maximum file size is 100 MB.`,
+    errVideoMaxDuration: (slot, secs) => `Max video ad duration is 3 minutes (180s)! (Row ${slot}: ${secs}s)`,
     errVideoSync: 'Failed to sync ad video to server.',
     errVideoUpload: 'Failed to upload video.',
-    okVideoUploaded: (slot, brand, durLabel) =>
-      `Video Slot ${slot}${brand ? ` (${brand})` : ''} (${durLabel} plan) uploaded and now live as a full-screen ad with sound (supports 9:16, 16:9 & 1:1).`,
-    okVideoDeleted: (slot) => `Video Slot ${slot} deleted.`,
+    okVideoUploaded: (slot, brand, durLabel) => `Video Row ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) uploaded and immediately live!`,
+    okVideoDeleted: (slot) => `Video Row ${slot} deleted.`,
     errVideoDelete: 'Failed to delete video.',
-    errBannerMaxSize: (slot) => `Banner Slot ${slot}: Maximum image size is 15 MB.`,
+    errBannerMaxSize: (slot) => `Banner Row ${slot}: Maximum image size is 15 MB.`,
     errBannerSync: 'Failed to sync ad banner to server.',
     errBannerUpload: 'Failed to upload banner image.',
-    okBannerUploaded: (slot, brand, durLabel) =>
-      `Banner Slot ${slot}${brand ? ` (${brand})` : ''} (${durLabel} plan) uploaded and live across all consumer pages.`,
-    okBannerDeleted: (slot) => `Banner Slot ${slot} deleted.`,
+    okBannerUploaded: (slot, brand, durLabel) => `Banner Row ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) uploaded and immediately live!`,
+    okBannerDeleted: (slot) => `Banner Row ${slot} deleted.`,
     errBannerDelete: 'Failed to delete banner.',
-    videoSlotEmpty: (slot) => `Video Slot ${slot} Empty`,
-    videoSlotTitle: (slot) => `Ad Video Slot ${slot}`,
-    videoActiveMeta: (secs, size) =>
-      `Active (Full-Screen · Auto Sound) · ${secs}s · ${size}`,
+    okBrandSaved: (brand, durLabel, activeCount, max) => `Ad settings for "${brand}" (${durLabel}) saved! (${activeCount}/${max} active brands)`,
+    errBrandSave: 'Failed to save brand ad settings.',
+    okBrandDeleted: (brand) => `Ad campaign for brand "${brand}" deleted.`,
+    errBrandDelete: 'Failed to delete brand campaign.',
+    videoSlotEmpty: (slot) => `Video Row ${slot} Empty`,
+    videoSlotTitle: (slot) => `Ad Video Row ${slot}`,
+    videoActiveMeta: (secs, size) => `Active · ${secs}s · ${size}`,
     packageLabel: (durLabel) => `${durLabel} Plan`,
     validUntil: (dateStr) => ` · Valid until ${dateStr}`,
-    videoSlotHint:
-      'Recommended 1080×1920 px (9:16 Portrait Full-Screen), supports 16:9 & 1:1 · MP4/WebM max 3 min (180s).',
+    videoSlotHint: 'MP4/WebM max 3 min (180s) · Supports 9:16, 16:9 or 1:1.',
     uploading: 'Uploading...',
-    renewOrReplace: 'Extend / Replace',
+    renewOrReplace: 'Replace Video',
     uploadVideo: 'Upload Video',
     deleteBtn: 'Delete',
-    bannerSectionTitle: 'Slots 1–10 · Upload Ad Banner Images',
-    bannerSectionHint: 'Automatically rotates across all consumer menu pages',
-    bannerAlt: (slot) => `Ad Banner Slot ${slot}`,
-    bannerSlotEmpty: (slot) => `Banner Slot ${slot} Empty`,
-    bannerSlotTitle: (slot) => `Image Banner Slot ${slot}`,
-    bannerActiveMeta: (size) => `Active on All Consumer Pages · ${size}`,
-    bannerSlotHint: 'JPG, PNG, or WebP format (recommended wide aspect ratio 16:6 / 16:9).',
+    bannerSectionTitle: '10 Rows Ad Banner Upload',
+    bannerSectionHint: 'Rotates automatically across all consumer pages',
+    bannerAlt: (slot) => `Ad Banner Row ${slot}`,
+    bannerSlotEmpty: (slot) => `Banner Row ${slot} Empty`,
+    bannerSlotTitle: (slot) => `Image Banner Row ${slot}`,
+    bannerActiveMeta: (size) => `Active Everywhere · ${size}`,
+    bannerSlotHint: 'JPG, PNG, or WebP (recommended wide ratio 16:6 / 16:9).',
     uploadBanner: 'Upload Banner',
     countVideo: 'Videos',
     countBanner: 'Banners',
-    step1Title: 'Brand Info & Paid Ad Duration',
-    step1Subtitle:
-      'Enter the brand name and choose the ad campaign duration before uploading Ad Videos & Banners.',
     brandLabel: 'Brand Name',
     brandPlaceholder: 'Example: Lactogen, Sweety, Cetaphil',
-    durationLabel: 'Ad Duration',
-    durationNoticePre: 'Uploaded ad content will stay active for ',
-    durationNoticePost:
-      '. If the brand subscription expires without renewal, ads are automatically removed by the system.',
-    viewActiveMaterials: (v, b) => `View Active Ad Media (${v} Videos · ${b} Banners)`,
-    submitBtn: 'Continue',
-    changeBrandDuration: 'Change Brand / Duration',
-    brandPrefix: 'Brand:',
-    notSet: 'Not set',
-    durationPrefix: 'Ad Duration:',
-    tabVideoLabel: (count) => `Ad Videos (${count}/10 Slots)`,
-    tabBannerLabel: (count) => `Ad Banners (${count}/10 Slots)`,
+    durationLabel: 'Subscription Duration (Months)',
+    durationNoticePre: 'Ads for this brand will stay active for ',
+    durationNoticePost: '. You can save up to 10 distinct active brands simultaneously without overwriting others.',
     loadingSlots: 'Loading paid ad slots...',
+    videoSectionTitle: '10 Rows Ad Video Upload',
+    videoSectionHint: 'Preview appears immediately after uploading rows 1–10',
     videoInfoPre: 'Ad videos play ',
     videoInfoStrong1: 'full-screen with sound',
-    videoInfoMid1: ' twice in the consumer flow: upon opening the Catalog (',
+    videoInfoMid1: ' when shoppers enter catalog & open Order Summary (',
     videoInfoSkip1: 'Skip Ad',
-    videoInfoMid2: ' after 5s) and on clicking ',
+    videoInfoMid2: ' enabled after 5s without auto-closing; or on ',
     videoInfoOrderBtn: 'Submit Order',
     videoInfoSkip2: 'Skip Ad',
-    videoInfoMid3: ' after 10s). Primary recommendation: ',
-    videoInfoRatio1: '1080×1920 px (9:16 portrait)',
-    videoInfoMid4: ', also supports ',
+    videoInfoMid3: ' after 10s). Supports ',
+    videoInfoRatio1: '9:16',
+    videoInfoMid4: ', ',
     videoInfoRatio2: '16:9',
-    videoInfoMid5: ' and ',
+    videoInfoMid5: ' & ',
     videoInfoRatio3: '1:1',
-    videoInfoPost: ' without cropping.',
-    sec15Title: 'Slots 1–5 · Catalog Entry & Order Ad Videos (9:16 / 16:9 / 1:1)',
-    sec15Hint: 'Played when consumers open Catalog (5s Skip) & rotated on Submit Order',
-    sec610Title: 'Slots 6–10 · Additional & Submit Order Ad Videos (9:16 / 16:9 / 1:1)',
-    sec610Hint: 'Queued full-screen with sound on Submit Order (10s Skip) & Catalog rotation',
+    videoInfoPost: '.',
+    sec15Title: 'Rows 1–5 · Primary Videos',
+    sec610Title: 'Rows 6–10 · Secondary Videos',
+    multiBrandHeader: (count, max) => `Active Ad Brands (${count}/${max} Brands)`,
+    multiBrandHint: 'Select a brand below to edit or add a new brand up to 10 simultaneously.',
+    addNewBrandBtn: 'Add New Brand',
+    newBrandDraftBadge: 'New Brand Draft',
+    deleteBrandBtn: 'Delete This Brand',
+    confirmDeleteBrandBtn: 'Confirm Delete Brand',
+    cancelBtn: 'Cancel',
+    saveBrandBtn: 'Save Ad Settings',
+    savingBrandBtn: 'Saving Settings...',
+    saveFooterHint: 'Saves brand name, subscription duration & all videos/banners for this brand without overwriting others.',
+    stepBadge1: '1. Brand Name',
+    stepBadge2: '2. Subscription Duration',
+    stepBadge3: '3. 10 Rows Video Upload',
+    stepBadge4: '4. 10 Rows Banner Upload',
+    stepBadge5: '5. Save Ad Settings',
   },
   pt: {
-    errBrandRequired: 'O nome da marca é obrigatório primeiro.',
+    errBrandRequired: 'O nome da marca é obrigatório antes de carregar ou guardar.',
+    errMaxBrandsReached: (max) => `Limite máximo de ${max} marcas ativas atingido. Edite uma existente ou remova uma antiga.`,
     errUnreadableDuration: 'Não foi possível ler a duração do vídeo.',
-    errUnsupportedVideo: 'Formato de vídeo não suportado pelo navegador. Use MP4 ou WebM.',
-    errLoadVideos: 'Falha ao carregar os vídeos de anúncio.',
-    errLoadBanners: 'Falha ao carregar os banners de anúncio.',
-    errLoadMedia: 'Falha ao carregar a mídia de anúncio.',
+    errUnsupportedVideo: 'Formato de vídeo não suportado. Use MP4 ou WebM.',
+    errLoadVideos: 'Falha ao carregar vídeos de anúncio.',
+    errLoadBanners: 'Falha ao carregar banners de anúncio.',
+    errLoadMedia: 'Falha ao carregar mídia de anúncio.',
     errStoreNotBound: 'A loja não está ligada neste dispositivo.',
-    errVideoMaxSize: (slot) => `Vídeo Posição ${slot}: O tamanho máximo é 100 MB.`,
-    errVideoMaxDuration: (slot, secs) =>
-      `A duração máxima do vídeo de anúncio é de 3 minutos (180s)! (Posição ${slot}: ${secs}s)`,
-    errVideoSync: 'Falha ao sincronizar vídeo de anúncio com o servidor.',
-    errVideoUpload: 'Falha ao carregar o vídeo.',
-    okVideoUploaded: (slot, brand, durLabel) =>
-      `Vídeo Posição ${slot}${brand ? ` (${brand})` : ''} (plano ${durLabel}) carregado e ativo em ecrã inteiro com som (suporta 9:16, 16:9 e 1:1).`,
-    okVideoDeleted: (slot) => `Vídeo Posição ${slot} eliminado.`,
+    errVideoMaxSize: (slot) => `Vídeo Linha ${slot}: Tamanho máximo de 100 MB.`,
+    errVideoMaxDuration: (slot, secs) => `Duração máxima do vídeo é 3 minutos (180s)! (Linha ${slot}: ${secs}s)`,
+    errVideoSync: 'Falha ao sincronizar vídeo com o servidor.',
+    errVideoUpload: 'Falha ao carregar vídeo.',
+    okVideoUploaded: (slot, brand, durLabel) => `Vídeo Linha ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) carregado e ativo de imediato!`,
+    okVideoDeleted: (slot) => `Vídeo Linha ${slot} eliminado.`,
     errVideoDelete: 'Falha ao eliminar vídeo.',
-    errBannerMaxSize: (slot) => `Banner Posição ${slot}: O tamanho máximo é 15 MB.`,
-    errBannerSync: 'Falha ao sincronizar banner de anúncio com o servidor.',
-    errBannerUpload: 'Falha ao carregar imagem do banner.',
-    okBannerUploaded: (slot, brand, durLabel) =>
-      `Banner Posição ${slot}${brand ? ` (${brand})` : ''} (plano ${durLabel}) carregado e visível em todas as páginas do consumidor.`,
-    okBannerDeleted: (slot) => `Banner Posição ${slot} eliminado.`,
+    errBannerMaxSize: (slot) => `Banner Linha ${slot}: Tamanho máximo de 15 MB.`,
+    errBannerSync: 'Falha ao sincronizar banner com o servidor.',
+    errBannerUpload: 'Falha ao carregar banner.',
+    okBannerUploaded: (slot, brand, durLabel) => `Banner Linha ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) carregado e ativo!`,
+    okBannerDeleted: (slot) => `Banner Linha ${slot} eliminado.`,
     errBannerDelete: 'Falha ao eliminar banner.',
-    videoSlotEmpty: (slot) => `Espaço de Vídeo ${slot} Vazio`,
-    videoSlotTitle: (slot) => `Vídeo de Anúncio ${slot}`,
-    videoActiveMeta: (secs, size) => `Ativo (Ecrã Inteiro · Som Automático) · ${secs}s · ${size}`,
+    okBrandSaved: (brand, durLabel, activeCount, max) => `Definições de anúncio "${brand}" (${durLabel}) guardadas! (${activeCount}/${max} marcas ativas)`,
+    errBrandSave: 'Falha ao guardar definições da marca.',
+    okBrandDeleted: (brand) => `Campanha da marca "${brand}" eliminada.`,
+    errBrandDelete: 'Falha ao eliminar campanha da marca.',
+    videoSlotEmpty: (slot) => `Linha Vídeo ${slot} Vazia`,
+    videoSlotTitle: (slot) => `Vídeo Anúncio Linha ${slot}`,
+    videoActiveMeta: (secs, size) => `Ativo · ${secs}s · ${size}`,
     packageLabel: (durLabel) => `Plano ${durLabel}`,
     validUntil: (dateStr) => ` · Válido até ${dateStr}`,
-    videoSlotHint:
-      'Recomendado 1080×1920 px (9:16 Vertical Ecrã Inteiro), suporta 16:9 e 1:1 · MP4/WebM máx 3 min (180s).',
+    videoSlotHint: 'MP4/WebM máx 3 min (180s) · Suporta 9:16, 16:9 ou 1:1.',
     uploading: 'A carregar...',
-    renewOrReplace: 'Prolongar / Substituir',
+    renewOrReplace: 'Substituir Vídeo',
     uploadVideo: 'Carregar Vídeo',
     deleteBtn: 'Eliminar',
-    bannerSectionTitle: 'Posições 1–10 · Carregar Imagens de Banner',
-    bannerSectionHint: 'Exibido em rotação automática em todas as páginas do menu',
-    bannerAlt: (slot) => `Banner de Anúncio ${slot}`,
-    bannerSlotEmpty: (slot) => `Espaço de Banner ${slot} Vazio`,
-    bannerSlotTitle: (slot) => `Banner de Imagem ${slot}`,
-    bannerActiveMeta: (size) => `Ativo em Todas as Páginas · ${size}`,
-    bannerSlotHint: 'Formato JPG, PNG ou WebP (proporção recomendada 16:6 / 16:9).',
+    bannerSectionTitle: '10 Linhas Carregar Banner de Anúncio',
+    bannerSectionHint: 'Exibido em rotação automática em todas as páginas',
+    bannerAlt: (slot) => `Banner Linha ${slot}`,
+    bannerSlotEmpty: (slot) => `Linha Banner ${slot} Vazia`,
+    bannerSlotTitle: (slot) => `Banner Imagem Linha ${slot}`,
+    bannerActiveMeta: (size) => `Ativo em Todo o Lado · ${size}`,
+    bannerSlotHint: 'JPG, PNG ou WebP (recomendado 16:6 / 16:9).',
     uploadBanner: 'Carregar Banner',
     countVideo: 'Vídeos',
     countBanner: 'Banners',
-    step1Title: 'Dados da Marca e Duração do Anúncio Pago',
-    step1Subtitle:
-      'Introduza o nome da marca e escolha a duração antes de carregar Vídeos e Banners.',
     brandLabel: 'Nome da Marca',
     brandPlaceholder: 'Exemplo: Lactogen, Sweety, Cetaphil',
-    durationLabel: 'Duração do Anúncio',
-    durationNoticePre: 'O conteúdo carregado ficará ativo durante ',
-    durationNoticePost:
-      '. Se a subscrição expirar sem renovação, os anúncios são removidos automaticamente.',
-    viewActiveMaterials: (v, b) => `Ver Anúncios Ativos (${v} Vídeos · ${b} Banners)`,
-    submitBtn: 'Submeter',
-    changeBrandDuration: 'Alterar Marca / Duração',
-    brandPrefix: 'Marca:',
-    notSet: 'Não definido',
-    durationPrefix: 'Duração:',
-    tabVideoLabel: (count) => `Anúncios Vídeo (${count}/10)`,
-    tabBannerLabel: (count) => `Anúncios Banner (${count}/10)`,
+    durationLabel: 'Duração da Subscrição (Meses)',
+    durationNoticePre: 'Os anúncios desta marca ficarão ativos por ',
+    durationNoticePost: '. Pode guardar até 10 marcas ativas distintas ao mesmo tempo.',
     loadingSlots: 'A carregar espaços de anúncio...',
-    videoInfoPre: 'Os vídeos são reproduzidos em ',
+    videoSectionTitle: '10 Linhas Carregar Vídeo de Anúncio',
+    videoSectionHint: 'Pré-visualização imediata após carregar linhas 1–10',
+    videoInfoPre: 'Os vídeos passam em ',
     videoInfoStrong1: 'ecrã inteiro com som',
-    videoInfoMid1: ' 2 vezes no fluxo: ao abrir o Catálogo (',
+    videoInfoMid1: ' ao abrir o Catálogo e Resumo do Pedido (botão ',
     videoInfoSkip1: 'Saltar Anúncio',
-    videoInfoMid2: ' após 5s) e ao clicar em ',
+    videoInfoMid2: ' após 5s sem fechar automaticamente; ou ao clicar ',
     videoInfoOrderBtn: 'Submeter Pedido',
     videoInfoSkip2: 'Saltar Anúncio',
-    videoInfoMid3: ' após 10s). Recomendação principal: ',
-    videoInfoRatio1: '1080×1920 px (9:16 vertical)',
-    videoInfoMid4: ', suporta ',
+    videoInfoMid3: ' após 10s). Suporta ',
+    videoInfoRatio1: '9:16',
+    videoInfoMid4: ', ',
     videoInfoRatio2: '16:9',
     videoInfoMid5: ' e ',
     videoInfoRatio3: '1:1',
-    videoInfoPost: ' sem cortes.',
-    sec15Title: 'Posições 1–5 · Entrada no Catálogo e Pedidos (9:16 / 16:9 / 1:1)',
-    sec15Hint: 'Reproduzido ao abrir o Catálogo (Saltar 5s) e alternado ao Submeter Pedido',
-    sec610Title: 'Posições 6–10 · Vídeos Adicionais e Pedidos (9:16 / 16:9 / 1:1)',
-    sec610Hint: 'Reproduzido em fila ao Submeter Pedido (Saltar 10s) e rotação no Catálogo',
+    videoInfoPost: '.',
+    sec15Title: 'Linhas 1–5 · Vídeos Principais',
+    sec610Title: 'Linhas 6–10 · Vídeos Adicionais',
+    multiBrandHeader: (count, max) => `Marcas Ativas (${count}/${max})`,
+    multiBrandHint: 'Selecione uma marca abaixo para editar ou adicione nova até 10 marcas.',
+    addNewBrandBtn: 'Adicionar Nova Marca',
+    newBrandDraftBadge: 'Rascunho Nova Marca',
+    deleteBrandBtn: 'Eliminar Esta Marca',
+    confirmDeleteBrandBtn: 'Confirmar Eliminação',
+    cancelBtn: 'Cancelar',
+    saveBrandBtn: 'Guardar Definições Anúncio',
+    savingBrandBtn: 'A guardar...',
+    saveFooterHint: 'Guarda nome, duração e vídeos/banners desta marca sem apagar outras.',
+    stepBadge1: '1. Nome da Marca',
+    stepBadge2: '2. Duração da Subscrição',
+    stepBadge3: '3. 10 Linhas Vídeo',
+    stepBadge4: '4. 10 Linhas Banner',
+    stepBadge5: '5. Guardar Definições',
   },
   ms: {
-    errBrandRequired: 'Nama jenama wajib diisi terlebih dahulu.',
+    errBrandRequired: 'Nama jenama wajib diisi dahulu sebelum muat naik atau simpan.',
+    errMaxBrandsReached: (max) => `Had maksimum ${max} jenama iklan aktif tercapai. Pilih jenama sedia ada atau padam jenama lama dahulu.`,
     errUnreadableDuration: 'Tempoh video tidak dapat dibaca.',
     errUnsupportedVideo: 'Format video tidak disokong pelayar. Gunakan MP4 atau WebM.',
     errLoadVideos: 'Gagal memuat video iklan.',
@@ -477,80 +530,95 @@ const ADS_COPY: Record<AppLanguage, AdsCopy> = {
     errLoadMedia: 'Gagal memuat media iklan.',
     errStoreNotBound: 'Kedai belum dihubungkan pada peranti ini.',
     errVideoMaxSize: (slot) => `Video Baris ${slot}: Saiz fail maksimum 100 MB.`,
-    errVideoMaxDuration: (slot, secs) =>
-      `Tempoh maksimum video iklan ialah 3 minit (180 saat)! (Baris ${slot}: ${secs} saat)`,
-    errVideoSync: 'Gagal menyegerakkan video iklan ke pelayan.',
+    errVideoMaxDuration: (slot, secs) => `Tempoh maksimum video ialah 3 minit (180 saat)! (Baris ${slot}: ${secs}s)`,
+    errVideoSync: 'Gagal menyegerakkan video ke pelayan.',
     errVideoUpload: 'Gagal memuat naik video.',
-    okVideoUploaded: (slot, brand, durLabel) =>
-      `Video Baris ${slot}${brand ? ` (${brand})` : ''} pakej ${durLabel} berjaya dimuat naik dan terus aktif sebagai iklan skrin penuh bersuara (menyokong 9:16, 16:9 & 1:1).`,
+    okVideoUploaded: (slot, brand, durLabel) => `Video Baris ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) berjaya dimuat naik dan terus aktif!`,
     okVideoDeleted: (slot) => `Video Baris ${slot} dipadam.`,
     errVideoDelete: 'Gagal memadam video.',
     errBannerMaxSize: (slot) => `Sepanduk Baris ${slot}: Saiz gambar maksimum 15 MB.`,
-    errBannerSync: 'Gagal menyegerakkan sepanduk iklan ke pelayan.',
-    errBannerUpload: 'Gagal memuat naik gambar sepanduk.',
-    okBannerUploaded: (slot, brand, durLabel) =>
-      `Sepanduk Baris ${slot}${brand ? ` (${brand})` : ''} pakej ${durLabel} berjaya dimuat naik dan dipaparkan di semua halaman pengguna.`,
+    errBannerSync: 'Gagal menyegerakkan sepanduk ke pelayan.',
+    errBannerUpload: 'Gagal memuat naik sepanduk.',
+    okBannerUploaded: (slot, brand, durLabel) => `Sepanduk Baris ${slot}${brand ? ` (${brand})` : ''} (${durLabel}) berjaya dimuat naik!`,
     okBannerDeleted: (slot) => `Sepanduk Baris ${slot} dipadam.`,
     errBannerDelete: 'Gagal memadam sepanduk.',
+    okBrandSaved: (brand, durLabel, activeCount, max) => `Tetapan iklan "${brand}" (${durLabel}) berjaya disimpan! (${activeCount}/${max} jenama aktif)`,
+    errBrandSave: 'Gagal menyimpan tetapan iklan jenama.',
+    okBrandDeleted: (brand) => `Kempen iklan "${brand}" dipadam.`,
+    errBrandDelete: 'Gagal memadam kempen jenama.',
     videoSlotEmpty: (slot) => `Baris Video ${slot} Kosong`,
     videoSlotTitle: (slot) => `Video Iklan Baris ${slot}`,
-    videoActiveMeta: (secs, size) => `Aktif (Skrin Penuh · Suara Automatik) · ${secs} saat · ${size}`,
+    videoActiveMeta: (secs, size) => `Aktif · ${secs} saat · ${size}`,
     packageLabel: (durLabel) => `Pakej ${durLabel}`,
     validUntil: (dateStr) => ` · Sah sehingga ${dateStr}`,
-    videoSlotHint:
-      'Utama 1080×1920 px (9:16 Potret Skrin Penuh), menyokong 16:9 & 1:1 · MP4/WebM maks 3 minit (180 saat).',
+    videoSlotHint: 'MP4/WebM maks 3 minit (180 saat) · Sokong 9:16, 16:9 atau 1:1.',
     uploading: 'Memuat naik...',
-    renewOrReplace: 'Lanjutkan / Ganti',
+    renewOrReplace: 'Ganti Video',
     uploadVideo: 'Muat Naik Video',
     deleteBtn: 'Padam',
-    bannerSectionTitle: 'Baris 1–10 · Muat Naik Gambar Sepanduk Iklan',
-    bannerSectionHint: 'Dipaparkan secara automatik bergilir di semua halaman menu pengguna',
-    bannerAlt: (slot) => `Sepanduk Iklan Baris ${slot}`,
+    bannerSectionTitle: '10 Baris Muat Naik Iklan Sepanduk',
+    bannerSectionHint: 'Dipaparkan bergilir secara automatik di semua halaman pengguna',
+    bannerAlt: (slot) => `Sepanduk Baris ${slot}`,
     bannerSlotEmpty: (slot) => `Baris Sepanduk ${slot} Kosong`,
     bannerSlotTitle: (slot) => `Sepanduk Gambar Baris ${slot}`,
-    bannerActiveMeta: (size) => `Aktif di Semua Halaman Pengguna · ${size}`,
-    bannerSlotHint: 'Format JPG, PNG, atau WebP (disyorkan nisbah lebar 16:6 / 16:9).',
+    bannerActiveMeta: (size) => `Aktif di Semua Halaman · ${size}`,
+    bannerSlotHint: 'Format JPG, PNG atau WebP (disyorkan nisbah 16:6 / 16:9).',
     uploadBanner: 'Muat Naik Sepanduk',
     countVideo: 'Video',
     countBanner: 'Sepanduk',
-    step1Title: 'Maklumat Jenama & Tempoh Iklan Berbayar',
-    step1Subtitle:
-      'Masukkan nama jenama dan pilih tempoh tayangan iklan sebelum masuk ke menu muat naik Iklan Video & Sepanduk.',
     brandLabel: 'Nama Jenama',
     brandPlaceholder: 'Contoh: Lactogen, Sweety, Cetaphil',
-    durationLabel: 'Tempoh Iklan',
-    durationNoticePre: 'Kandungan iklan yang dimuat naik akan aktif selama ',
-    durationNoticePost:
-      '. Jika tempoh langganan jenama tamat tanpa lanjutan, iklan akan dipadam secara automatik.',
-    viewActiveMaterials: (v, b) => `Lihat Bahan Iklan Aktif (${v} Video · ${b} Sepanduk)`,
-    submitBtn: 'Hantar',
-    changeBrandDuration: 'Tukar Jenama / Tempoh',
-    brandPrefix: 'Jenama:',
-    notSet: 'Belum diisi',
-    durationPrefix: 'Tempoh Iklan:',
-    tabVideoLabel: (count) => `Iklan Video (${count}/10 Baris)`,
-    tabBannerLabel: (count) => `Iklan Sepanduk (${count}/10 Baris)`,
+    durationLabel: 'Tempoh Langganan (Berapa Bulan)',
+    durationNoticePre: 'Iklan jenama ini akan aktif selama ',
+    durationNoticePost: '. Anda boleh menyimpan sehingga 10 jenama berbeza serentak tanpa menimpa jenama sedia ada.',
     loadingSlots: 'Memuat slot iklan berbayar...',
-    videoInfoPre: 'Video iklan dimainkan secara ',
+    videoSectionTitle: '10 Baris Muat Naik Iklan Video',
+    videoSectionHint: 'Pratonton muncul serta-merta selepas muat naik baris 1–10',
+    videoInfoPre: 'Video dimainkan ',
     videoInfoStrong1: 'skrin penuh bersuara',
-    videoInfoMid1: ' sebanyak 2 kali dalam aliran pengguna: semasa membuka Katalog (',
+    videoInfoMid1: ' semasa pengguna masuk katalog & buka Butiran Pesanan (butang ',
     videoInfoSkip1: 'Langkau Iklan',
-    videoInfoMid2: ' selepas 5 saat) dan semasa klik ',
+    videoInfoMid2: ' aktif selepas 5 saat tanpa tutup paksa; atau semasa ',
     videoInfoOrderBtn: 'Hantar Pesanan',
     videoInfoSkip2: 'Langkau Iklan',
-    videoInfoMid3: ' selepas 10 saat). Cadangan utama: ',
-    videoInfoRatio1: '1080×1920 px (9:16 potret)',
-    videoInfoMid4: ', menyokong ',
+    videoInfoMid3: ' 10 saat). Menyokong ',
+    videoInfoRatio1: '9:16',
+    videoInfoMid4: ', ',
     videoInfoRatio2: '16:9',
-    videoInfoMid5: ' dan ',
+    videoInfoMid5: ' & ',
     videoInfoRatio3: '1:1',
-    videoInfoPost: ' tanpa terpotong.',
-    sec15Title: 'Baris 1–5 · Video Iklan Masuk Katalog & Pesanan (9:16 / 16:9 / 1:1)',
-    sec15Hint: 'Dimainkan semasa pengguna masuk Katalog (Langkau 5 saat) & bergilir semasa Hantar Pesanan',
-    sec610Title: 'Baris 6–10 · Video Iklan Tambahan & Hantar Pesanan (9:16 / 16:9 / 1:1)',
-    sec610Hint: 'Turut dimainkan bersuara semasa Hantar Pesanan (Langkau 10 saat) & giliran Katalog',
+    videoInfoPost: '.',
+    sec15Title: 'Baris 1–5 · Video Utama',
+    sec610Title: 'Baris 6–10 · Video Tambahan',
+    multiBrandHeader: (count, max) => `Jenama Iklan Aktif (${count}/${max})`,
+    multiBrandHint: 'Pilih jenama di bawah untuk kemas kini atau tambah jenama baharu hingga 10 jenama.',
+    addNewBrandBtn: 'Tambah Jenama Baharu',
+    newBrandDraftBadge: 'Draf Jenama Baharu',
+    deleteBrandBtn: 'Padam Jenama Ini',
+    confirmDeleteBrandBtn: 'Sahkan Padam Jenama',
+    cancelBtn: 'Batal',
+    saveBrandBtn: 'Simpan Tetapan Iklan',
+    savingBrandBtn: 'Menyimpan...',
+    saveFooterHint: 'Menyimpan nama jenama, tempoh langganan & semua video/sepanduk jenama ini tanpa menimpa jenama lain.',
+    stepBadge1: '1. Nama Jenama',
+    stepBadge2: '2. Tempoh Langganan',
+    stepBadge3: '3. 10 Baris Video',
+    stepBadge4: '4. 10 Baris Sepanduk',
+    stepBadge5: '5. Simpan Tetapan Iklan',
   },
 };
+
+function isLocalOnlyAdSession(storeId?: number, authToken?: string): boolean {
+  if (storeId === 999901) return true;
+  const clean = (authToken || '').trim();
+  return (
+    !clean ||
+    clean === 'offline-staff' ||
+    clean === 'offline-owner' ||
+    clean === 'offline-trial' ||
+    clean === 'trial-token'
+  );
+}
 
 function readVideoDurationSeconds(
   file: File,
@@ -559,20 +627,93 @@ function readVideoDurationSeconds(
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
     video.preload = 'metadata';
-    video.onloadedmetadata = () => {
-      const dur = video.duration;
-      URL.revokeObjectURL(url);
-      if (!Number.isFinite(dur) || dur <= 0) {
-        reject(new Error(errMessages.unreadable));
-        return;
+
+    let settled = false;
+    let timeoutId = 0;
+
+    const cleanup = () => {
+      if (timeoutId) {
+        window.clearTimeout(timeoutId);
+        timeoutId = 0;
       }
+      video.onloadedmetadata = null;
+      video.ondurationchange = null;
+      video.ontimeupdate = null;
+      video.onloadeddata = null;
+      video.onerror = null;
+      try {
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // ignore cleanup error
+      }
+      URL.revokeObjectURL(url);
+    };
+
+    const finishResolve = (dur: number) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve(dur);
     };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error(errMessages.unsupported));
+
+    const finishReject = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(msg));
     };
+
+    const trySettleFiniteDuration = () => {
+      const dur = video.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        finishResolve(dur);
+        return true;
+      }
+      return false;
+    };
+
+    timeoutId = window.setTimeout(() => {
+      if (trySettleFiniteDuration()) return;
+      // Some Android WebM/captured videos decode frames cleanly without reporting header duration
+      if (video.readyState >= 1 && video.duration === Infinity) {
+        finishResolve(1);
+        return;
+      }
+      finishReject(errMessages.unreadable);
+    }, 8000);
+
+    video.onloadedmetadata = () => {
+      if (trySettleFiniteDuration()) return;
+      if (video.duration === Infinity) {
+        // Trigger Chrome/WebKit duration calculation for unindexed WebM files
+        try {
+          video.currentTime = 1e7;
+        } catch {
+          // Wait for loadeddata/timeout fallback
+        }
+      }
+    };
+
+    video.ondurationchange = () => {
+      trySettleFiniteDuration();
+    };
+
+    video.ontimeupdate = () => {
+      if (trySettleFiniteDuration()) return;
+    };
+
+    video.onloadeddata = () => {
+      trySettleFiniteDuration();
+    };
+
+    video.onerror = () => {
+      finishReject(errMessages.unsupported);
+    };
+
     video.src = url;
   });
 }
@@ -582,6 +723,10 @@ function formatBytes(bytes: number): string {
   const mb = bytes / (1024 * 1024);
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
+}
+
+function makeCompositeKey(brandKey: string, slot: number): string {
+  return `${normalizeAdBrandKey(brandKey)}::${slot}`;
 }
 
 export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
@@ -603,80 +748,131 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   const { language, tr, getAdDurationLabel, formatDateLocalized } = useI18n();
   const copy = ADS_COPY[language];
 
-  const [step, setStep] = useState<AdManagerStep>('brand_setup');
-  const [mediaTab, setMediaTab] = useState<AdMediaTab>('video');
   const [videos, setVideos] = useState<AdVideoRecord[]>([]);
   const [banners, setBanners] = useState<AdBannerRecord[]>([]);
+  const [savedCampaigns, setSavedCampaigns] = useState<AdBrandCampaignSummary[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Selected existing brandKey OR '' when composing a brand new draft
+  const [selectedBrandKey, setSelectedBrandKey] = useState<string>('');
+  const [isNewBrandDraft, setIsNewBrandDraft] = useState<boolean>(false);
   const [brandNameInput, setBrandNameInput] = useState('');
   const [selectedPackageMonths, setSelectedPackageMonths] = useState<number>(3);
-  const [setupError, setSetupError] = useState('');
 
-  const [uploadingVideoSlot, setUploadingVideoSlot] = useState<number | null>(null);
-  const [deletingVideoSlot, setDeletingVideoSlot] = useState<number | null>(null);
-  const [uploadingBannerSlot, setUploadingBannerSlot] = useState<number | null>(null);
-  const [deletingBannerSlot, setDeletingBannerSlot] = useState<number | null>(null);
+  // Per-slot concurrent busy flags keyed by `${brandKey}::${slot}`
+  const [uploadingVideos, setUploadingVideos] = useState<Record<string, boolean>>({});
+  const [deletingVideos, setDeletingVideos] = useState<Record<string, boolean>>({});
+  const [uploadingBanners, setUploadingBanners] = useState<Record<string, boolean>>({});
+  const [deletingBanners, setDeletingBanners] = useState<Record<string, boolean>>({});
+  const [savingBrandSettings, setSavingBrandSettings] = useState(false);
+  const [confirmDeleteBrand, setConfirmDeleteBrand] = useState(false);
+  const [deletingBrand, setDeletingBrand] = useState(false);
+  const [slotErrors, setSlotErrors] = useState<Record<string, string>>({});
+  const [failedPreviewKeys, setFailedPreviewKeys] = useState<Record<string, boolean>>({});
 
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const remoteVideoSlotsRef = useRef<Set<number>>(new Set());
-  const remoteBannerSlotsRef = useRef<Set<number>>(new Set());
+  const brandInputRef = useRef<HTMLInputElement | null>(null);
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  const onAdsChangedRef = useRef(onAdsChanged);
+  const trRef = useRef(tr);
+  onUnauthorizedRef.current = onUnauthorized;
+  onAdsChangedRef.current = onAdsChanged;
+  trRef.current = tr;
 
-  const handleSubmitBrandSetup = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanBrand = brandNameInput.trim();
-    if (!cleanBrand) {
-      setSetupError(copy.errBrandRequired);
-      return;
+  const remoteVideoKeysRef = useRef<Set<string>>(new Set());
+  const remoteBannerKeysRef = useRef<Set<string>>(new Set());
+  // Guard freshly uploaded previews for 6s so slower remote snapshots cannot clobber instant preview
+  const recentUploadsRef = useRef<Map<string, number>>(new Map());
+  const hasInitializedBrandRef = useRef(false);
+
+  const brandSummaries = useMemo(
+    () => summarizeAdBrandCampaigns(videos, banners, savedCampaigns),
+    [videos, banners, savedCampaigns]
+  );
+
+  // Active working brandKey
+  const activeBrandKey = useMemo(() => {
+    if (!isNewBrandDraft && selectedBrandKey) return selectedBrandKey;
+    const trimmed = brandNameInput.trim();
+    if (trimmed) return normalizeAdBrandKey(undefined, trimmed);
+    return 'default';
+  }, [isNewBrandDraft, selectedBrandKey, brandNameInput]);
+
+  // Select first saved brand once initial load finishes if user hasn't started typing
+  useEffect(() => {
+    if (hasInitializedBrandRef.current || isNewBrandDraft) return;
+    if (brandSummaries.length > 0 && !selectedBrandKey) {
+      const first = brandSummaries[0];
+      hasInitializedBrandRef.current = true;
+      setSelectedBrandKey(first.brandKey);
+      setBrandNameInput(first.brandName || '');
+      setSelectedPackageMonths(first.packageMonths || 3);
     }
-    setSetupError('');
-    setMessage(null);
-    setStep('upload_content');
-  };
+  }, [brandSummaries, isNewBrandDraft, selectedBrandKey]);
 
   const applyFirestoreSnapshot = useCallback(
     (payload: { videos: AdVideoRecord[]; banners: AdBannerRecord[] }) => {
-      const nextRemoteVideoSlots = new Set(payload.videos.map((v) => v.slotNumber));
-      const prevRemoteVideoSlots = remoteVideoSlotsRef.current;
-      remoteVideoSlotsRef.current = nextRemoteVideoSlots;
+      const now = Date.now();
+      const nextRemoteVideoKeys = new Set(
+        payload.videos.map((v) => makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber))
+      );
+      const prevRemoteVideoKeys = remoteVideoKeysRef.current;
+      remoteVideoKeysRef.current = nextRemoteVideoKeys;
 
       setVideos((prev) => {
-        const videoMap = new Map<number, AdVideoRecord>();
+        const videoMap = new Map<string, AdVideoRecord>();
         for (const item of prev) {
-          if (
-            prevRemoteVideoSlots.has(item.slotNumber) &&
-            !nextRemoteVideoSlots.has(item.slotNumber)
-          ) {
+          const k = makeCompositeKey(resolveRecordBrandKey(item), item.slotNumber);
+          const recentTs = recentUploadsRef.current.get(`v:${k}`) || 0;
+          if (prevRemoteVideoKeys.has(k) && !nextRemoteVideoKeys.has(k) && now - recentTs > 6000) {
             continue;
           }
-          videoMap.set(item.slotNumber, item);
+          videoMap.set(k, item);
         }
         for (const remote of payload.videos) {
-          videoMap.set(remote.slotNumber, remote);
-        }
-        return Array.from(videoMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
-      });
-
-      const nextRemoteBannerSlots = new Set(payload.banners.map((b) => b.slotNumber));
-      const prevRemoteBannerSlots = remoteBannerSlotsRef.current;
-      remoteBannerSlotsRef.current = nextRemoteBannerSlots;
-
-      setBanners((prev) => {
-        const bannerMap = new Map<number, AdBannerRecord>();
-        for (const item of prev) {
-          if (
-            prevRemoteBannerSlots.has(item.slotNumber) &&
-            !nextRemoteBannerSlots.has(item.slotNumber)
-          ) {
+          const k = makeCompositeKey(resolveRecordBrandKey(remote), remote.slotNumber);
+          const recentTs = recentUploadsRef.current.get(`v:${k}`) || 0;
+          const existing = videoMap.get(k);
+          // Preserve fresher local optimistic item if remote hasn't caught up yet
+          if (existing && now - recentTs <= 6000 && existing.updatedAt > remote.updatedAt) {
             continue;
           }
-          bannerMap.set(item.slotNumber, item);
+          videoMap.set(k, remote);
+        }
+        return Array.from(videoMap.values()).sort(
+          (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+        );
+      });
+
+      const nextRemoteBannerKeys = new Set(
+        payload.banners.map((b) => makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber))
+      );
+      const prevRemoteBannerKeys = remoteBannerKeysRef.current;
+      remoteBannerKeysRef.current = nextRemoteBannerKeys;
+
+      setBanners((prev) => {
+        const bannerMap = new Map<string, AdBannerRecord>();
+        for (const item of prev) {
+          const k = makeCompositeKey(resolveRecordBrandKey(item), item.slotNumber);
+          const recentTs = recentUploadsRef.current.get(`b:${k}`) || 0;
+          if (prevRemoteBannerKeys.has(k) && !nextRemoteBannerKeys.has(k) && now - recentTs > 6000) {
+            continue;
+          }
+          bannerMap.set(k, item);
         }
         for (const remote of payload.banners) {
-          bannerMap.set(remote.slotNumber, remote);
+          const k = makeCompositeKey(resolveRecordBrandKey(remote), remote.slotNumber);
+          const recentTs = recentUploadsRef.current.get(`b:${k}`) || 0;
+          const existing = bannerMap.get(k);
+          if (existing && now - recentTs <= 6000 && existing.updatedAt > remote.updatedAt) {
+            continue;
+          }
+          bannerMap.set(k, remote);
         }
-        return Array.from(bannerMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+        return Array.from(bannerMap.values()).sort(
+          (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+        );
       });
     },
     []
@@ -689,15 +885,15 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         if (!storeId) {
           setVideos([]);
           setBanners([]);
+          setSavedCampaigns([]);
           return;
         }
         const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-        const canUseServer =
-          Boolean(authToken && authToken !== 'offline-staff' && authToken !== 'offline-owner') &&
-          isOnlineNow;
+        const canUseServer = !isLocalOnlyAdSession(storeId, authToken) && isOnlineNow;
 
         let serverVideos: AdVideoRecord[] = [];
         let serverBanners: AdBannerRecord[] = [];
+        let serverBrands: AdBrandCampaignSummary[] = [];
         if (canUseServer) {
           try {
             const [vRes, bRes] = await Promise.all([
@@ -715,39 +911,68 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               const bData = await bRes.json();
               serverVideos = (vData.videos || []) as AdVideoRecord[];
               serverBanners = (bData.banners || []) as AdBannerRecord[];
+              serverBrands = (vData.brands || []) as AdBrandCampaignSummary[];
             }
           } catch {
-            // Fallback to Firestore real-time listener / local device storage when offline
+            // Fallback to local device storage + Firestore
           }
         }
 
-        const [localVideos, localBanners] = await Promise.all([
+        const [localVideos, localBanners, localBrands] = await Promise.all([
           listDeviceAdVideos(storeId),
           listDeviceAdBanners(storeId),
+          listDeviceAdBrandCampaigns(storeId),
         ]);
 
+        const mergedBrandsMap = new Map<string, AdBrandCampaignSummary>();
+        for (const c of localBrands) mergedBrandsMap.set(c.brandKey, c);
+        for (const c of serverBrands) mergedBrandsMap.set(c.brandKey, c);
+        setSavedCampaigns(Array.from(mergedBrandsMap.values()));
+
+        const nowTs = Date.now();
         setVideos((prev) => {
-          const videoMap = new Map<number, AdVideoRecord>();
-          for (const v of prev) {
-            if (remoteVideoSlotsRef.current.has(v.slotNumber)) videoMap.set(v.slotNumber, v);
+          const videoMap = new Map<string, AdVideoRecord>();
+          for (const v of serverVideos) {
+            videoMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
           }
-          for (const v of localVideos) videoMap.set(v.slotNumber, v);
-          for (const v of serverVideos) videoMap.set(v.slotNumber, v);
-          return Array.from(videoMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+          for (const v of localVideos) {
+            videoMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
+          }
+          for (const v of prev) {
+            const k = makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber);
+            const recentTs = recentUploadsRef.current.get(`v:${k}`) || 0;
+            if (remoteVideoKeysRef.current.has(k) || nowTs - recentTs <= 6000) {
+              videoMap.set(k, v);
+            }
+          }
+          return Array.from(videoMap.values()).sort(
+            (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+          );
         });
         setBanners((prev) => {
-          const bannerMap = new Map<number, AdBannerRecord>();
-          for (const b of prev) {
-            if (remoteBannerSlotsRef.current.has(b.slotNumber)) bannerMap.set(b.slotNumber, b);
+          const bannerMap = new Map<string, AdBannerRecord>();
+          for (const b of serverBanners) {
+            bannerMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
           }
-          for (const b of localBanners) bannerMap.set(b.slotNumber, b);
-          for (const b of serverBanners) bannerMap.set(b.slotNumber, b);
-          return Array.from(bannerMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+          for (const b of localBanners) {
+            bannerMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
+          }
+          for (const b of prev) {
+            const k = makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber);
+            const recentTs = recentUploadsRef.current.get(`b:${k}`) || 0;
+            if (remoteBannerKeysRef.current.has(k) || nowTs - recentTs <= 6000) {
+              bannerMap.set(k, b);
+            }
+          }
+          return Array.from(bannerMap.values()).sort(
+            (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+          );
         });
       } else if (developerLocalFallback && authToken === 'offline-dev') {
         const snap = await loadDeveloperDeviceSnapshot();
         setVideos(snap.videos);
         setBanners(snap.banners);
+        setSavedCampaigns(snap.brands);
       } else {
         try {
           const [vRes, bRes] = await Promise.all([
@@ -766,51 +991,65 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           ]);
 
           if (vRes?.status === 401 || vRes?.status === 403 || bRes?.status === 401 || bRes?.status === 403) {
-            onUnauthorized?.();
+            onUnauthorizedRef.current?.();
             return;
           }
 
           let nextVideos: AdVideoRecord[] = [];
           let nextBanners: AdBannerRecord[] = [];
+          let nextBrands: AdBrandCampaignSummary[] = [];
           if (vRes) {
             const vData = await vRes.json();
-            if (!vRes.ok) throw new Error(vData.error ? tr(vData.error) : copy.errLoadVideos);
+            if (!vRes.ok) throw new Error(vData.error ? trRef.current(vData.error) : copy.errLoadVideos);
             nextVideos = (vData.videos || []) as AdVideoRecord[];
+            nextBrands = (vData.brands || []) as AdBrandCampaignSummary[];
           }
           if (bRes) {
             const bData = await bRes.json();
-            if (!bRes.ok) throw new Error(bData.error ? tr(bData.error) : copy.errLoadBanners);
+            if (!bRes.ok) throw new Error(bData.error ? trRef.current(bData.error) : copy.errLoadBanners);
             nextBanners = (bData.banners || []) as AdBannerRecord[];
           }
 
+          setSavedCampaigns(nextBrands);
           setVideos((prev) => {
-            const videoMap = new Map<number, AdVideoRecord>();
+            const videoMap = new Map<string, AdVideoRecord>();
             for (const v of prev) {
-              if (remoteVideoSlotsRef.current.has(v.slotNumber)) videoMap.set(v.slotNumber, v);
+              const k = makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber);
+              if (remoteVideoKeysRef.current.has(k)) videoMap.set(k, v);
             }
-            for (const v of nextVideos) videoMap.set(v.slotNumber, v);
-            return Array.from(videoMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+            for (const v of nextVideos) {
+              videoMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
+            }
+            return Array.from(videoMap.values()).sort(
+              (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+            );
           });
           setBanners((prev) => {
-            const bannerMap = new Map<number, AdBannerRecord>();
+            const bannerMap = new Map<string, AdBannerRecord>();
             for (const b of prev) {
-              if (remoteBannerSlotsRef.current.has(b.slotNumber)) bannerMap.set(b.slotNumber, b);
+              const k = makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber);
+              if (remoteBannerKeysRef.current.has(k)) bannerMap.set(k, b);
             }
-            for (const b of nextBanners) bannerMap.set(b.slotNumber, b);
-            return Array.from(bannerMap.values()).sort((a, b) => a.slotNumber - b.slotNumber);
+            for (const b of nextBanners) {
+              bannerMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
+            }
+            return Array.from(bannerMap.values()).sort(
+              (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+            );
           });
         } catch (netErr: any) {
           if (developerLocalFallback) {
             const snap = await loadDeveloperDeviceSnapshot();
             setVideos((prev) => (prev.length > 0 ? prev : snap.videos));
             setBanners((prev) => (prev.length > 0 ? prev : snap.banners));
+            setSavedCampaigns((prev) => (prev.length > 0 ? prev : snap.brands));
           } else {
             throw netErr;
           }
         }
       }
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errLoadMedia });
+      setMessage({ type: 'err', text: err?.message ? trRef.current(err.message) : copy.errLoadMedia });
     } finally {
       setLoading(false);
     }
@@ -821,8 +1060,6 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     videoListEndpoint,
     bannerListEndpoint,
     authToken,
-    onUnauthorized,
-    tr,
     copy.errLoadVideos,
     copy.errLoadBanners,
     copy.errLoadMedia,
@@ -832,10 +1069,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     void loadAllAds();
   }, [loadAllAds]);
 
-  // Real-time Firebase Firestore onSnapshot listener so uploaded/deleted ads appear instantaneously
+  // Real-time Firebase Firestore onSnapshot listener
   useEffect(() => {
-    remoteVideoSlotsRef.current = new Set();
-    remoteBannerSlotsRef.current = new Set();
+    remoteVideoKeysRef.current = new Set();
+    remoteBannerKeysRef.current = new Set();
 
     if (!isFirebaseConfigured) return;
 
@@ -853,85 +1090,201 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     return () => unsubscribe();
   }, [storageMode, storeId, applyFirestoreSnapshot]);
 
-  // --- VIDEO UPLOAD & DELETE ---
+  // Helpers to enforce brand name + max 10 active brands before upload or save
+  const resolveTargetBrandForMutation = (
+    allowAutoDraftName = false
+  ): { brandName: string; brandKey: string } | null => {
+    let cleanBrand = brandNameInput.trim().slice(0, 80);
+
+    if (!cleanBrand) {
+      if (!allowAutoDraftName) {
+        setMessage({ type: 'err', text: copy.errBrandRequired });
+        brandInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        brandInputRef.current?.focus();
+        return null;
+      }
+
+      if (!isNewBrandDraft && selectedBrandKey) {
+        const selectedBrand = brandSummaries.find((b) => b.brandKey === selectedBrandKey);
+        cleanBrand = (selectedBrand?.brandName || selectedBrandKey).trim().slice(0, 80);
+      } else {
+        if (brandSummaries.length >= MAX_AD_BRANDS) {
+          setMessage({ type: 'err', text: copy.errMaxBrandsReached(MAX_AD_BRANDS) });
+          return null;
+        }
+        cleanBrand = makeNextDefaultBrandName(brandSummaries, 'Brand');
+      }
+      setBrandNameInput(cleanBrand);
+    }
+
+    const targetKey =
+      !isNewBrandDraft && selectedBrandKey
+        ? selectedBrandKey
+        : normalizeAdBrandKey(undefined, cleanBrand);
+
+    const alreadyExists = brandSummaries.some((b) => b.brandKey === targetKey);
+    if (!alreadyExists && brandSummaries.length >= MAX_AD_BRANDS) {
+      setMessage({ type: 'err', text: copy.errMaxBrandsReached(MAX_AD_BRANDS) });
+      return null;
+    }
+    return { brandName: cleanBrand, brandKey: targetKey };
+  };
+
+  const handleSelectBrand = (brand: AdBrandCampaignSummary) => {
+    hasInitializedBrandRef.current = true;
+    setIsNewBrandDraft(false);
+    setSelectedBrandKey(brand.brandKey);
+    setBrandNameInput(brand.brandName || '');
+    setSelectedPackageMonths(brand.packageMonths || 3);
+    setConfirmDeleteBrand(false);
+    setSlotErrors({});
+    setMessage(null);
+  };
+
+  const handleStartNewBrandDraft = () => {
+    if (brandSummaries.length >= MAX_AD_BRANDS) {
+      setMessage({ type: 'err', text: copy.errMaxBrandsReached(MAX_AD_BRANDS) });
+      return;
+    }
+    hasInitializedBrandRef.current = true;
+    setIsNewBrandDraft(true);
+    setSelectedBrandKey('');
+    setBrandNameInput('');
+    setSelectedPackageMonths(3);
+    setConfirmDeleteBrand(false);
+    setSlotErrors({});
+    setMessage(null);
+    setTimeout(() => brandInputRef.current?.focus(), 60);
+  };
+
+  // --- VIDEO UPLOAD & DELETE (INSTANT PREVIEW FOR SLOTS 1–10) ---
 
   const handleUploadVideoSlot = async (slot: number, file?: File) => {
     if (!file) return;
     setMessage(null);
 
+    const targetBrand = resolveTargetBrandForMutation(true);
+    if (!targetBrand) return;
+
+    const busyKey = makeCompositeKey(targetBrand.brandKey, slot);
+    const slotErrKey = `v:${busyKey}`;
+    setSlotErrors((prev) => {
+      if (!prev[slotErrKey]) return prev;
+      const next = { ...prev };
+      delete next[slotErrKey];
+      return next;
+    });
+
     if (file.size > 100 * 1024 * 1024) {
-      setMessage({
-        type: 'err',
-        text: copy.errVideoMaxSize(slot),
-      });
+      const errText = copy.errVideoMaxSize(slot);
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
       return;
     }
 
-    setUploadingVideoSlot(slot);
+    setUploadingVideos((prev) => ({ ...prev, [busyKey]: true }));
+
     try {
       const duration = await readVideoDurationSeconds(file, {
         unreadable: copy.errUnreadableDuration,
         unsupported: copy.errUnsupportedVideo,
       });
       if (duration > 180) {
-        setMessage({
-          type: 'err',
-          text: copy.errVideoMaxDuration(slot, Math.ceil(duration)),
-        });
-        setUploadingVideoSlot(null);
+        const errText = copy.errVideoMaxDuration(slot, Math.ceil(duration));
+        setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+        setMessage({ type: 'err', text: errText });
         return;
       }
 
-      const cleanBrand = brandNameInput.trim().slice(0, 80);
+      const cleanBrand = targetBrand.brandName;
+      const bKey = targetBrand.brandKey;
       const packageMonths = selectedPackageMonths;
+      const expiresAt = computeAdExpiryIsoClient(packageMonths);
       let uploadedVideo: AdVideoRecord | null = null;
+      let syncTargetVideo: AdVideoRecord | null = null;
+      let serverSyncWarning = '';
 
       if (storageMode === 'device') {
         if (!storeId) throw new Error(copy.errStoreNotBound);
-        uploadedVideo = await saveDeviceAdVideo(storeId, slot, file, file.type || 'video/mp4', duration, {
-          brandName: cleanBrand,
-          packageMonths,
+        // Save locally immediately and update UI preview right away (never blocked by server/trial auth)
+        uploadedVideo = await saveDeviceAdVideo(
+          storeId,
+          slot,
+          file,
+          file.type || 'video/mp4',
+          duration,
+          {
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt,
+          }
+        );
+        syncTargetVideo = uploadedVideo;
+
+        recentUploadsRef.current.set(`v:${busyKey}`, Date.now());
+        setFailedPreviewKeys((prev) => {
+          if (!prev[slotErrKey]) return prev;
+          const next = { ...prev };
+          delete next[slotErrKey];
+          return next;
         });
-        if (
-          authToken &&
-          authToken !== 'offline-staff' &&
-          authToken !== 'offline-owner' &&
-          (typeof navigator === 'undefined' || navigator.onLine !== false)
-        ) {
-          const res = await fetch(`/api/staff/ads/upload/${slot}`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${authToken}`,
-              'Content-Type': file.type || 'video/mp4',
-              'X-Duration-Seconds': String(duration.toFixed(1)),
-              'X-Package-Months': String(packageMonths),
-              'X-Brand-Name': encodeURIComponent(cleanBrand),
-            },
-            body: file,
-          });
-          if (res.status === 401) {
-            onUnauthorized?.();
-            return;
-          }
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            throw new Error(errData?.error ? tr(errData.error) : copy.errVideoSync);
-          }
-          const upData = await res.json().catch(() => ({}));
-          if (upData?.video) {
-            uploadedVideo = upData.video as AdVideoRecord;
-            if (isFirebaseConfigured && storeId !== 999901) {
-              await upsertStoreAdInFirestore(storeId, 'video', uploadedVideo);
+        setVideos((prev) =>
+          [
+            ...prev.filter((v) => makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber) !== busyKey),
+            uploadedVideo!,
+          ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
+        );
+        setSelectedBrandKey(bKey);
+        setIsNewBrandDraft(false);
+
+        const canSyncServer =
+          !isLocalOnlyAdSession(storeId, authToken) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+        if (canSyncServer) {
+          try {
+            const res = await fetch(`/api/staff/ads/upload/${slot}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Content-Type': file.type || 'video/mp4',
+                'X-Duration-Seconds': String(duration.toFixed(1)),
+                'X-Package-Months': String(packageMonths),
+                'X-Brand-Name': encodeURIComponent(cleanBrand),
+                'X-Brand-Key': encodeURIComponent(bKey),
+              },
+              body: file,
+            });
+            if (res.ok) {
+              const upData = await res.json().catch(() => ({}));
+              if (upData?.video) {
+                syncTargetVideo = upData.video as AdVideoRecord;
+              }
+            } else {
+              const errData = await res.json().catch(() => ({}));
+              serverSyncWarning = errData?.error ? trRef.current(errData.error) : copy.errVideoSync;
             }
+          } catch {
+            serverSyncWarning = copy.errVideoSync;
           }
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
-          brandName: cleanBrand,
-          packageMonths,
-        });
-        const snap = await loadDeveloperDeviceSnapshot();
-        uploadedVideo = snap.videos.find((v) => v.slotNumber === slot) || null;
+      } else if (
+        developerLocalFallback &&
+        (authToken === 'offline-dev' || isLocalOnlyAdSession(undefined, authToken))
+      ) {
+        uploadedVideo = await saveDevAdVideoToDevice(
+          slot,
+          file,
+          file.type || 'video/mp4',
+          duration,
+          {
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt,
+          }
+        );
       } else {
         const res = await fetch(`${videoUploadEndpointBase}/${slot}`, {
           method: 'POST',
@@ -941,173 +1294,272 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             'X-Duration-Seconds': String(duration.toFixed(1)),
             'X-Package-Months': String(packageMonths),
             'X-Brand-Name': encodeURIComponent(cleanBrand),
+            'X-Brand-Key': encodeURIComponent(bKey),
           },
           body: file,
         });
         if (res.status === 401 || res.status === 403) {
-          onUnauthorized?.();
+          onUnauthorizedRef.current?.();
           return;
         }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? tr(data.error) : copy.errVideoUpload);
+        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errVideoUpload);
         if (data?.video) {
           uploadedVideo = data.video as AdVideoRecord;
-          if (isFirebaseConfigured) {
-            await upsertDeveloperAdInFirestore('video', uploadedVideo);
-          }
+          syncTargetVideo = uploadedVideo;
         }
         if (developerLocalFallback) {
           await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
+            brandKey: bKey,
             brandName: cleanBrand,
             packageMonths,
-            expiresAt: data.video?.expiresAt || null,
+            expiresAt: data.video?.expiresAt || expiresAt,
           }).catch(() => {});
         }
       }
 
-      if (uploadedVideo) {
+      if (uploadedVideo && storageMode !== 'device') {
+        recentUploadsRef.current.set(`v:${busyKey}`, Date.now());
+        setFailedPreviewKeys((prev) => {
+          if (!prev[slotErrKey]) return prev;
+          const next = { ...prev };
+          delete next[slotErrKey];
+          return next;
+        });
         setVideos((prev) =>
-          [...prev.filter((v) => v.slotNumber !== slot), uploadedVideo!].sort(
-            (a, b) => a.slotNumber - b.slotNumber
-          )
+          [
+            ...prev.filter((v) => makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber) !== busyKey),
+            uploadedVideo!,
+          ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
         );
       }
 
+      // Bind draft into active brand so remaining slots stay grouped under this brand
+      setSelectedBrandKey(bKey);
+      setIsNewBrandDraft(false);
+      setSavedCampaigns((prev) => {
+        const others = prev.filter((c) => c.brandKey !== bKey);
+        return [
+          ...others,
+          {
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt,
+            videoCount: 1,
+            bannerCount: 0,
+            updatedAt: new Date().toISOString(),
+          },
+        ];
+      });
+
       setMessage({
         type: 'ok',
-        text: copy.okVideoUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths)),
+        text: serverSyncWarning
+          ? `${copy.okVideoUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths))} (${serverSyncWarning})`
+          : copy.okVideoUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths)),
       });
-      if (storeId) {
-        dispatchLocalStoreSync('ads', storeId, `video-slot-${slot}`);
+
+      // Run Firestore metadata sync without delaying instant preview render
+      if (isFirebaseConfigured && syncTargetVideo) {
+        if (storageMode === 'device' && storeId && storeId !== 999901) {
+          void upsertStoreAdInFirestore(storeId, 'video', syncTargetVideo).catch(() => {});
+        } else if (storageMode === 'server') {
+          void upsertDeveloperAdInFirestore('video', syncTargetVideo).catch(() => {});
+        }
       }
-      onAdsChanged?.();
+
+      if (storeId) {
+        dispatchLocalStoreSync('ads', storeId, `video-${bKey}-slot-${slot}`);
+      }
+      onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errVideoUpload });
+      const errText = err?.message ? trRef.current(err.message) : copy.errVideoUpload;
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
     } finally {
-      setUploadingVideoSlot(null);
+      setUploadingVideos((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
     }
   };
 
   const handleDeleteVideoSlot = async (slot: number) => {
-    setDeletingVideoSlot(slot);
+    const bKey = activeBrandKey;
+    const busyKey = makeCompositeKey(bKey, slot);
+    const slotErrKey = `v:${busyKey}`;
+    setDeletingVideos((prev) => ({ ...prev, [busyKey]: true }));
+    setSlotErrors((prev) => {
+      if (!prev[slotErrKey]) return prev;
+      const next = { ...prev };
+      delete next[slotErrKey];
+      return next;
+    });
     setMessage(null);
     try {
       if (storageMode === 'device') {
         if (!storeId) throw new Error(copy.errStoreNotBound);
-        await deleteDeviceAdVideo(storeId, slot);
+        await deleteDeviceAdVideo(storeId, slot, bKey);
         if (
-          authToken &&
-          authToken !== 'offline-staff' &&
-          authToken !== 'offline-owner' &&
+          !isLocalOnlyAdSession(storeId, authToken) &&
           (typeof navigator === 'undefined' || navigator.onLine !== false)
         ) {
-          await fetch(`/api/staff/ads/videos/${slot}`, {
+          await fetch(`/api/staff/ads/videos/${slot}?brandKey=${encodeURIComponent(bKey)}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${authToken}` },
           }).catch(() => {});
         }
         if (isFirebaseConfigured && storeId !== 999901) {
-          await deleteStoreAdInFirestore(storeId, 'video', slot);
+          await deleteStoreAdInFirestore(storeId, 'video', slot, bKey);
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await deleteDevAdVideoFromDevice(slot);
+        await deleteDevAdVideoFromDevice(slot, bKey);
       } else {
-        const res = await fetch(`${videoDeleteEndpointBase}/${slot}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
+        const res = await fetch(
+          `${videoDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }
+        );
         if (res.status === 401 || res.status === 403) {
-          onUnauthorized?.();
+          onUnauthorizedRef.current?.();
           return;
         }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? tr(data.error) : copy.errVideoDelete);
+        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errVideoDelete);
         if (isFirebaseConfigured) {
-          await deleteDeveloperAdInFirestore('video', slot);
+          await deleteDeveloperAdInFirestore('video', slot, bKey);
         }
         if (developerLocalFallback) {
-          await deleteDevAdVideoFromDevice(slot).catch(() => {});
+          await deleteDevAdVideoFromDevice(slot, bKey).catch(() => {});
         }
       }
-      remoteVideoSlotsRef.current.delete(slot);
-      setVideos((prev) => prev.filter((v) => v.slotNumber !== slot));
+      remoteVideoKeysRef.current.delete(busyKey);
+      recentUploadsRef.current.delete(`v:${busyKey}`);
+      setVideos((prev) =>
+        prev.filter((v) => makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber) !== busyKey)
+      );
       setMessage({ type: 'ok', text: copy.okVideoDeleted(slot) });
       if (storeId) {
-        dispatchLocalStoreSync('ads', storeId, `video-delete-${slot}`);
+        dispatchLocalStoreSync('ads', storeId, `video-${bKey}-delete-${slot}`);
       }
-      onAdsChanged?.();
+      onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errVideoDelete });
+      const errText = err?.message ? trRef.current(err.message) : copy.errVideoDelete;
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
     } finally {
-      setDeletingVideoSlot(null);
+      setDeletingVideos((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
     }
   };
 
-  // --- BANNER IMAGE UPLOAD & DELETE ---
+  // --- BANNER IMAGE UPLOAD & DELETE (INSTANT PREVIEW FOR SLOTS 1–10) ---
 
   const handleUploadBannerSlot = async (slot: number, file?: File) => {
     if (!file) return;
     setMessage(null);
 
+    const targetBrand = resolveTargetBrandForMutation(true);
+    if (!targetBrand) return;
+
+    const busyKey = makeCompositeKey(targetBrand.brandKey, slot);
+    const slotErrKey = `b:${busyKey}`;
+    setSlotErrors((prev) => {
+      if (!prev[slotErrKey]) return prev;
+      const next = { ...prev };
+      delete next[slotErrKey];
+      return next;
+    });
+
     if (file.size > 15 * 1024 * 1024) {
-      setMessage({
-        type: 'err',
-        text: copy.errBannerMaxSize(slot),
-      });
+      const errText = copy.errBannerMaxSize(slot);
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
       return;
     }
 
-    setUploadingBannerSlot(slot);
+    setUploadingBanners((prev) => ({ ...prev, [busyKey]: true }));
+
     try {
-      const cleanBrand = brandNameInput.trim().slice(0, 80);
+      const cleanBrand = targetBrand.brandName;
+      const bKey = targetBrand.brandKey;
       const packageMonths = selectedPackageMonths;
+      const expiresAt = computeAdExpiryIsoClient(packageMonths);
       let uploadedBanner: AdBannerRecord | null = null;
+      let syncTargetBanner: AdBannerRecord | null = null;
+      let serverSyncWarning = '';
 
       if (storageMode === 'device') {
         if (!storeId) throw new Error(copy.errStoreNotBound);
         uploadedBanner = await saveDeviceAdBanner(storeId, slot, file, file.type || 'image/jpeg', {
+          brandKey: bKey,
           brandName: cleanBrand,
           packageMonths,
+          expiresAt,
         });
-        if (
-          authToken &&
-          authToken !== 'offline-staff' &&
-          authToken !== 'offline-owner' &&
-          (typeof navigator === 'undefined' || navigator.onLine !== false)
-        ) {
-          const res = await fetch(`/api/staff/ads/banners/upload/${slot}`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${authToken}`,
-              'Content-Type': file.type || 'image/jpeg',
-              'X-Package-Months': String(packageMonths),
-              'X-Brand-Name': encodeURIComponent(cleanBrand),
-            },
-            body: file,
-          });
-          if (res.status === 401) {
-            onUnauthorized?.();
-            return;
-          }
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            throw new Error(errData?.error ? tr(errData.error) : copy.errBannerSync);
-          }
-          const upData = await res.json().catch(() => ({}));
-          if (upData?.banner) {
-            uploadedBanner = upData.banner as AdBannerRecord;
-            if (isFirebaseConfigured && storeId !== 999901) {
-              await upsertStoreAdInFirestore(storeId, 'banner', uploadedBanner);
+        syncTargetBanner = uploadedBanner;
+
+        // Instant UI update before remote sync
+        recentUploadsRef.current.set(`b:${busyKey}`, Date.now());
+        setFailedPreviewKeys((prev) => {
+          if (!prev[slotErrKey]) return prev;
+          const next = { ...prev };
+          delete next[slotErrKey];
+          return next;
+        });
+        setBanners((prev) =>
+          [
+            ...prev.filter((b) => makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber) !== busyKey),
+            uploadedBanner!,
+          ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
+        );
+        setSelectedBrandKey(bKey);
+        setIsNewBrandDraft(false);
+
+        const canSyncServer =
+          !isLocalOnlyAdSession(storeId, authToken) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+        if (canSyncServer) {
+          try {
+            const res = await fetch(`/api/staff/ads/banners/upload/${slot}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Content-Type': file.type || 'image/jpeg',
+                'X-Package-Months': String(packageMonths),
+                'X-Brand-Name': encodeURIComponent(cleanBrand),
+                'X-Brand-Key': encodeURIComponent(bKey),
+              },
+              body: file,
+            });
+            if (res.ok) {
+              const upData = await res.json().catch(() => ({}));
+              if (upData?.banner) {
+                syncTargetBanner = upData.banner as AdBannerRecord;
+              }
+            } else {
+              const errData = await res.json().catch(() => ({}));
+              serverSyncWarning = errData?.error ? trRef.current(errData.error) : copy.errBannerSync;
             }
+          } catch {
+            serverSyncWarning = copy.errBannerSync;
           }
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+        uploadedBanner = await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+          brandKey: bKey,
           brandName: cleanBrand,
           packageMonths,
+          expiresAt,
         });
-        const snap = await loadDeveloperDeviceSnapshot();
-        uploadedBanner = snap.banners.find((b) => b.slotNumber === slot) || null;
       } else {
         const res = await fetch(`${bannerUploadEndpointBase}/${slot}`, {
           method: 'POST',
@@ -1116,334 +1568,617 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             'Content-Type': file.type || 'image/jpeg',
             'X-Package-Months': String(packageMonths),
             'X-Brand-Name': encodeURIComponent(cleanBrand),
+            'X-Brand-Key': encodeURIComponent(bKey),
           },
           body: file,
         });
         if (res.status === 401 || res.status === 403) {
-          onUnauthorized?.();
+          onUnauthorizedRef.current?.();
           return;
         }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? tr(data.error) : copy.errBannerUpload);
+        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errBannerUpload);
         if (data?.banner) {
           uploadedBanner = data.banner as AdBannerRecord;
-          if (isFirebaseConfigured) {
-            await upsertDeveloperAdInFirestore('banner', uploadedBanner);
-          }
+          syncTargetBanner = uploadedBanner;
         }
         if (developerLocalFallback) {
           await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+            brandKey: bKey,
             brandName: cleanBrand,
             packageMonths,
-            expiresAt: data.banner?.expiresAt || null,
+            expiresAt: data.banner?.expiresAt || expiresAt,
           }).catch(() => {});
         }
       }
 
-      if (uploadedBanner) {
+      if (uploadedBanner && storageMode !== 'device') {
+        recentUploadsRef.current.set(`b:${busyKey}`, Date.now());
+        setFailedPreviewKeys((prev) => {
+          if (!prev[slotErrKey]) return prev;
+          const next = { ...prev };
+          delete next[slotErrKey];
+          return next;
+        });
         setBanners((prev) =>
-          [...prev.filter((b) => b.slotNumber !== slot), uploadedBanner!].sort(
-            (a, b) => a.slotNumber - b.slotNumber
-          )
+          [
+            ...prev.filter((b) => makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber) !== busyKey),
+            uploadedBanner!,
+          ].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
         );
       }
 
+      setSelectedBrandKey(bKey);
+      setIsNewBrandDraft(false);
+      setSavedCampaigns((prev) => {
+        const others = prev.filter((c) => c.brandKey !== bKey);
+        return [
+          ...others,
+          {
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt,
+            videoCount: 0,
+            bannerCount: 1,
+            updatedAt: new Date().toISOString(),
+          },
+        ];
+      });
+
       setMessage({
         type: 'ok',
-        text: copy.okBannerUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths)),
+        text: serverSyncWarning
+          ? `${copy.okBannerUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths))} (${serverSyncWarning})`
+          : copy.okBannerUploaded(slot, cleanBrand, getAdDurationLabel(packageMonths)),
       });
-      if (storeId) {
-        dispatchLocalStoreSync('ads', storeId, `banner-slot-${slot}`);
+
+      if (isFirebaseConfigured && syncTargetBanner) {
+        if (storageMode === 'device' && storeId && storeId !== 999901) {
+          void upsertStoreAdInFirestore(storeId, 'banner', syncTargetBanner).catch(() => {});
+        } else if (storageMode === 'server') {
+          void upsertDeveloperAdInFirestore('banner', syncTargetBanner).catch(() => {});
+        }
       }
-      onAdsChanged?.();
+
+      if (storeId) {
+        dispatchLocalStoreSync('ads', storeId, `banner-${bKey}-slot-${slot}`);
+      }
+      onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errBannerUpload });
+      const errText = err?.message ? trRef.current(err.message) : copy.errBannerUpload;
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
     } finally {
-      setUploadingBannerSlot(null);
+      setUploadingBanners((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
     }
   };
 
   const handleDeleteBannerSlot = async (slot: number) => {
-    setDeletingBannerSlot(slot);
+    const bKey = activeBrandKey;
+    const busyKey = makeCompositeKey(bKey, slot);
+    const slotErrKey = `b:${busyKey}`;
+    setDeletingBanners((prev) => ({ ...prev, [busyKey]: true }));
+    setSlotErrors((prev) => {
+      if (!prev[slotErrKey]) return prev;
+      const next = { ...prev };
+      delete next[slotErrKey];
+      return next;
+    });
     setMessage(null);
     try {
       if (storageMode === 'device') {
         if (!storeId) throw new Error(copy.errStoreNotBound);
-        await deleteDeviceAdBanner(storeId, slot);
+        await deleteDeviceAdBanner(storeId, slot, bKey);
         if (
-          authToken &&
-          authToken !== 'offline-staff' &&
-          authToken !== 'offline-owner' &&
+          !isLocalOnlyAdSession(storeId, authToken) &&
           (typeof navigator === 'undefined' || navigator.onLine !== false)
         ) {
-          await fetch(`/api/staff/ads/banners/${slot}`, {
+          await fetch(`/api/staff/ads/banners/${slot}?brandKey=${encodeURIComponent(bKey)}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${authToken}` },
           }).catch(() => {});
         }
         if (isFirebaseConfigured && storeId !== 999901) {
-          await deleteStoreAdInFirestore(storeId, 'banner', slot);
+          await deleteStoreAdInFirestore(storeId, 'banner', slot, bKey);
         }
       } else if (developerLocalFallback && authToken === 'offline-dev') {
-        await deleteDevAdBannerFromDevice(slot);
+        await deleteDevAdBannerFromDevice(slot, bKey);
       } else {
-        const res = await fetch(`${bannerDeleteEndpointBase}/${slot}`, {
+        const res = await fetch(
+          `${bannerDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }
+        );
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorizedRef.current?.();
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errBannerDelete);
+        if (isFirebaseConfigured) {
+          await deleteDeveloperAdInFirestore('banner', slot, bKey);
+        }
+        if (developerLocalFallback) {
+          await deleteDevAdBannerFromDevice(slot, bKey).catch(() => {});
+        }
+      }
+      remoteBannerKeysRef.current.delete(busyKey);
+      recentUploadsRef.current.delete(`b:${busyKey}`);
+      setBanners((prev) =>
+        prev.filter((b) => makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber) !== busyKey)
+      );
+      setMessage({ type: 'ok', text: copy.okBannerDeleted(slot) });
+      if (storeId) {
+        dispatchLocalStoreSync('ads', storeId, `banner-${bKey}-delete-${slot}`);
+      }
+      onAdsChangedRef.current?.();
+    } catch (err: any) {
+      const errText = err?.message ? trRef.current(err.message) : copy.errBannerDelete;
+      setSlotErrors((prev) => ({ ...prev, [slotErrKey]: errText }));
+      setMessage({ type: 'err', text: errText });
+    } finally {
+      setDeletingBanners((prev) => {
+        const next = { ...prev };
+        delete next[busyKey];
+        return next;
+      });
+    }
+  };
+
+  // --- SAVE SETTINGAN IKLAN (MULTI-BRAND UP TO 10 ACTIVE BRANDS) ---
+
+  const handleSaveBrandSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMessage(null);
+
+    const targetBrand = resolveTargetBrandForMutation(false);
+    if (!targetBrand) return;
+
+    const cleanBrand = targetBrand.brandName;
+    const bKey = targetBrand.brandKey;
+    const packageMonths = selectedPackageMonths;
+    const expiresAt = computeAdExpiryIsoClient(packageMonths);
+    const now = new Date().toISOString();
+
+    setSavingBrandSettings(true);
+    try {
+      let updatedVideosForBrand: AdVideoRecord[] | null = null;
+      let updatedBannersForBrand: AdBannerRecord[] | null = null;
+      let savedCampaign: AdBrandCampaignSummary = {
+        brandKey: bKey,
+        brandName: cleanBrand,
+        packageMonths,
+        expiresAt,
+        videoCount: 0,
+        bannerCount: 0,
+        updatedAt: now,
+      };
+
+      if (storageMode === 'device') {
+        if (!storeId) throw new Error(copy.errStoreNotBound);
+        const localRes = await saveDeviceAdBrandCampaign(storeId, {
+          brandKey: bKey,
+          brandName: cleanBrand,
+          packageMonths,
+          expiresAt,
+        });
+        savedCampaign = localRes.campaign;
+        updatedVideosForBrand = localRes.updatedVideos;
+        updatedBannersForBrand = localRes.updatedBanners;
+
+        if (
+          !isLocalOnlyAdSession(storeId, authToken) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const res = await fetch('/api/staff/ads/brands', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              brandKey: bKey,
+              brandName: cleanBrand,
+              packageMonths,
+              expiresAt,
+            }),
+          }).catch(() => null);
+          if (res && res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data?.brand) savedCampaign = data.brand as AdBrandCampaignSummary;
+            if (Array.isArray(data?.videos) && data.videos.length > 0 && updatedVideosForBrand.length === 0) {
+              updatedVideosForBrand = data.videos as AdVideoRecord[];
+            }
+            if (Array.isArray(data?.banners) && data.banners.length > 0 && updatedBannersForBrand.length === 0) {
+              updatedBannersForBrand = data.banners as AdBannerRecord[];
+            }
+          }
+        }
+
+        if (isFirebaseConfigured && storeId !== 999901) {
+          void upsertStoreAdBrandSettingsInFirestore(
+            storeId,
+            updatedVideosForBrand,
+            updatedBannersForBrand
+          ).catch(() => {});
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        const localRes = await saveDevAdBrandCampaignToDevice({
+          brandKey: bKey,
+          brandName: cleanBrand,
+          packageMonths,
+          expiresAt,
+        });
+        savedCampaign = localRes.campaign;
+        updatedVideosForBrand = localRes.updatedVideos;
+        updatedBannersForBrand = localRes.updatedBanners;
+      } else {
+        const res = await fetch('/api/dev/ads/brands', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt,
+          }),
+        });
+        if (res.status === 401 || res.status === 403) {
+          onUnauthorizedRef.current?.();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error ? trRef.current(data.error) : copy.errBrandSave);
+        }
+        if (data?.brand) savedCampaign = data.brand as AdBrandCampaignSummary;
+        if (Array.isArray(data?.videos)) {
+          updatedVideosForBrand = data.videos as AdVideoRecord[];
+        }
+        if (Array.isArray(data?.banners)) {
+          updatedBannersForBrand = data.banners as AdBannerRecord[];
+        }
+
+        if (developerLocalFallback) {
+          await saveDevAdBrandCampaignToDevice({
+            brandKey: bKey,
+            brandName: cleanBrand,
+            packageMonths,
+            expiresAt: savedCampaign.expiresAt,
+          }).catch(() => {});
+        }
+        if (isFirebaseConfigured && updatedVideosForBrand && updatedBannersForBrand) {
+          void upsertDeveloperAdBrandSettingsInFirestore(
+            updatedVideosForBrand,
+            updatedBannersForBrand
+          ).catch(() => {});
+        }
+      }
+
+      // Merge into React state without touching other saved brands or wiping current brand media
+      setVideos((prev) => {
+        const nextForBrand =
+          updatedVideosForBrand !== null
+            ? updatedVideosForBrand
+            : prev
+                .filter((v) => resolveRecordBrandKey(v) === bKey)
+                .map((v) => ({
+                  ...v,
+                  brandKey: bKey,
+                  brandName: cleanBrand,
+                  packageMonths,
+                  expiresAt: savedCampaign.expiresAt,
+                  updatedAt: now,
+                }));
+        return [...prev.filter((v) => resolveRecordBrandKey(v) !== bKey), ...nextForBrand].sort(
+          (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+        );
+      });
+      setBanners((prev) => {
+        const nextForBrand =
+          updatedBannersForBrand !== null
+            ? updatedBannersForBrand
+            : prev
+                .filter((b) => resolveRecordBrandKey(b) === bKey)
+                .map((b) => ({
+                  ...b,
+                  brandKey: bKey,
+                  brandName: cleanBrand,
+                  packageMonths,
+                  expiresAt: savedCampaign.expiresAt,
+                  updatedAt: now,
+                }));
+        return [...prev.filter((b) => resolveRecordBrandKey(b) !== bKey), ...nextForBrand].sort(
+          (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
+        );
+      });
+      setSavedCampaigns((prev) => [...prev.filter((c) => c.brandKey !== bKey), savedCampaign]);
+      setSelectedBrandKey(bKey);
+      setIsNewBrandDraft(false);
+
+      const nextCount = Math.min(
+        MAX_AD_BRANDS,
+        new Set([...brandSummaries.map((b) => b.brandKey), bKey]).size
+      );
+
+      setMessage({
+        type: 'ok',
+        text: copy.okBrandSaved(
+          cleanBrand,
+          getAdDurationLabel(packageMonths),
+          nextCount,
+          MAX_AD_BRANDS
+        ),
+      });
+
+      if (storeId) {
+        dispatchLocalStoreSync('ads', storeId, `brand-save-${bKey}`);
+      }
+      onAdsChangedRef.current?.();
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err?.message ? trRef.current(err.message) : copy.errBrandSave });
+    } finally {
+      setSavingBrandSettings(false);
+    }
+  };
+
+  const handleDeleteBrandCampaign = async () => {
+    if (isNewBrandDraft || !selectedBrandKey) return;
+    const targetBrand = brandSummaries.find((b) => b.brandKey === selectedBrandKey);
+    const labelName = targetBrand?.brandName || brandNameInput.trim() || selectedBrandKey;
+    const bKey = selectedBrandKey;
+
+    setDeletingBrand(true);
+    setMessage(null);
+    try {
+      const localVideoSlots = videos
+        .filter((v) => resolveRecordBrandKey(v) === bKey)
+        .map((v) => v.slotNumber);
+      const localBannerSlots = banners
+        .filter((b) => resolveRecordBrandKey(b) === bKey)
+        .map((b) => b.slotNumber);
+
+      if (storageMode === 'device') {
+        if (!storeId) throw new Error(copy.errStoreNotBound);
+        const delRes = await deleteDeviceAdBrandCampaign(storeId, bKey);
+        if (
+          !isLocalOnlyAdSession(storeId, authToken) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          await fetch(`/api/staff/ads/brands/${encodeURIComponent(bKey)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }).catch(() => {});
+        }
+        if (isFirebaseConfigured && storeId !== 999901) {
+          await deleteStoreAdBrandInFirestore(
+            storeId,
+            bKey,
+            Array.from(new Set([...localVideoSlots, ...delRes.videoSlots])),
+            Array.from(new Set([...localBannerSlots, ...delRes.bannerSlots]))
+          );
+        }
+      } else if (developerLocalFallback && authToken === 'offline-dev') {
+        await deleteDevAdBrandCampaignFromDevice(bKey);
+      } else {
+        const res = await fetch(`/api/dev/ads/brands/${encodeURIComponent(bKey)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${authToken}` },
         });
         if (res.status === 401 || res.status === 403) {
-          onUnauthorized?.();
+          onUnauthorizedRef.current?.();
           return;
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? tr(data.error) : copy.errBannerDelete);
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data?.error ? trRef.current(data.error) : copy.errBrandDelete);
+        }
         if (isFirebaseConfigured) {
-          await deleteDeveloperAdInFirestore('banner', slot);
+          await deleteDeveloperAdBrandInFirestore(bKey, localVideoSlots, localBannerSlots);
         }
         if (developerLocalFallback) {
-          await deleteDevAdBannerFromDevice(slot).catch(() => {});
+          await deleteDevAdBrandCampaignFromDevice(bKey).catch(() => {});
         }
       }
-      remoteBannerSlotsRef.current.delete(slot);
-      setBanners((prev) => prev.filter((b) => b.slotNumber !== slot));
-      setMessage({ type: 'ok', text: copy.okBannerDeleted(slot) });
-      if (storeId) {
-        dispatchLocalStoreSync('ads', storeId, `banner-delete-${slot}`);
+
+      const remainingBrands = brandSummaries.filter((b) => b.brandKey !== bKey);
+      setVideos((prev) => prev.filter((v) => resolveRecordBrandKey(v) !== bKey));
+      setBanners((prev) => prev.filter((b) => resolveRecordBrandKey(b) !== bKey));
+      setSavedCampaigns((prev) => prev.filter((c) => c.brandKey !== bKey));
+      setConfirmDeleteBrand(false);
+
+      if (remainingBrands.length > 0) {
+        setSelectedBrandKey(remainingBrands[0].brandKey);
+        setBrandNameInput(remainingBrands[0].brandName || '');
+        setSelectedPackageMonths(remainingBrands[0].packageMonths || 3);
+        setIsNewBrandDraft(false);
+      } else {
+        setSelectedBrandKey('');
+        setBrandNameInput('');
+        setSelectedPackageMonths(3);
+        setIsNewBrandDraft(true);
       }
-      onAdsChanged?.();
+
+      setMessage({ type: 'ok', text: copy.okBrandDeleted(labelName) });
+      if (storeId) {
+        dispatchLocalStoreSync('ads', storeId, `brand-delete-${bKey}`);
+      }
+      onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errBannerDelete });
+      setMessage({ type: 'err', text: err?.message ? trRef.current(err.message) : copy.errBrandDelete });
     } finally {
-      setDeletingBannerSlot(null);
+      setDeletingBrand(false);
     }
   };
 
-  const videoBySlot = new Map(videos.map((v) => [v.slotNumber, v]));
-  const bannerBySlot = new Map(banners.map((b) => [b.slotNumber, b]));
+  // Filtered slots for the currently active/draft brand
+  const currentBrandVideos = useMemo(() => {
+    if (isNewBrandDraft && !selectedBrandKey) {
+      // Only show if user already typed & uploaded something into draft brand
+      return videos.filter((v) => resolveRecordBrandKey(v) === activeBrandKey);
+    }
+    return videos.filter((v) => resolveRecordBrandKey(v) === activeBrandKey);
+  }, [videos, activeBrandKey, isNewBrandDraft, selectedBrandKey]);
 
-  const renderVideoSlots = (slots: number[], sectionTitle: string, sectionHint: string) => (
+  const currentBrandBanners = useMemo(() => {
+    return banners.filter((b) => resolveRecordBrandKey(b) === activeBrandKey);
+  }, [banners, activeBrandKey]);
+
+  const videoBySlot = useMemo(
+    () => new Map(currentBrandVideos.map((v) => [v.slotNumber, v])),
+    [currentBrandVideos]
+  );
+  const bannerBySlot = useMemo(
+    () => new Map(currentBrandBanners.map((b) => [b.slotNumber, b])),
+    [currentBrandBanners]
+  );
+
+  const renderVideoSlotGroup = (slots: number[], groupTitle: string) => (
     <div className="space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 pb-2 border-b border-sky-200/80">
-        <h3 className="font-display text-base font-extrabold text-[#1E293B] flex items-center gap-2">
-          <Film className="w-4 h-4 text-[#0284C7]" />
-          {sectionTitle}
-        </h3>
-        <span className="text-xs text-[#475569]">{sectionHint}</span>
-      </div>
-
+      <h4 className="text-xs sm:text-sm font-bold text-[#0369A1] uppercase tracking-wide flex items-center gap-1.5">
+        <Film className="w-4 h-4" />
+        {groupTitle}
+      </h4>
       <div className="space-y-3">
         {slots.map((slot) => {
           const item = videoBySlot.get(slot);
-          const isUploading = uploadingVideoSlot === slot;
-          const isDeleting = deletingVideoSlot === slot;
+          const busyKey = makeCompositeKey(activeBrandKey, slot);
+          const slotErrKey = `v:${busyKey}`;
+          const isUploading = Boolean(uploadingVideos[busyKey]);
+          const isDeleting = Boolean(deletingVideos[busyKey]);
+          const slotError = slotErrors[slotErrKey];
+          const previewFailed = Boolean(failedPreviewKeys[slotErrKey]);
 
           return (
             <div
-              key={slot}
-              className="bg-white/95 rounded-3xl border border-sky-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]"
+              key={`${activeBrandKey}-video-row-${slot}`}
+              className="bg-white/95 rounded-3xl border border-sky-200 p-4 space-y-3 shadow-[0_10px_28px_rgba(148,163,184,0.14)]"
             >
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4 flex-1 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] font-mono font-bold text-sm flex items-center justify-center shrink-0">
-                  #{slot}
-                </div>
-
-                {isUploading ? (
-                  <div className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-video rounded-xl border-2 border-sky-300 bg-gradient-to-br from-[#E0F2FE] to-[#ECFDF5] flex flex-col items-center justify-center gap-2 text-xs font-bold text-[#0369A1] shrink-0 animate-pulse">
-                    <Loader2 className="w-6 h-6 animate-spin text-[#0284C7]" />
-                    <span>{copy.uploading}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 flex-1 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] font-mono font-bold text-sm flex items-center justify-center shrink-0">
+                    #{slot}
                   </div>
-                ) : item ? (
-                  <video
-                    key={`${item.id}-${item.videoUrl}-${item.updatedAt}`}
-                    src={item.videoUrl}
-                    controls
-                    playsInline
-                    className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-video rounded-xl bg-slate-950 object-contain border border-sky-200 shrink-0"
-                  />
-                ) : (
-                  <div className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-video rounded-xl border-2 border-dashed border-sky-200 bg-[#F0F9FF] flex flex-col items-center justify-center text-xs text-[#475569] shrink-0">
-                    <Video className="w-5 h-5 mb-1 text-[#0284C7]" />
-                    {copy.videoSlotEmpty(slot)}
-                  </div>
-                )}
 
-                <div className="flex-1 min-w-0 space-y-1">
-                  <p className="font-display font-bold text-[#1E293B] text-sm">
-                    {copy.videoSlotTitle(slot)}
-                    {item?.brandName ? ` · ${item.brandName}` : ''}
-                  </p>
-                  {item ? (
-                    <div className="space-y-0.5 text-xs">
-                      <p className="text-emerald-700 font-mono font-semibold tabular-nums">
-                        {copy.videoActiveMeta(
-                          Math.round(item.durationSeconds),
-                          formatBytes(item.fileSizeBytes)
-                        )}
-                      </p>
-                      <p className="text-[#475569] font-medium tabular-nums">
-                        {copy.packageLabel(getAdDurationLabel(item.packageMonths || 3))}
-                        {item.expiresAt
-                          ? copy.validUntil(formatDateLocalized(item.expiresAt))
-                          : ''}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-[#475569]">{copy.videoSlotHint}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0 self-stretch sm:self-center justify-end">
-                <label className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(125,211,252,0.3)] btn-pastel-spring">
                   {isUploading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      {copy.uploading}
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4" />
-                      {item ? copy.renewOrReplace : copy.uploadVideo}
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="video/mp4,video/webm,video/quicktime"
-                    disabled={isUploading}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      handleUploadVideoSlot(slot, f);
-                    }}
-                  />
-                </label>
-
-                {item && (
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => handleDeleteVideoSlot(slot)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap btn-pastel-spring"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    {copy.deleteBtn}
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-
-  const renderBannerSlots = () => (
-    <div className="space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 pb-2 border-b border-sky-200/80">
-        <h3 className="font-display text-base font-extrabold text-[#1E293B] flex items-center gap-2">
-          <ImageIcon className="w-4 h-4 text-[#0284C7]" />
-          {copy.bannerSectionTitle}
-        </h3>
-        <span className="text-xs text-[#475569]">{copy.bannerSectionHint}</span>
-      </div>
-
-      <div className="space-y-3">
-        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((slot) => {
-          const item = bannerBySlot.get(slot);
-          const isUploading = uploadingBannerSlot === slot;
-          const isDeleting = deletingBannerSlot === slot;
-
-          return (
-            <div
-              key={slot}
-              className="bg-white/95 rounded-3xl border border-sky-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4 flex-1 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] font-mono font-bold text-sm flex items-center justify-center shrink-0">
-                  #{slot}
-                </div>
-
-                {isUploading ? (
-                  <div className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-[16/9] sm:aspect-[16/7] rounded-xl border-2 border-sky-300 bg-gradient-to-br from-[#E0F2FE] to-[#ECFDF5] flex flex-col items-center justify-center gap-2 text-xs font-bold text-[#0369A1] shrink-0 animate-pulse">
-                    <Loader2 className="w-6 h-6 animate-spin text-[#0284C7]" />
-                    <span>{copy.uploading}</span>
-                  </div>
-                ) : item ? (
-                  <img
-                    key={`${item.id}-${item.imageUrl}-${item.updatedAt}`}
-                    src={item.imageUrl}
-                    alt={copy.bannerAlt(slot)}
-                    className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-[16/9] sm:aspect-[16/7] rounded-xl bg-slate-50 object-contain border border-sky-200 shrink-0"
-                  />
-                ) : (
-                  <div className="w-full sm:w-52 md:w-60 2xl:w-72 aspect-[16/9] sm:aspect-[16/7] rounded-xl border-2 border-dashed border-sky-200 bg-[#F0F9FF] flex flex-col items-center justify-center text-xs text-[#475569] shrink-0">
-                    <ImageIcon className="w-5 h-5 mb-1 text-[#0284C7]" />
-                    {copy.bannerSlotEmpty(slot)}
-                  </div>
-                )}
-
-                <div className="flex-1 min-w-0 space-y-1">
-                  <p className="font-display font-bold text-[#1E293B] text-sm">
-                    {copy.bannerSlotTitle(slot)}
-                    {item?.brandName ? ` · ${item.brandName}` : ''}
-                  </p>
-                  {item ? (
-                    <div className="space-y-0.5 text-xs">
-                      <p className="text-emerald-700 font-mono font-semibold tabular-nums">
-                        {copy.bannerActiveMeta(formatBytes(item.fileSizeBytes))}
-                      </p>
-                      <p className="text-[#475569] font-medium tabular-nums">
-                        {copy.packageLabel(getAdDurationLabel(item.packageMonths || 3))}
-                        {item.expiresAt
-                          ? copy.validUntil(formatDateLocalized(item.expiresAt))
-                          : ''}
-                      </p>
+                    <div className="w-full sm:w-52 md:w-60 aspect-video rounded-xl border-2 border-sky-300 bg-gradient-to-br from-[#E0F2FE] to-[#ECFDF5] flex flex-col items-center justify-center gap-2 text-xs font-bold text-[#0369A1] shrink-0 animate-pulse">
+                      <Loader2 className="w-6 h-6 animate-spin text-[#0284C7]" />
+                      <span>{copy.uploading}</span>
                     </div>
+                  ) : item ? (
+                    previewFailed ? (
+                      <div className="w-full sm:w-52 md:w-60 aspect-video rounded-xl border-2 border-emerald-300 bg-[#ECFDF5] flex flex-col items-center justify-center px-3 text-center text-xs text-emerald-900 shrink-0 gap-1">
+                        <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+                        <span className="font-bold">
+                          {copy.videoSlotTitle(slot)} ({Math.round(item.durationSeconds)}s)
+                        </span>
+                      </div>
+                    ) : (
+                      <video
+                        key={`${activeBrandKey}-${slot}-${item.id}-${item.updatedAt}-${item.videoUrl}`}
+                        src={item.videoUrl}
+                        controls
+                        muted
+                        playsInline
+                        preload="auto"
+                        onError={() =>
+                          setFailedPreviewKeys((prev) => ({ ...prev, [slotErrKey]: true }))
+                        }
+                        className="w-full sm:w-52 md:w-60 aspect-video rounded-xl bg-slate-950 object-contain border border-sky-200 shrink-0"
+                      />
+                    )
                   ) : (
-                    <p className="text-xs text-[#475569]">{copy.bannerSlotHint}</p>
+                    <div className="w-full sm:w-52 md:w-60 aspect-video rounded-xl border-2 border-dashed border-sky-200 bg-[#F0F9FF] flex flex-col items-center justify-center text-xs text-[#475569] shrink-0">
+                      <Video className="w-5 h-5 mb-1 text-[#0284C7]" />
+                      {copy.videoSlotEmpty(slot)}
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="font-display font-bold text-[#1E293B] text-sm">
+                      {copy.videoSlotTitle(slot)}
+                      {item?.brandName ? ` · ${item.brandName}` : ''}
+                    </p>
+                    {item ? (
+                      <div className="space-y-0.5 text-xs">
+                        <p className="text-emerald-700 font-mono font-semibold tabular-nums">
+                          {copy.videoActiveMeta(
+                            Math.round(item.durationSeconds),
+                            formatBytes(item.fileSizeBytes)
+                          )}
+                        </p>
+                        <p className="text-[#475569] font-medium tabular-nums">
+                          {copy.packageLabel(getAdDurationLabel(item.packageMonths || 3))}
+                          {item.expiresAt
+                            ? copy.validUntil(formatDateLocalized(item.expiresAt))
+                            : ''}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#475569]">{copy.videoSlotHint}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0 self-stretch sm:self-center justify-end">
+                  <label className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(125,211,252,0.3)] btn-pastel-spring">
+                    {isUploading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {copy.uploading}
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-4 h-4" />
+                        {item ? copy.renewOrReplace : copy.uploadVideo}
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="video/*,video/mp4,video/webm,video/quicktime,video/x-m4v"
+                      disabled={isUploading}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleUploadVideoSlot(slot, f);
+                      }}
+                    />
+                  </label>
+
+                  {item && (
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => handleDeleteVideoSlot(slot)}
+                      className="min-h-[44px] px-3.5 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap btn-pastel-spring"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      {copy.deleteBtn}
+                    </button>
                   )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0 self-stretch sm:self-center justify-end">
-                <label className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(125,211,252,0.3)] btn-pastel-spring">
-                  {isUploading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      {copy.uploading}
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4" />
-                      {item ? copy.renewOrReplace : copy.uploadBanner}
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    disabled={isUploading}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      handleUploadBannerSlot(slot, f);
-                    }}
-                  />
-                </label>
-
-                {item && (
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => handleDeleteBannerSlot(slot)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap btn-pastel-spring"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    {copy.deleteBtn}
-                  </button>
-                )}
-              </div>
+              {slotError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{slotError}</span>
+                </div>
+              )}
             </div>
           );
         })}
@@ -1453,230 +2188,424 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
 
   return (
     <section className="space-y-6 animate-pastel-enter">
+      {/* Header Summary */}
       <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
         <div>
           <h2 className="font-display text-lg font-extrabold text-[#1E293B]">{title}</h2>
           <p className="text-sm text-[#475569] mt-0.5">{subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0 text-xs font-mono font-semibold text-[#0369A1] tabular-nums bg-[#E0F2FE] border border-sky-200 px-3.5 py-2 rounded-full">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 text-xs font-mono font-semibold text-[#0369A1] tabular-nums bg-[#E0F2FE] border border-sky-200 px-3.5 py-2 rounded-full">
           <span>
-            {videos.length}/10 {copy.countVideo}
+            {brandSummaries.length}/{MAX_AD_BRANDS} Brand
           </span>
           <span>·</span>
           <span>
-            {banners.length}/10 {copy.countBanner}
+            {videos.length} {copy.countVideo}
+          </span>
+          <span>·</span>
+          <span>
+            {banners.length} {copy.countBanner}
           </span>
         </div>
       </div>
 
-      {/* STEP 1: BRAND NAME & AD DURATION (1 / 3 / 6 / 12 MONTHS) + SUBMIT */}
-      {step === 'brand_setup' ? (
-        <form
-          onSubmit={handleSubmitBrandSetup}
-          className="bg-white/95 rounded-3xl border border-sky-200 p-6 sm:p-8 space-y-6 shadow-[0_14px_36px_rgba(148,163,184,0.18)]"
-        >
-          <div className="flex items-center gap-3 border-b border-sky-100 pb-4">
-            <span className="w-10 h-10 rounded-xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5" />
-            </span>
-            <div>
-              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                {copy.step1Title}
-              </h3>
-              <p className="text-xs sm:text-sm text-[#475569]">{copy.step1Subtitle}</p>
-            </div>
+      {/* Multi-Brand Selector Bar (Up to 10 Active Brands Simultaneously) */}
+      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3 shadow-[0_12px_32px_rgba(148,163,184,0.14)]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#0284C7]" />
+              {copy.multiBrandHeader(brandSummaries.length, MAX_AD_BRANDS)}
+            </h3>
+            <p className="text-xs text-[#475569] mt-0.5">{copy.multiBrandHint}</p>
           </div>
 
-          {setupError && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleStartNewBrandDraft}
+              disabled={brandSummaries.length >= MAX_AD_BRANDS}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-pastel-spring"
             >
-              {setupError}
-            </div>
-          )}
+              <Plus className="w-4 h-4" />
+              {copy.addNewBrandBtn}
+            </button>
 
-          <div className="space-y-5">
-            <div>
-              <label
-                htmlFor="ad-brand-name"
-                className="block text-sm font-semibold text-[#1E293B] mb-2"
-              >
-                {copy.brandLabel}
-              </label>
-              <div className="relative">
-                <Tag className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="ad-brand-name"
-                  type="text"
-                  maxLength={80}
-                  value={brandNameInput}
-                  onChange={(e) => {
-                    setBrandNameInput(e.target.value);
-                    if (setupError) setSetupError('');
-                  }}
-                  placeholder={copy.brandPlaceholder}
-                  className="w-full min-h-[48px] pl-10 pr-4 py-2.5 rounded-full border-2 border-sky-200 text-sm text-[#1E293B] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#38BDF8]"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-sm font-semibold text-[#1E293B] mb-2">
-                {copy.durationLabel}
-              </span>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {BRAND_AD_DURATION_OPTIONS.map((opt) => {
-                  const active = selectedPackageMonths === opt.months;
-                  return (
-                    <button
-                      key={opt.months}
-                      type="button"
-                      onClick={() => setSelectedPackageMonths(opt.months)}
-                      className={`min-h-[48px] px-3 sm:px-4 py-2.5 rounded-full border text-xs sm:text-sm font-bold transition-all cursor-pointer text-center leading-tight btn-pastel-spring ${
-                        active
-                          ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-sm'
-                          : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-                      }`}
-                    >
-                      {getAdDurationLabel(opt.months)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3">
-              {copy.durationNoticePre}
-              <strong className="tabular-nums">{getAdDurationLabel(selectedPackageMonths)}</strong>
-              {copy.durationNoticePost}
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-sky-100">
-            {videos.length > 0 || banners.length > 0 ? (
+            {!isNewBrandDraft && selectedBrandKey && !confirmDeleteBrand && (
               <button
                 type="button"
-                onClick={() => {
-                  setSetupError('');
-                  setStep('upload_content');
-                }}
-                className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-semibold cursor-pointer btn-pastel-spring"
+                onClick={() => setConfirmDeleteBrand(true)}
+                className="min-h-[44px] px-3.5 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
               >
-                {copy.viewActiveMaterials(videos.length, banners.length)}
+                <Trash2 className="w-4 h-4" />
+                {copy.deleteBrandBtn}
               </button>
-            ) : (
-              <span />
             )}
 
-            <button
-              type="submit"
-              className="min-h-[48px] px-8 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-display font-bold text-sm cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.32)] btn-pastel-spring"
-            >
-              {copy.submitBtn}
-            </button>
-          </div>
-        </form>
-      ) : (
-        /* STEP 2: IKLAN VIDEO (10 BARIS) & IKLAN BANNER (10 BARIS) */
-        <div className="space-y-6">
-          <div className="bg-white/95 rounded-3xl border border-sky-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <button
-                type="button"
-                onClick={() => setStep('brand_setup')}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#1E293B] font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer shrink-0 btn-pastel-spring"
-              >
-                <ArrowLeft className="w-4 h-4 shrink-0" />
-                {copy.changeBrandDuration}
-              </button>
-
-              <div className="text-[#475569]">
-                <span>{copy.brandPrefix} </span>
-                <strong className="text-[#1E293B]">
-                  {brandNameInput.trim() || copy.notSet}
-                </strong>
-                <span className="mx-2 text-slate-300">|</span>
-                <span>{copy.durationPrefix} </span>
-                <strong className="text-[#0369A1] tabular-nums">
-                  {getAdDurationLabel(selectedPackageMonths)}
-                </strong>
+            {confirmDeleteBrand && (
+              <div className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deletingBrand}
+                  onClick={handleDeleteBrandCampaign}
+                  className="min-h-[44px] px-3.5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {deletingBrand ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  {copy.confirmDeleteBrandBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteBrand(false)}
+                  className="min-h-[44px] px-3 py-2 rounded-full border border-sky-200 bg-white text-[#475569] text-xs font-semibold cursor-pointer"
+                >
+                  {copy.cancelBtn}
+                </button>
               </div>
-            </div>
+            )}
           </div>
+        </div>
 
-          {/* Menu Iklan Video (10 baris) & Menu Iklan Banner (10 baris) */}
-          <div className="inline-flex flex-wrap gap-2 bg-white/95 p-1.5 rounded-3xl sm:rounded-full border border-sky-200 max-w-full shadow-[0_10px_28px_rgba(148,163,184,0.16)]">
-            <button
-              type="button"
-              onClick={() => setMediaTab('video')}
-              className={`min-h-[44px] px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
-                mediaTab === 'video'
-                  ? 'bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] text-[#1E293B] shadow-xs'
-                  : 'text-[#475569] hover:bg-sky-50'
-              }`}
-            >
-              <Film className="w-4 h-4 shrink-0" />
-              <span>{copy.tabVideoLabel(videos.length)}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMediaTab('banner')}
-              className={`min-h-[44px] px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
-                mediaTab === 'banner'
-                  ? 'bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] text-[#1E293B] shadow-xs'
-                  : 'text-[#475569] hover:bg-sky-50'
-              }`}
-            >
-              <ImageIcon className="w-4 h-4 shrink-0" />
-              <span>{copy.tabBannerLabel(banners.length)}</span>
-            </button>
-          </div>
-
-          {message && (
-            <div
-              className={`p-4 rounded-2xl border text-sm ${
-                message.type === 'ok'
-                  ? 'bg-[#ECFDF5] border-emerald-200 text-emerald-900'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
-              }`}
-            >
-              {message.text}
-            </div>
-          )}
-
-          {loading && videos.length === 0 && banners.length === 0 ? (
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center text-sm text-[#475569]">
-              {copy.loadingSlots}
-            </div>
-          ) : mediaTab === 'video' ? (
-            <div className="space-y-8">
-              <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 px-4 py-3 text-xs sm:text-sm text-[#1E293B]">
-                {copy.videoInfoPre}
-                <strong>{copy.videoInfoStrong1}</strong>
-                {copy.videoInfoMid1}
-                <strong>{copy.videoInfoSkip1}</strong>
-                {copy.videoInfoMid2}
-                <strong>{copy.videoInfoOrderBtn}</strong> (<strong>{copy.videoInfoSkip2}</strong>
-                {copy.videoInfoMid3}
-                <strong>{copy.videoInfoRatio1}</strong>
-                {copy.videoInfoMid4}
-                <strong>{copy.videoInfoRatio2}</strong>
-                {copy.videoInfoMid5}
-                <strong>{copy.videoInfoRatio3}</strong>
-                {copy.videoInfoPost}
+        {(brandSummaries.length > 0 || isNewBrandDraft) && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {brandSummaries.map((b) => {
+              const isSelected = !isNewBrandDraft && selectedBrandKey === b.brandKey;
+              return (
+                <button
+                  key={b.brandKey}
+                  type="button"
+                  onClick={() => handleSelectBrand(b)}
+                  className={`min-h-[44px] px-3.5 py-2 rounded-2xl border text-left transition-all cursor-pointer btn-pastel-spring ${
+                    isSelected
+                      ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-400 text-[#1E293B] shadow-sm'
+                      : 'bg-[#F8FAFC] border-sky-200 text-[#334155] hover:bg-[#F0F9FF]'
+                  }`}
+                >
+                  <div className="text-xs sm:text-sm font-bold leading-tight">
+                    {b.brandName || b.brandKey}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#475569] mt-0.5 tabular-nums">
+                    {getAdDurationLabel(b.packageMonths)} · {b.videoCount}V · {b.bannerCount}B
+                  </div>
+                </button>
+              );
+            })}
+            {isNewBrandDraft && (
+              <div className="min-h-[44px] px-3.5 py-2 rounded-2xl border-2 border-dashed border-sky-400 bg-[#F0F9FF] text-[#0369A1] flex items-center text-xs font-bold">
+                + {brandNameInput.trim() || copy.newBrandDraftBadge}
               </div>
-              {renderVideoSlots([1, 2, 3, 4, 5], copy.sec15Title, copy.sec15Hint)}
-              {renderVideoSlots([6, 7, 8, 9, 10], copy.sec610Title, copy.sec610Hint)}
-            </div>
-          ) : (
-            renderBannerSlots()
-          )}
+            )}
+          </div>
+        )}
+      </div>
+
+      {message && (
+        <div
+          role={message.type === 'err' ? 'alert' : 'status'}
+          className={`p-4 rounded-2xl border text-sm font-medium flex items-start gap-2.5 ${
+            message.type === 'ok'
+              ? 'bg-[#ECFDF5] border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          {message.type === 'ok' && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />}
+          <span>{message.text}</span>
         </div>
       )}
+
+      {/* STRICT TOP-TO-BOTTOM FORM:
+          1. Nama Brand
+          2. Durasi Berlangganan
+          3. 10 Baris Upload Iklan Video
+          4. 10 Baris Upload Iklan Banner
+          5. Tombol Save Settingan Iklan */}
+      <form onSubmit={handleSaveBrandSettings} className="space-y-6">
+        {/* 1. NAMA BRAND */}
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-3 shadow-[0_12px_32px_rgba(148,163,184,0.14)]">
+          <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold">
+            {copy.stepBadge1}
+          </span>
+          <div>
+            <label
+              htmlFor="ad-brand-name"
+              className="block text-sm font-bold text-[#1E293B] mb-2"
+            >
+              {copy.brandLabel}
+            </label>
+            <div className="relative">
+              <Tag className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={brandInputRef}
+                id="ad-brand-name"
+                type="text"
+                maxLength={80}
+                value={brandNameInput}
+                onChange={(e) => {
+                  setBrandNameInput(e.target.value);
+                  if (message?.type === 'err') setMessage(null);
+                }}
+                placeholder={copy.brandPlaceholder}
+                className="w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-full border-2 border-sky-200 text-sm text-[#1E293B] bg-[#F8FAFC] focus:bg-white focus:outline-none focus:border-[#38BDF8]"
+                required
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 2. DURASI BERLANGGANAN (BERAPA BULAN) */}
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_12px_32px_rgba(148,163,184,0.14)]">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold">
+            <Calendar className="w-3.5 h-3.5" />
+            {copy.stepBadge2}
+          </span>
+          <div>
+            <span className="block text-sm font-bold text-[#1E293B] mb-2.5">
+              {copy.durationLabel}
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {BRAND_AD_DURATION_OPTIONS.map((opt) => {
+                const active = selectedPackageMonths === opt.months;
+                return (
+                  <button
+                    key={opt.months}
+                    type="button"
+                    onClick={() => setSelectedPackageMonths(opt.months)}
+                    className={`min-h-[48px] px-3 sm:px-4 py-2.5 rounded-full border text-xs sm:text-sm font-bold transition-all cursor-pointer text-center leading-tight btn-pastel-spring ${
+                      active
+                        ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-400 text-[#1E293B] shadow-sm'
+                        : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                    }`}
+                  >
+                    {getAdDurationLabel(opt.months)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3">
+            {copy.durationNoticePre}
+            <strong className="tabular-nums">{getAdDurationLabel(selectedPackageMonths)}</strong>
+            {copy.durationNoticePost}
+          </p>
+        </div>
+
+        {/* 3. 10 BARIS UPLOAD IKLAN VIDEO */}
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_12px_32px_rgba(148,163,184,0.14)]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-sky-100">
+            <div className="space-y-1">
+              <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold">
+                {copy.stepBadge3}
+              </span>
+              <h3 className="font-display text-base font-extrabold text-[#1E293B] flex items-center gap-2 pt-1">
+                <Film className="w-4 h-4 text-[#0284C7]" />
+                {copy.videoSectionTitle} ({currentBrandVideos.length}/10)
+              </h3>
+            </div>
+            <span className="text-xs text-[#475569]">{copy.videoSectionHint}</span>
+          </div>
+
+          <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 px-4 py-3 text-xs sm:text-sm text-[#1E293B]">
+            {copy.videoInfoPre}
+            <strong>{copy.videoInfoStrong1}</strong>
+            {copy.videoInfoMid1}
+            <strong>{copy.videoInfoSkip1}</strong>
+            {copy.videoInfoMid2}
+            <strong>{copy.videoInfoOrderBtn}</strong> (<strong>{copy.videoInfoSkip2}</strong>
+            {copy.videoInfoMid3}
+            <strong>{copy.videoInfoRatio1}</strong>
+            {copy.videoInfoMid4}
+            <strong>{copy.videoInfoRatio2}</strong>
+            {copy.videoInfoMid5}
+            <strong>{copy.videoInfoRatio3}</strong>
+            {copy.videoInfoPost}
+          </div>
+
+          {loading && videos.length === 0 ? (
+            <div className="p-6 text-center text-sm text-[#475569]">{copy.loadingSlots}</div>
+          ) : (
+            <div className="space-y-6">
+              {renderVideoSlotGroup([1, 2, 3, 4, 5], copy.sec15Title)}
+              {renderVideoSlotGroup([6, 7, 8, 9, 10], copy.sec610Title)}
+            </div>
+          )}
+        </div>
+
+        {/* 4. 10 BARIS UPLOAD IKLAN BANNER */}
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_12px_32px_rgba(148,163,184,0.14)]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-sky-100">
+            <div className="space-y-1">
+              <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold">
+                {copy.stepBadge4}
+              </span>
+              <h3 className="font-display text-base font-extrabold text-[#1E293B] flex items-center gap-2 pt-1">
+                <ImageIcon className="w-4 h-4 text-[#0284C7]" />
+                {copy.bannerSectionTitle} ({currentBrandBanners.length}/10)
+              </h3>
+            </div>
+            <span className="text-xs text-[#475569]">{copy.bannerSectionHint}</span>
+          </div>
+
+          {loading && banners.length === 0 ? (
+            <div className="p-6 text-center text-sm text-[#475569]">{copy.loadingSlots}</div>
+          ) : (
+            <div className="space-y-3">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((slot) => {
+                const item = bannerBySlot.get(slot);
+                const busyKey = makeCompositeKey(activeBrandKey, slot);
+                const slotErrKey = `b:${busyKey}`;
+                const isUploading = Boolean(uploadingBanners[busyKey]);
+                const isDeleting = Boolean(deletingBanners[busyKey]);
+                const slotError = slotErrors[slotErrKey];
+                const previewFailed = Boolean(failedPreviewKeys[slotErrKey]);
+
+                return (
+                  <div
+                    key={`${activeBrandKey}-banner-row-${slot}`}
+                    className="bg-white/95 rounded-3xl border border-sky-200 p-4 space-y-3 shadow-[0_10px_28px_rgba(148,163,184,0.14)]"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-4 flex-1 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] font-mono font-bold text-sm flex items-center justify-center shrink-0">
+                          #{slot}
+                        </div>
+
+                        {isUploading ? (
+                          <div className="w-full sm:w-52 md:w-60 aspect-[16/9] sm:aspect-[16/7] rounded-xl border-2 border-sky-300 bg-gradient-to-br from-[#E0F2FE] to-[#ECFDF5] flex flex-col items-center justify-center gap-2 text-xs font-bold text-[#0369A1] shrink-0 animate-pulse">
+                            <Loader2 className="w-6 h-6 animate-spin text-[#0284C7]" />
+                            <span>{copy.uploading}</span>
+                          </div>
+                        ) : item ? (
+                          previewFailed ? (
+                            <div className="w-full sm:w-52 md:w-60 aspect-[16/9] sm:aspect-[16/7] rounded-xl border-2 border-emerald-300 bg-[#ECFDF5] flex flex-col items-center justify-center px-3 text-center text-xs text-emerald-900 shrink-0 gap-1">
+                              <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+                              <span className="font-bold">{copy.bannerSlotTitle(slot)}</span>
+                            </div>
+                          ) : (
+                            <img
+                              key={`${activeBrandKey}-ban-${slot}-${item.id}-${item.updatedAt}-${item.imageUrl}`}
+                              src={item.imageUrl}
+                              alt={copy.bannerAlt(slot)}
+                              onError={() =>
+                                setFailedPreviewKeys((prev) => ({ ...prev, [slotErrKey]: true }))
+                              }
+                              className="w-full sm:w-52 md:w-60 aspect-[16/9] sm:aspect-[16/7] rounded-xl bg-slate-50 object-contain border border-sky-200 shrink-0"
+                            />
+                          )
+                        ) : (
+                          <div className="w-full sm:w-52 md:w-60 aspect-[16/9] sm:aspect-[16/7] rounded-xl border-2 border-dashed border-sky-200 bg-[#F0F9FF] flex flex-col items-center justify-center text-xs text-[#475569] shrink-0">
+                            <ImageIcon className="w-5 h-5 mb-1 text-[#0284C7]" />
+                            {copy.bannerSlotEmpty(slot)}
+                          </div>
+                        )}
+
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <p className="font-display font-bold text-[#1E293B] text-sm">
+                            {copy.bannerSlotTitle(slot)}
+                            {item?.brandName ? ` · ${item.brandName}` : ''}
+                          </p>
+                          {item ? (
+                            <div className="space-y-0.5 text-xs">
+                              <p className="text-emerald-700 font-mono font-semibold tabular-nums">
+                                {copy.bannerActiveMeta(formatBytes(item.fileSizeBytes))}
+                              </p>
+                              <p className="text-[#475569] font-medium tabular-nums">
+                                {copy.packageLabel(getAdDurationLabel(item.packageMonths || 3))}
+                                {item.expiresAt
+                                  ? copy.validUntil(formatDateLocalized(item.expiresAt))
+                                  : ''}
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-[#475569]">{copy.bannerSlotHint}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0 self-stretch sm:self-center justify-end">
+                        <label className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(125,211,252,0.3)] btn-pastel-spring">
+                          {isUploading ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              {copy.uploading}
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="w-4 h-4" />
+                              {item ? copy.renewOrReplace : copy.uploadBanner}
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept="image/*,image/png,image/jpeg,image/webp"
+                            disabled={isUploading}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadBannerSlot(slot, f);
+                            }}
+                          />
+                        </label>
+
+                        {item && (
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => handleDeleteBannerSlot(slot)}
+                            className="min-h-[44px] px-3.5 py-2 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap btn-pastel-spring"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                            {copy.deleteBtn}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {slotError && (
+                      <div
+                        role="alert"
+                        className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                        <span>{slotError}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 5. TOMBOL SAVE SETTINGAN IKLAN */}
+        <div className="bg-gradient-to-r from-[#F0F9FF] via-[#ECFDF5] to-[#F5F3FF] rounded-3xl border-2 border-sky-300 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(125,211,252,0.22)]">
+          <div className="space-y-1">
+            <span className="inline-flex items-center px-3 py-1 rounded-full bg-white border border-sky-200 text-[#0369A1] text-xs font-bold">
+              {copy.stepBadge5}
+            </span>
+            <p className="text-xs sm:text-sm text-[#334155] pt-1">{copy.saveFooterHint}</p>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingBrandSettings}
+            className="min-h-[52px] px-8 py-3 rounded-full bg-gradient-to-r from-[#7DD3FC] via-[#38BDF8] to-[#6EE7B7] hover:brightness-[1.03] border border-sky-400 text-[#0F172A] font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 shadow-[0_10px_24px_rgba(56,189,248,0.35)] disabled:opacity-60 btn-pastel-spring"
+          >
+            {savingBrandSettings ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                {copy.savingBrandBtn}
+              </>
+            ) : (
+              <>
+                <Save className="w-5 h-5" />
+                {copy.saveBrandBtn}
+              </>
+            )}
+          </button>
+        </div>
+      </form>
     </section>
   );
 };

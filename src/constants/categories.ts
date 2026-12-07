@@ -2,6 +2,9 @@ import type {
   CategoryInfo,
   CategorySlug,
   DiscountType,
+  PlanDiscountType,
+  PlanPackageConfig,
+  PriceTier,
   PricingConfigRecord,
   SubscriptionPlanId,
   SubscriptionPlanOption,
@@ -129,6 +132,8 @@ export const AD_SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
   },
 ];
 
+export const SUBSCRIPTION_PLAN_IDS: SubscriptionPlanId[] = ['3_months', '6_months', '12_months'];
+
 export const DEFAULT_PRICING_CONFIG: PricingConfigRecord = {
   storePlans: {
     '3_months': 450000,
@@ -139,6 +144,52 @@ export const DEFAULT_PRICING_CONFIG: PricingConfigRecord = {
     '3_months': 2500000,
     '6_months': 5000000,
     '12_months': 7500000,
+  },
+  storePlanPackages: {
+    '3_months': {
+      name: 'Paket 3 Bulan',
+      price: 450000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
+    '6_months': {
+      name: 'Paket 6 Bulan',
+      price: 800000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
+    '12_months': {
+      name: 'Paket 12 Bulan',
+      price: 1450000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
+  },
+  adPlanPackages: {
+    '3_months': {
+      name: 'Paket Iklan 3 Bulan',
+      price: 2500000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
+    '6_months': {
+      name: 'Paket Iklan 6 Bulan',
+      price: 5000000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
+    '12_months': {
+      name: 'Paket Iklan 12 Bulan',
+      price: 7500000,
+      discountEnabled: false,
+      discountType: 'percent',
+      discountValue: 0,
+    },
   },
   storeDiscountType: 'none',
   storeDiscountValue: 0,
@@ -170,42 +221,178 @@ export function applyDiscountToAmount(
   return base;
 }
 
+export function computePackageFinalPrice(pkg: PlanPackageConfig): {
+  basePrice: number;
+  finalPrice: number;
+  discountAmount: number;
+  isDiscountActive: boolean;
+} {
+  const basePrice = Math.min(1_000_000_000, Math.max(0, Math.round(Number(pkg.price) || 0)));
+  const rawVal = Math.max(0, Math.round(Number(pkg.discountValue) || 0));
+  const val = pkg.discountType === 'percent' ? Math.min(100, rawVal) : Math.min(1_000_000_000, rawVal);
+  if (!pkg.discountEnabled || val <= 0) {
+    return {
+      basePrice,
+      finalPrice: basePrice,
+      discountAmount: 0,
+      isDiscountActive: false,
+    };
+  }
+  const finalPrice = applyDiscountToAmount(basePrice, pkg.discountType, val);
+  const discountAmount = Math.max(0, basePrice - finalPrice);
+  return {
+    basePrice,
+    finalPrice,
+    discountAmount,
+    isDiscountActive: discountAmount > 0,
+  };
+}
+
+function resolvePackageMap(
+  plans: SubscriptionPlanOption[],
+  packages: Partial<Record<SubscriptionPlanId, PlanPackageConfig>> | undefined,
+  legacyPrices: Record<SubscriptionPlanId, number> | undefined,
+  legacyDiscountType: DiscountType,
+  legacyDiscountValue: number
+): Record<SubscriptionPlanId, PlanPackageConfig> {
+  const result = {} as Record<SubscriptionPlanId, PlanPackageConfig>;
+  const legacyEnabled =
+    (legacyDiscountType === 'percent' || legacyDiscountType === 'nominal') &&
+    Number(legacyDiscountValue) > 0;
+
+  for (const plan of plans) {
+    const rawPkg = packages?.[plan.id];
+    const rawLegacyPrice = legacyPrices?.[plan.id] ?? plan.price;
+    const price = Math.min(
+      1_000_000_000,
+      Math.max(0, Math.round(Number(rawPkg ? rawPkg.price : rawLegacyPrice) || 0))
+    );
+    const trimmedName = String(rawPkg?.name || '').trim();
+    const name = trimmedName ? trimmedName.slice(0, 80) : plan.label;
+    const discountEnabled =
+      rawPkg && typeof rawPkg.discountEnabled === 'boolean'
+        ? rawPkg.discountEnabled
+        : legacyEnabled;
+    const discountType: PlanDiscountType =
+      rawPkg?.discountType === 'nominal' || rawPkg?.discountType === 'percent'
+        ? rawPkg.discountType
+        : legacyDiscountType === 'nominal'
+          ? 'nominal'
+          : 'percent';
+    const rawDiscVal =
+      rawPkg && rawPkg.discountValue !== undefined
+        ? Number(rawPkg.discountValue)
+        : legacyEnabled
+          ? Number(legacyDiscountValue)
+          : 0;
+    const cleanDiscVal = Math.max(0, Math.round(rawDiscVal || 0));
+    const discountValue =
+      discountType === 'percent'
+        ? Math.min(100, cleanDiscVal)
+        : Math.min(1_000_000_000, cleanDiscVal);
+
+    result[plan.id] = {
+      name,
+      price,
+      discountEnabled,
+      discountType,
+      discountValue,
+    };
+  }
+  return result;
+}
+
+export function ensureCompletePricingConfig(
+  pricing?: PricingConfigRecord | null
+): PricingConfigRecord {
+  const src = pricing || DEFAULT_PRICING_CONFIG;
+  const storePlanPackages = resolvePackageMap(
+    SUBSCRIPTION_PLANS,
+    src.storePlanPackages,
+    src.storePlans,
+    src.storeDiscountType || 'none',
+    src.storeDiscountValue || 0
+  );
+  const adPlanPackages = resolvePackageMap(
+    AD_SUBSCRIPTION_PLANS,
+    src.adPlanPackages,
+    src.adPlans,
+    src.adDiscountType || 'none',
+    src.adDiscountValue || 0
+  );
+
+  return {
+    storePlans: {
+      '3_months': storePlanPackages['3_months'].price,
+      '6_months': storePlanPackages['6_months'].price,
+      '12_months': storePlanPackages['12_months'].price,
+    },
+    adPlans: {
+      '3_months': adPlanPackages['3_months'].price,
+      '6_months': adPlanPackages['6_months'].price,
+      '12_months': adPlanPackages['12_months'].price,
+    },
+    storePlanPackages,
+    adPlanPackages,
+    storeDiscountType: src.storeDiscountType || 'none',
+    storeDiscountValue: Math.max(0, Math.round(Number(src.storeDiscountValue) || 0)),
+    adDiscountType: src.adDiscountType || 'none',
+    adDiscountValue: Math.max(0, Math.round(Number(src.adDiscountValue) || 0)),
+    updatedAt: src.updatedAt || new Date(0).toISOString(),
+  };
+}
+
+export interface RichSubscriptionPlanOption extends SubscriptionPlanOption {
+  basePrice: number;
+  discountEnabled: boolean;
+  discountType: PlanDiscountType;
+  discountValue: number;
+  discountAmount: number;
+  hasCustomName: boolean;
+}
+
 export function buildSubscriptionPlanOptions(
   pricing?: PricingConfigRecord | null
-): Array<SubscriptionPlanOption & { basePrice: number }> {
-  const cfg = pricing || DEFAULT_PRICING_CONFIG;
+): RichSubscriptionPlanOption[] {
+  const cfg = ensureCompletePricingConfig(pricing);
+  const pkgs = cfg.storePlanPackages!;
   return SUBSCRIPTION_PLANS.map((plan) => {
-    const basePrice = Math.max(0, Math.round(Number(cfg.storePlans[plan.id] ?? plan.price)));
-    const finalPrice = applyDiscountToAmount(
-      basePrice,
-      cfg.storeDiscountType,
-      cfg.storeDiscountValue
-    );
+    const pkg = pkgs[plan.id];
+    const calc = computePackageFinalPrice(pkg);
     return {
       ...plan,
-      basePrice,
-      price: finalPrice,
-      priceLabel: formatRupiah(finalPrice),
+      label: pkg.name || plan.label,
+      hasCustomName: Boolean(pkg.name && pkg.name.trim() !== plan.label),
+      basePrice: calc.basePrice,
+      price: calc.finalPrice,
+      priceLabel: formatRupiah(calc.finalPrice),
+      discountEnabled: calc.isDiscountActive,
+      discountType: pkg.discountType,
+      discountValue: pkg.discountValue,
+      discountAmount: calc.discountAmount,
     };
   });
 }
 
 export function buildAdPlanOptions(
   pricing?: PricingConfigRecord | null
-): Array<SubscriptionPlanOption & { basePrice: number }> {
-  const cfg = pricing || DEFAULT_PRICING_CONFIG;
+): RichSubscriptionPlanOption[] {
+  const cfg = ensureCompletePricingConfig(pricing);
+  const pkgs = cfg.adPlanPackages!;
   return AD_SUBSCRIPTION_PLANS.map((plan) => {
-    const basePrice = Math.max(0, Math.round(Number(cfg.adPlans[plan.id] ?? plan.price)));
-    const finalPrice = applyDiscountToAmount(
-      basePrice,
-      cfg.adDiscountType,
-      cfg.adDiscountValue
-    );
+    const pkg = pkgs[plan.id];
+    const calc = computePackageFinalPrice(pkg);
     return {
       ...plan,
-      basePrice,
-      price: finalPrice,
-      priceLabel: formatRupiah(finalPrice),
+      label: pkg.name || plan.label,
+      hasCustomName: Boolean(pkg.name && pkg.name.trim() !== plan.label),
+      basePrice: calc.basePrice,
+      price: calc.finalPrice,
+      priceLabel: formatRupiah(calc.finalPrice),
+      discountEnabled: calc.isDiscountActive,
+      discountType: pkg.discountType,
+      discountValue: pkg.discountValue,
+      discountAmount: calc.discountAmount,
     };
   });
 }

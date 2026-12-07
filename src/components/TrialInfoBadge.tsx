@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { HelpCircle, Sparkles, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 
-export const TRIAL_SESSION_DURATION_MS = 15 * 60 * 1000;
+export const TRIAL_SESSION_DURATION_MS = 30 * 60 * 1000;
 
 export function formatTrialCountdown(remainingSeconds: number): string {
   const safeSec = Math.max(0, Math.floor(remainingSeconds));

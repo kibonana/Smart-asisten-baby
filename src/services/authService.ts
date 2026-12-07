@@ -311,7 +311,7 @@ export async function authenticateTrialAccount(
     throw new Error('Password Trial Account salah. Gunakan password demo: 1111.');
   }
 
-  // Built-in 15-minute trial simulation works directly from app data without requiring APP_WEB_URL or /api/auth/login
+  // Built-in 30-minute trial simulation works directly from app data without requiring APP_WEB_URL or /api/auth/login
   const resolvedStore = buildTrialStore();
   const boundStore = await dataRepository.bindActiveStore(resolvedStore, {
     seedFromServerIfEmpty: false,

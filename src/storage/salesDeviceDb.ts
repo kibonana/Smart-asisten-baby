@@ -8,7 +8,7 @@ import type {
   SaltedCredentialVerifierPayload,
   StoreRegistrationRequestRecord,
 } from '../types';
-import { DEFAULT_PRICING_CONFIG } from '../constants/categories';
+import { DEFAULT_PRICING_CONFIG, ensureCompletePricingConfig } from '../constants/categories';
 
 const PRICING_CACHE_KEY = 'sba_pricing_config_cache_v1';
 const SALES_VERIFIERS_CACHE_KEY = 'sba_sales_offline_verifiers_v1';
@@ -44,7 +44,7 @@ export function loadCachedPricingConfig(): PricingConfigRecord {
   if (!cached || !cached.storePlans || !cached.adPlans) {
     return DEFAULT_PRICING_CONFIG;
   }
-  return cached;
+  return ensureCompletePricingConfig(cached);
 }
 
 export function saveCachedPricingConfig(config: PricingConfigRecord): void {

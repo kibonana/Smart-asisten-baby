@@ -15,6 +15,7 @@ import {
   BANNER_UPLOAD_DIR,
   createProduct,
   deleteAdBannerSlot,
+  deleteAdBrandCampaign,
   deleteAdVideoSlot,
   deleteProduct,
   deleteStorePermanently,
@@ -34,6 +35,7 @@ import {
   hasSessionRated,
   initDatabase,
   listAdBanners,
+  listAdBrandCampaigns,
   listAdVideos,
   listAllStoresForAdmin,
   listPublicStores,
@@ -62,6 +64,7 @@ import {
   updateStoreDetails,
   updateStoreStaffPassword,
   upsertAdBanner,
+  upsertAdBrandCampaign,
   upsertAdVideo,
   verifyDeveloperPassword,
   verifyStoreOwnerLogin,
@@ -69,6 +72,7 @@ import {
   verifyTrialAccountLogin,
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
+import { normalizeAdBrandKey } from './src/utils/adBrandUtils.ts';
 import type {
   CategorySlug,
   DiscountType,
@@ -834,13 +838,13 @@ async function startServer() {
             userId: 'trial account',
             isTrial: true,
           },
-          15 * 60 * 1000
+          30 * 60 * 1000
         );
         res.json({
           role: 'trial',
           token,
           store: trialResult.store,
-          expiresInSeconds: 15 * 60,
+          expiresInSeconds: 30 * 60,
         });
         return;
       }
@@ -1349,18 +1353,88 @@ async function startServer() {
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ videos: listAdVideos('store', store.id) });
+      res.json({
+        videos: listAdVideos('store', store.id),
+        brands: listAdBrandCampaigns('store', store.id),
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat video iklan toko.' });
     }
   });
 
+  app.get('/api/staff/ads/brands', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ brands: listAdBrandCampaigns('store', store.id) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar brand iklan toko.' });
+    }
+  });
+
+  app.post('/api/staff/ads/brands', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
+        return;
+      }
+      const brandName = String(req.body?.brandName || '').trim().slice(0, 80);
+      const brandKey = typeof req.body?.brandKey === 'string' ? req.body.brandKey.trim() : '';
+      const packageMonths = normalizeAdPackageMonths(req.body?.packageMonths);
+      const expiresAt = typeof req.body?.expiresAt === 'string' ? req.body.expiresAt.trim() : undefined;
+      const brand = upsertAdBrandCampaign({
+        ownerType: 'store',
+        storeId: store.id,
+        brandKey,
+        brandName,
+        packageMonths,
+        expiresAt,
+      });
+      broadcastStoreEvent(store.id, 'ads');
+      const targetBrandKey = brand.brandKey;
+      res.json({
+        brand,
+        brands: listAdBrandCampaigns('store', store.id),
+        videos: listAdVideos('store', store.id).filter(
+          (v) => normalizeAdBrandKey(v.brandKey, v.brandName) === targetBrandKey
+        ),
+        banners: listAdBanners('store', store.id).filter(
+          (b) => normalizeAdBrandKey(b.brandKey, b.brandName) === targetBrandKey
+        ),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal menyimpan pengaturan iklan brand.' });
+    }
+  });
+
+  app.delete('/api/staff/ads/brands/:brandKey', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const store = getStoreById(req.staffStoreId!);
+      if (!store || !store.isAdPackageValid) {
+        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
+        return;
+      }
+      const brandKey = String(req.params.brandKey || '').trim();
+      deleteAdBrandCampaign('store', store.id, brandKey);
+      broadcastStoreEvent(store.id, 'ads');
+      res.json({ ok: true, brands: listAdBrandCampaigns('store', store.id) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus brand iklan toko.' });
+    }
+  });
+
   const videoUploadParser = express.raw({
-    type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
+    type: ['video/*', 'application/octet-stream'],
     limit: '100mb',
   });
 
   function parseAdUploadMetadata(req: Request): {
+    brandKey: string;
     brandName: string;
     packageMonths: number;
     expiresAt: string | undefined;
@@ -1375,6 +1449,15 @@ async function startServer() {
     }
     brandName = brandName.trim().slice(0, 80);
 
+    const rawBrandKey = String(req.headers['x-brand-key'] || '');
+    let decodedBrandKey = rawBrandKey;
+    try {
+      decodedBrandKey = decodeURIComponent(rawBrandKey);
+    } catch {
+      decodedBrandKey = rawBrandKey;
+    }
+    const brandKey = normalizeAdBrandKey(decodedBrandKey, brandName);
+
     const rawExpiresAt = String(req.headers['x-expires-at'] || '').trim();
     let expiresAt: string | undefined;
     if (rawExpiresAt) {
@@ -1383,7 +1466,7 @@ async function startServer() {
         expiresAt = new Date(parsed).toISOString();
       }
     }
-    return { brandName, packageMonths, expiresAt };
+    return { brandKey, brandName, packageMonths, expiresAt };
   }
 
   function handleVideoUpload(
@@ -1426,9 +1509,9 @@ async function startServer() {
     }
     title = title.trim().slice(0, 100) || `Video Iklan ${slotNumber}`;
 
-    const { brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+    const { brandKey, brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
 
-    const fileName = `${ownerType}-${storeId ?? 'dev'}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const fileName = `${ownerType}-${storeId ?? 'dev'}-${brandKey}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(VIDEO_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(VIDEO_UPLOAD_DIR + path.sep)) {
       res.status(400).json({ error: 'Nama file tidak valid.' });
@@ -1437,21 +1520,33 @@ async function startServer() {
 
     fs.writeFileSync(targetPath, buffer);
 
-    const record = upsertAdVideo({
-      ownerType,
-      storeId,
-      slotNumber,
-      title,
-      fileName,
-      mimeType,
-      durationSeconds: Math.round(durationSeconds * 10) / 10,
-      fileSizeBytes: buffer.length,
-      brandName,
-      packageMonths,
-      expiresAt,
-    });
+    try {
+      const record = upsertAdVideo({
+        ownerType,
+        storeId,
+        brandKey,
+        slotNumber,
+        title,
+        fileName,
+        mimeType,
+        durationSeconds: Math.round(durationSeconds * 10) / 10,
+        fileSizeBytes: buffer.length,
+        brandName,
+        packageMonths,
+        expiresAt,
+      });
 
-    res.status(201).json({ video: record });
+      res.status(201).json({ video: record });
+    } catch (err: any) {
+      if (fs.existsSync(targetPath)) {
+        try {
+          fs.unlinkSync(targetPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      res.status(400).json({ error: err?.message || 'Gagal menyimpan video iklan.' });
+    }
   }
 
   app.post(
@@ -1476,7 +1571,7 @@ async function startServer() {
   );
 
   const bannerUploadParser = express.raw({
-    type: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
+    type: ['image/*', 'application/octet-stream'],
     limit: '15mb',
   });
 
@@ -1507,9 +1602,9 @@ async function startServer() {
       : 'image/jpeg';
     const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
 
-    const { brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+    const { brandKey, brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
 
-    const fileName = `${ownerType}-${storeId ?? 'dev'}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const fileName = `${ownerType}-${storeId ?? 'dev'}-${brandKey}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(BANNER_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(BANNER_UPLOAD_DIR + path.sep)) {
       res.status(400).json({ error: 'Nama file banner tidak valid.' });
@@ -1518,19 +1613,31 @@ async function startServer() {
 
     fs.writeFileSync(targetPath, buffer);
 
-    const record = upsertAdBanner({
-      ownerType,
-      storeId,
-      slotNumber,
-      fileName,
-      mimeType,
-      fileSizeBytes: buffer.length,
-      brandName,
-      packageMonths,
-      expiresAt,
-    });
+    try {
+      const record = upsertAdBanner({
+        ownerType,
+        storeId,
+        brandKey,
+        slotNumber,
+        fileName,
+        mimeType,
+        fileSizeBytes: buffer.length,
+        brandName,
+        packageMonths,
+        expiresAt,
+      });
 
-    res.status(201).json({ banner: record });
+      res.status(201).json({ banner: record });
+    } catch (err: any) {
+      if (fs.existsSync(targetPath)) {
+        try {
+          fs.unlinkSync(targetPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      res.status(400).json({ error: err?.message || 'Gagal menyimpan banner iklan.' });
+    }
   }
 
   app.get('/api/staff/ads/banners', requireStaffAuth, (req: StaffRequest, res) => {
@@ -1580,7 +1687,8 @@ async function startServer() {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      deleteAdBannerSlot('store', store.id, slot);
+      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
+      deleteAdBannerSlot('store', store.id, slot, brandKey);
       broadcastStoreEvent(store.id, 'ads');
       res.json({ ok: true });
     } catch (err: any) {
@@ -1600,7 +1708,8 @@ async function startServer() {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      deleteAdVideoSlot('store', store.id, slot);
+      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
+      deleteAdVideoSlot('store', store.id, slot, brandKey);
       broadcastStoreEvent(store.id, 'ads');
       res.json({ ok: true });
     } catch (err: any) {
@@ -2097,9 +2206,72 @@ async function startServer() {
   app.get('/api/dev/ads/videos', requireDevAuth, (_req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ videos: listAdVideos('developer', null) });
+      res.json({
+        videos: listAdVideos('developer', null),
+        brands: listAdBrandCampaigns('developer', null),
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat video iklan pengembang.' });
+    }
+  });
+
+  app.get('/api/dev/ads/brands', requireDevAuth, (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ brands: listAdBrandCampaigns('developer', null) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar brand iklan pengembang.' });
+    }
+  });
+
+  app.post('/api/dev/ads/brands', requireDevAuth, (req, res) => {
+    try {
+      const brandName = String(req.body?.brandName || '').trim().slice(0, 80);
+      const brandKey = typeof req.body?.brandKey === 'string' ? req.body.brandKey.trim() : '';
+      const packageMonths = normalizeAdPackageMonths(req.body?.packageMonths);
+      const expiresAt = typeof req.body?.expiresAt === 'string' ? req.body.expiresAt.trim() : undefined;
+      const brand = upsertAdBrandCampaign({
+        ownerType: 'developer',
+        storeId: null,
+        brandKey,
+        brandName,
+        packageMonths,
+        expiresAt,
+      });
+      const state = updateDeveloperState({
+        lastTab: 'iklan',
+        lastActivityText: `Menyimpan pengaturan iklan brand "${brand.brandName}" (${brand.packageMonths} bulan)`,
+      });
+      broadcastAllStoresEvent('ads');
+      const targetBrandKey = brand.brandKey;
+      res.json({
+        brand,
+        brands: listAdBrandCampaigns('developer', null),
+        videos: listAdVideos('developer', null).filter(
+          (v) => normalizeAdBrandKey(v.brandKey, v.brandName) === targetBrandKey
+        ),
+        banners: listAdBanners('developer', null).filter(
+          (b) => normalizeAdBrandKey(b.brandKey, b.brandName) === targetBrandKey
+        ),
+        state,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal menyimpan pengaturan iklan brand.' });
+    }
+  });
+
+  app.delete('/api/dev/ads/brands/:brandKey', requireDevAuth, (req, res) => {
+    try {
+      const brandKey = String(req.params.brandKey || '').trim();
+      deleteAdBrandCampaign('developer', null, brandKey);
+      const state = updateDeveloperState({
+        lastTab: 'iklan',
+        lastActivityText: `Menghapus campaign brand iklan "${brandKey}"`,
+      });
+      broadcastAllStoresEvent('ads');
+      res.json({ ok: true, brands: listAdBrandCampaigns('developer', null), state });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus campaign brand iklan.' });
     }
   });
 
@@ -2125,7 +2297,8 @@ async function startServer() {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      deleteAdVideoSlot('developer', null, slot);
+      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
+      deleteAdVideoSlot('developer', null, slot, brandKey);
       const state = updateDeveloperState({
         lastTab: 'iklan',
         lastActivityText: `Menghapus video Iklan Pengembang baris #${slot}`,
@@ -2168,7 +2341,8 @@ async function startServer() {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      deleteAdBannerSlot('developer', null, slot);
+      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
+      deleteAdBannerSlot('developer', null, slot, brandKey);
       const state = updateDeveloperState({
         lastTab: 'iklan',
         lastActivityText: `Menghapus banner Iklan Pengembang baris #${slot}`,

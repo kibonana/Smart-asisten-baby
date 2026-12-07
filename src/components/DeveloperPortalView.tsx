@@ -41,8 +41,11 @@ import {
   applyDiscountToAmount,
   buildAdPlanOptions,
   buildSubscriptionPlanOptions,
+  computePackageFinalPrice,
   DEFAULT_PRICING_CONFIG,
+  ensureCompletePricingConfig,
   formatRupiah,
+  SUBSCRIPTION_PLAN_IDS,
   SUBSCRIPTION_PLANS,
 } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
@@ -93,6 +96,8 @@ import type {
   DeveloperStoreBackupRow,
   DevTab,
   DiscountType,
+  PlanDiscountType,
+  PlanPackageConfig,
   PricingConfigRecord,
   SalesAccountRecord,
   StoreAdminRecord,
@@ -116,6 +121,48 @@ interface DeveloperPortalViewProps {
 }
 
 type PostPlanStep = 'form' | 'plan' | 'ads_prompt' | 'ads_store_plan';
+type DevMenuGroup = 'stores' | 'sales' | 'ads_data';
+
+const DEV_GROUP_LABELS: Record<
+  string,
+  {
+    stores: string;
+    sales: string;
+    adsData: string;
+    systemTools: string;
+  }
+> = {
+  id: {
+    stores: 'Toko & Antrean',
+    sales: 'Sales & Langganan',
+    adsData: 'Iklan & Kelola Data',
+    systemTools: 'Alat Sistem & APK',
+  },
+  zh: {
+    stores: '门店与审核',
+    sales: '销售与订阅',
+    adsData: '广告与数据管理',
+    systemTools: '系统与 APK 工具',
+  },
+  en: {
+    stores: 'Stores & Queue',
+    sales: 'Sales & Plans',
+    adsData: 'Ads & Data',
+    systemTools: 'System & APK Tools',
+  },
+  pt: {
+    stores: 'Lojas e Fila',
+    sales: 'Vendas e Planos',
+    adsData: 'Anúncios e Dados',
+    systemTools: 'Sistema e APK',
+  },
+  ms: {
+    stores: 'Kedai & Giliran',
+    sales: 'Jualan & Langganan',
+    adsData: 'Iklan & Data',
+    systemTools: 'Alat Sistem & APK',
+  },
+};
 
 function formatFriendlyDevError(
   err: unknown,
@@ -165,11 +212,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
   const formatAdStatus = (store: StoreAdminRecord): string => {
     if (store.adMode === 'store' && store.isAdPackageValid) {
+      const configuredAd = buildAdPlanOptions(pricingConfig).find((p) => p.id === store.adPlan);
       const fallbackPlan =
-        AD_SUBSCRIPTION_PLANS.find((p) => p.id === store.adPlan)?.label || copy.cardActiveStatus;
-      const planLabel = store.adPlan
-        ? getPlanLabel(store.adPlan, fallbackPlan)
-        : copy.cardActiveStatus;
+        configuredAd?.label ||
+        AD_SUBSCRIPTION_PLANS.find((p) => p.id === store.adPlan)?.label ||
+        copy.cardActiveStatus;
+      const planLabel = configuredAd?.hasCustomName
+        ? configuredAd.label
+        : store.adPlan
+          ? getPlanLabel(store.adPlan, fallbackPlan)
+          : copy.cardActiveStatus;
       return copy.adStatusStoreActive(planLabel, formatDateLocalized(store.adEndAt));
     }
     if (store.adMode === 'store' && !store.isAdPackageValid) {
@@ -194,6 +246,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   }, [initialDevToken]);
 
   const [activeTab, setActiveTab] = useState<DevTab>('pelanggan');
+  const [showSystemTools, setShowSystemTools] = useState(false);
   const [stores, setStores] = useState<StoreAdminRecord[]>([]);
   const [loadingStores, setLoadingStores] = useState(false);
   const [lastActivity, setLastActivity] = useState<DeveloperStateRecord | null>(null);
@@ -238,7 +291,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     loadCachedPricingConfig()
   );
   const [showPricingModal, setShowPricingModal] = useState(false);
-  const [pricingDraft, setPricingDraft] = useState<PricingConfigRecord>(DEFAULT_PRICING_CONFIG);
+  const [pricingDraft, setPricingDraft] = useState<PricingConfigRecord>(() =>
+    ensureCompletePricingConfig(DEFAULT_PRICING_CONFIG)
+  );
   const [pricingSaving, setPricingSaving] = useState(false);
   const [pricingError, setPricingError] = useState('');
 
@@ -910,27 +965,84 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
   // --- PRICING CONFIG MODAL HANDLERS ---
   const openPricingModal = () => {
-    setPricingDraft({
-      storePlans: { ...pricingConfig.storePlans },
-      adPlans: { ...pricingConfig.adPlans },
-      storeDiscountType: pricingConfig.storeDiscountType,
-      storeDiscountValue: pricingConfig.storeDiscountValue,
-      adDiscountType: pricingConfig.adDiscountType,
-      adDiscountValue: pricingConfig.adDiscountValue,
-      updatedAt: pricingConfig.updatedAt,
-    });
+    setPricingDraft(ensureCompletePricingConfig(pricingConfig));
     setPricingError('');
     setShowPricingModal(true);
+  };
+
+  const updatePackageDraft = (
+    category: 'storePlanPackages' | 'adPlanPackages',
+    planId: SubscriptionPlanId,
+    patch: Partial<PlanPackageConfig>
+  ) => {
+    setPricingDraft((prev) => {
+      const completed = ensureCompletePricingConfig(prev);
+      const currentGroup = completed[category]!;
+      const nextPkg: PlanPackageConfig = {
+        ...currentGroup[planId],
+        ...patch,
+      };
+      if (nextPkg.discountType === 'percent') {
+        nextPkg.discountValue = Math.min(100, Math.max(0, Math.round(Number(nextPkg.discountValue) || 0)));
+      } else {
+        nextPkg.discountValue = Math.min(
+          1_000_000_000,
+          Math.max(0, Math.round(Number(nextPkg.discountValue) || 0))
+        );
+      }
+      nextPkg.price = Math.min(1_000_000_000, Math.max(0, Math.round(Number(nextPkg.price) || 0)));
+      const nextGroup = {
+        ...currentGroup,
+        [planId]: nextPkg,
+      };
+      return {
+        ...completed,
+        [category]: nextGroup,
+        storePlans:
+          category === 'storePlanPackages'
+            ? {
+                '3_months': nextGroup['3_months'].price,
+                '6_months': nextGroup['6_months'].price,
+                '12_months': nextGroup['12_months'].price,
+              }
+            : completed.storePlans,
+        adPlans:
+          category === 'adPlanPackages'
+            ? {
+                '3_months': nextGroup['3_months'].price,
+                '6_months': nextGroup['6_months'].price,
+                '12_months': nextGroup['12_months'].price,
+              }
+            : completed.adPlans,
+      };
+    });
   };
 
   const handleSavePricingConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setPricingError('');
+    const completed = ensureCompletePricingConfig(pricingDraft);
+    const hasEmptyName = SUBSCRIPTION_PLAN_IDS.some(
+      (pid) =>
+        !String(pricingDraft.storePlanPackages?.[pid]?.name ?? completed.storePlanPackages![pid].name).trim() ||
+        !String(pricingDraft.adPlanPackages?.[pid]?.name ?? completed.adPlanPackages![pid].name).trim()
+    );
+    if (hasEmptyName) {
+      setPricingError(copy.pricingErrEmptyName);
+      return;
+    }
     setPricingSaving(true);
     try {
+      const normalizedDraft = ensureCompletePricingConfig({
+        ...pricingDraft,
+        storeDiscountType: 'none',
+        storeDiscountValue: 0,
+        adDiscountType: 'none',
+        adDiscountValue: 0,
+      });
       const saved = isFirebaseConfigured
-        ? await upsertPricingConfigInFirestore(pricingDraft)
-        : { ...pricingDraft, updatedAt: new Date().toISOString() };
+        ? await upsertPricingConfigInFirestore(normalizedDraft)
+        : { ...normalizedDraft, updatedAt: new Date().toISOString() };
       setPricingConfig(saved);
       saveCachedPricingConfig(saved);
       setShowPricingModal(false);
@@ -1170,9 +1282,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       }
 
       if (mode === 'store') {
+        const matchedPlan = buildAdPlanOptions(pricingConfig).find((p) => p.id === planId);
         const fallbackPlan =
-          AD_SUBSCRIPTION_PLANS.find((p) => p.id === planId)?.label || copy.cardActiveStatus;
-        const planLabel = planId ? getPlanLabel(planId, fallbackPlan) : copy.cardActiveStatus;
+          matchedPlan?.label ||
+          AD_SUBSCRIPTION_PLANS.find((p) => p.id === planId)?.label ||
+          copy.cardActiveStatus;
+        const planLabel = matchedPlan?.hasCustomName
+          ? matchedPlan.label
+          : planId
+            ? getPlanLabel(planId, fallbackPlan)
+            : copy.cardActiveStatus;
         setNotice({
           type: 'ok',
           text: copy.okAdStoreActive(planLabel, data.store.name),
@@ -1538,30 +1657,45 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {AD_SUBSCRIPTION_PLANS.map((plan) => (
-              <button
-                key={plan.id}
-                type="button"
-                disabled={adSaving}
-                onClick={() => handleAssignAdPlan(targetStore, 'store', plan.id, origin)}
-                className="text-left p-5 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] transition-all cursor-pointer flex flex-col justify-between min-h-[136px] disabled:opacity-60 shadow-xs btn-pastel-spring"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-display font-extrabold text-[#1E293B] text-lg">
-                    {copy.storeAdPlanPrefix} · {getPlanLabel(plan.id, plan.label)}
-                  </span>
-                  <CreditCard className="w-5 h-5 text-[#0284C7]" />
-                </div>
-                <div>
-                  <p className="font-mono text-2xl font-extrabold text-[#0284C7] tabular-nums">
-                    {plan.priceLabel}
-                  </p>
-                  <p className="text-xs text-[#475569] mt-1">
-                    {copy.storeAdPlanSub(getAdDurationLabel(plan.months))}
-                  </p>
-                </div>
-              </button>
-            ))}
+            {buildAdPlanOptions(pricingConfig).map((plan) => {
+              const hasPromo = plan.discountEnabled && plan.price < plan.basePrice;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  disabled={adSaving}
+                  onClick={() => handleAssignAdPlan(targetStore, 'store', plan.id, origin)}
+                  className="text-left p-5 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] transition-all cursor-pointer flex flex-col justify-between min-h-[144px] disabled:opacity-60 shadow-xs btn-pastel-spring"
+                >
+                  <div className="flex items-start justify-between gap-2 mb-2">
+                    <span className="font-display font-extrabold text-[#1E293B] text-base leading-snug">
+                      {plan.hasCustomName ? plan.label : getPlanLabel(plan.id, plan.label)}
+                    </span>
+                    <CreditCard className="w-5 h-5 text-[#0284C7] shrink-0" />
+                  </div>
+                  <div>
+                    {hasPromo && (
+                      <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                        <span className="text-xs font-mono text-slate-400 line-through">
+                          {formatRupiah(plan.basePrice)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                          {plan.discountType === 'percent'
+                            ? `-${plan.discountValue}%`
+                            : `-${formatRupiah(plan.discountAmount)}`}
+                        </span>
+                      </div>
+                    )}
+                    <p className="font-mono text-2xl font-extrabold text-[#0284C7] tabular-nums">
+                      {plan.priceLabel}
+                    </p>
+                    <p className="text-xs text-[#475569] mt-1">
+                      {copy.storeAdPlanSub(getAdDurationLabel(plan.months))}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           <button
@@ -1657,216 +1791,317 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     return s.name.toLowerCase().includes(q) || s.userId.toLowerCase().includes(q);
   });
 
+  const devGroupCopy = DEV_GROUP_LABELS[language] || DEV_GROUP_LABELS.id;
+  const activeDevGroup: DevMenuGroup =
+    activeTab === 'pelanggan' || activeTab === 'antrean'
+      ? 'stores'
+      : activeTab === 'sales' || activeTab === 'berlangganan' || activeTab === 'berhenti'
+        ? 'sales'
+        : 'ads_data';
+
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-8 space-y-6 animate-pastel-fade">
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-7 space-y-5 animate-pastel-fade">
       {/* Header Toolbar */}
-      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-        <div>
-          <h1 className="font-display text-xl font-extrabold text-[#1E293B] flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-[#0284C7]" />
-            {copy.panelTitle}
-          </h1>
-          <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-            {copy.panelSubtitle}
-          </p>
+      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B] flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#0284C7]" />
+              {copy.panelTitle}
+            </h1>
+            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
+              {copy.panelSubtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openPricingModal}
+              className="min-h-[44px] px-4 py-2 rounded-full border border-[#FCD34D] bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs btn-pastel-spring"
+              title={copy.btnPricingTitle}
+            >
+              <BadgePercent className="w-4 h-4 text-[#B45309]" />
+              {copy.btnPricingLabel}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSystemTools((prev) => !prev)}
+              aria-expanded={showSystemTools}
+              className={`min-h-[44px] px-4 py-2 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring ${
+                showSystemTools
+                  ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
+                  : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+              }`}
+            >
+              <HardDrive className="w-4 h-4 text-[#0284C7]" />
+              {devGroupCopy.systemTools}
+            </button>
+
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#0284C7]" />
+              {copy.btnHomeLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDevToken(null);
+                onLogoutDeveloper?.();
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
+            >
+              <LogOut className="w-4 h-4" />
+              {copy.btnLogoutDev}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openPricingModal}
-            className="min-h-[44px] px-4 py-2 rounded-full border border-[#FCD34D] bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs btn-pastel-spring"
-            title={copy.btnPricingTitle}
-          >
-            <BadgePercent className="w-4 h-4 text-[#B45309]" />
-            {copy.btnPricingLabel}
-          </button>
+        {/* Collapsible System & Backup Tools */}
+        {showSystemTools && (
+          <div className="pt-3 border-t border-sky-100 flex flex-wrap items-center justify-between gap-2.5 animate-pastel-fade">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openAppVersionModal}
+                className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring"
+                title={copy.btnApkTitle}
+              >
+                <Smartphone className="w-4 h-4 text-[#0284C7]" />
+                {copy.btnApkLabel}
+              </button>
 
-          <button
-            type="button"
-            onClick={openAppVersionModal}
-            className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring"
-            title={copy.btnApkTitle}
-          >
-            <Smartphone className="w-4 h-4 text-[#0284C7]" />
-            {copy.btnApkLabel}
-          </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={handleExportDevBackup}
+                className="min-h-[40px] px-4 py-1.5 rounded-full border border-emerald-200 bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60 btn-pastel-spring"
+                title={copy.btnBackupTitle}
+              >
+                <Download className="w-4 h-4 text-emerald-700" />
+                {copy.btnBackupLabel}
+              </button>
 
-          <button
-            type="button"
-            disabled={backupBusy}
-            onClick={handleExportDevBackup}
-            className="min-h-[44px] px-4 py-2 rounded-full border border-emerald-200 bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60 btn-pastel-spring"
-            title={copy.btnBackupTitle}
-          >
-            <Download className="w-4 h-4 text-emerald-700" />
-            {copy.btnBackupLabel}
-          </button>
+              <label className="min-h-[40px] px-4 py-1.5 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring">
+                <Upload className="w-4 h-4 text-[#0284C7]" />
+                {copy.btnRestoreLabel}
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  disabled={backupBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    handleImportDevBackup(f);
+                  }}
+                />
+              </label>
+            </div>
 
-          <label className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring">
-            <Upload className="w-4 h-4 text-[#0284C7]" />
-            {copy.btnRestoreLabel}
-            <input
-              type="file"
-              accept="application/json,.json"
-              disabled={backupBusy}
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                handleImportDevBackup(f);
-              }}
-            />
-          </label>
+            <div className="flex items-center gap-1.5 text-xs text-[#475569] font-mono">
+              <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
+              <span>{formatDateTimeLocalized(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
+            </div>
+          </div>
+        )}
+      </div>
 
-          <button
-            type="button"
-            onClick={onBackHome}
-            className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-white hover:bg-[#F0F9FF] text-[#1E293B] text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
-          >
-            <ArrowLeft className="w-4 h-4 text-[#0284C7]" />
-            {copy.btnHomeLabel}
-          </button>
+      {/* Compact Developer Device Sync Status Strip */}
+      <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] rounded-2xl border border-sky-200 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <HardDrive className="w-4 h-4 text-[#0284C7] shrink-0" />
+          <p className="text-xs sm:text-sm text-[#1E293B] truncate">
+            <span className="font-bold text-[#0369A1]">{copy.lastActivityLabel}</span>{' '}
+            {lastActivity?.lastActivityText
+              ? tr(lastActivity.lastActivityText)
+              : copy.actOpenedMenu(copy.tabs[activeTab])}
+          </p>
+          {devToken === 'offline-dev' && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold shrink-0">
+              {copy.offlineBadge}
+            </span>
+          )}
+        </div>
+        <span className="text-[11px] text-[#475569] font-mono shrink-0">
+          {formatDateTimeLocalized(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}
+        </span>
+      </div>
+
+      {/* Grouped Navigation Bar (3 Primary Groups + Clean Sub-Pills) */}
+      <div className="bg-white/95 p-3 sm:p-4 rounded-3xl border border-sky-200 space-y-2.5 shadow-[0_12px_30px_rgba(148,163,184,0.14)]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => {
-              setDevToken(null);
-              onLogoutDeveloper?.();
+              if (activeDevGroup !== 'stores') handleSelectTab('pelanggan');
             }}
-            className="min-h-[44px] px-5 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
+            className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+              activeDevGroup === 'stores'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs'
+                : 'bg-[#F0F9FF] text-[#475569] border border-sky-200 hover:text-[#1E293B] hover:bg-[#E0F2FE]'
+            }`}
           >
-            <LogOut className="w-4 h-4" />
-            {copy.btnLogoutDev}
+            <Store className="w-4 h-4 shrink-0" />
+            <span>{devGroupCopy.stores}</span>
+            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-white/85 text-[#0369A1]">
+              {stores.length}
+            </span>
+            {pendingRequests.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] text-[11px] font-extrabold">
+                +{pendingRequests.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeDevGroup !== 'sales') handleSelectTab('sales');
+            }}
+            className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+              activeDevGroup === 'sales'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs'
+                : 'bg-[#F0F9FF] text-[#475569] border border-sky-200 hover:text-[#1E293B] hover:bg-[#E0F2FE]'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>{devGroupCopy.sales}</span>
+            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-white/85 text-[#0369A1]">
+              {salesAccounts.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeDevGroup !== 'ads_data') handleSelectTab('iklan');
+            }}
+            className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+              activeDevGroup === 'ads_data'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs'
+                : 'bg-[#F0F9FF] text-[#475569] border border-sky-200 hover:text-[#1E293B] hover:bg-[#E0F2FE]'
+            }`}
+          >
+            <Megaphone className="w-4 h-4 shrink-0" />
+            <span>{devGroupCopy.adsData}</span>
           </button>
         </div>
-      </div>
 
-      {/* Developer Device Sync & Last Activity Banner */}
-      <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] rounded-3xl border border-sky-200 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-[0_10px_24px_rgba(148,163,184,0.14)]">
-        <div className="flex items-start sm:items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-white border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0 shadow-2xs">
-            <HardDrive className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-extrabold text-[#0369A1] flex flex-wrap items-center gap-2">
-              <span>{copy.deviceSyncTitle}</span>
-              {devToken === 'offline-dev' && (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold">
-                  {copy.offlineBadge}
-                </span>
-              )}
-            </p>
-            <p className="text-xs sm:text-sm text-[#1E293B] mt-0.5 break-words">
-              <span className="font-bold">{copy.lastActivityLabel}</span>{' '}
-              {lastActivity?.lastActivityText
-                ? tr(lastActivity.lastActivityText)
-                : copy.actOpenedMenu(copy.tabs[activeTab])}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-[#475569] font-mono shrink-0">
-          <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
-          <span>{formatDateTimeLocalized(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
-        </div>
-      </div>
+        {/* Sub-Pills inside Active Workspace Group */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-sky-100">
+          {activeDevGroup === 'stores' && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('pelanggan')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'pelanggan'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5" />
+                {copy.tabs.pelanggan} ({stores.length})
+              </button>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 bg-white/95 p-2.5 rounded-3xl border border-sky-200 shadow-[0_12px_30px_rgba(148,163,184,0.14)]">
-        <button
-          type="button"
-          onClick={() => handleSelectTab('pelanggan')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'pelanggan'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <Store className="w-4 h-4" />
-          {copy.tabs.pelanggan} ({stores.length})
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleSelectTab('antrean')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'antrean'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <ClipboardCheck className="w-4 h-4" />
-          <span>{copy.tabs.antrean}</span>
-          {pendingRequests.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FCD34D] text-[#1E293B] text-xs font-extrabold tabular-nums">
-              {pendingRequests.length}
-            </span>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('antrean')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'antrean'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>{copy.tabs.antrean}</span>
+                {pendingRequests.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FCD34D] text-[#1E293B] text-[11px] font-extrabold tabular-nums">
+                    {pendingRequests.length}
+                  </span>
+                )}
+              </button>
+            </>
           )}
-        </button>
 
-        <button
-          type="button"
-          onClick={() => handleSelectTab('sales')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'sales'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          {copy.tabs.sales} ({salesAccounts.length})
-        </button>
+          {activeDevGroup === 'sales' && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('sales')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'sales'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                {copy.tabs.sales} ({salesAccounts.length})
+              </button>
 
-        <button
-          type="button"
-          onClick={() => handleSelectTab('berlangganan')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'berlangganan'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          {copy.tabs.berlangganan} ({activeSubscribers.length})
-        </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('berlangganan')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'berlangganan'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {copy.tabs.berlangganan} ({activeSubscribers.length})
+              </button>
 
-        <button
-          type="button"
-          onClick={() => handleSelectTab('berhenti')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'berhenti'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <RefreshCw className="w-4 h-4" />
-          {copy.tabs.berhenti} ({stoppedSubscribers.length})
-        </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('berhenti')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'berhenti'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {copy.tabs.berhenti} ({stoppedSubscribers.length})
+              </button>
+            </>
+          )}
 
-        <button
-          type="button"
-          onClick={() => handleSelectTab('iklan')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'iklan'
-              ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] text-[#1E293B] border border-sky-300 shadow-xs font-extrabold'
-              : 'text-[#475569] hover:text-[#1E293B] hover:bg-[#F0F9FF]'
-          }`}
-        >
-          <Megaphone className="w-4 h-4" />
-          {copy.tabs.iklan}
-        </button>
+          {activeDevGroup === 'ads_data' && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('iklan')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'iklan'
+                    ? 'bg-[#0284C7] text-white shadow-xs'
+                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                }`}
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                {copy.tabs.iklan}
+              </button>
 
-        <button
-          type="button"
-          onClick={() => handleSelectTab('hapus')}
-          className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-            activeTab === 'hapus'
-              ? 'bg-rose-600 text-white shadow-xs'
-              : 'text-rose-700 hover:bg-rose-50'
-          }`}
-        >
-          <UserX className="w-4 h-4" />
-          {copy.tabs.hapus}
-        </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('hapus')}
+                className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all ${
+                  activeTab === 'hapus'
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100'
+                }`}
+              >
+                <UserX className="w-3.5 h-3.5" />
+                {copy.tabs.hapus}
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -2074,14 +2309,20 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {visibleRequests.map((req) => {
-                const subPlanFallback =
-                  SUBSCRIPTION_PLANS.find((p) => p.id === req.subscriptionPlan)?.label ||
-                  req.subscriptionPlan;
-                const subPlanLabel = getPlanLabel(req.subscriptionPlan, subPlanFallback);
-                const adPlanFallback = req.adPlan
-                  ? AD_SUBSCRIPTION_PLANS.find((p) => p.id === req.adPlan)?.label || req.adPlan
+                const subMatch = dynamicStorePlans.find((p) => p.id === req.subscriptionPlan);
+                const subPlanFallback = subMatch?.label || req.subscriptionPlan;
+                const subPlanLabel = subMatch?.hasCustomName
+                  ? subMatch.label
+                  : getPlanLabel(req.subscriptionPlan, subPlanFallback);
+                const adMatch = req.adPlan
+                  ? dynamicAdPlans.find((p) => p.id === req.adPlan)
+                  : undefined;
+                const adPlanFallback = req.adPlan ? adMatch?.label || req.adPlan : '';
+                const adPlanLabel = req.adPlan
+                  ? adMatch?.hasCustomName
+                    ? adMatch.label
+                    : getPlanLabel(req.adPlan, adPlanFallback)
                   : '';
-                const adPlanLabel = req.adPlan ? getPlanLabel(req.adPlan, adPlanFallback) : '';
 
                 return (
                   <article
@@ -2481,13 +2722,17 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                       <p>
                         {copy.cardPackageLabel}{' '}
                         <span className="font-bold text-[#1E293B]">
-                          {s.subscriptionPlan
-                            ? getPlanLabel(
-                                s.subscriptionPlan,
-                                SUBSCRIPTION_PLANS.find((p) => p.id === s.subscriptionPlan)
-                                  ?.label || copy.cardActiveStatus
-                              )
-                            : copy.cardActiveStatus}
+                          {(() => {
+                            if (!s.subscriptionPlan) return copy.cardActiveStatus;
+                            const matchedSub = dynamicStorePlans.find(
+                              (p) => p.id === s.subscriptionPlan
+                            );
+                            if (matchedSub?.hasCustomName) return matchedSub.label;
+                            return getPlanLabel(
+                              s.subscriptionPlan,
+                              matchedSub?.label || copy.cardActiveStatus
+                            );
+                          })()}
                         </span>
                       </p>
                       <p>
@@ -2664,30 +2909,45 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               {renewStep === 'plan' && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    {SUBSCRIPTION_PLANS.map((plan) => (
-                      <button
-                        key={plan.id}
-                        type="button"
-                        disabled={renewSubmitting}
-                        onClick={() => handleConfirmRenewPlan(plan.id)}
-                        className="text-left p-5 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] transition-all cursor-pointer flex flex-col justify-between min-h-[136px] disabled:opacity-60 shadow-xs btn-pastel-spring"
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="font-display font-extrabold text-[#1E293B] text-lg">
-                            {getPlanLabel(plan.id, plan.label)}
-                          </span>
-                          <CreditCard className="w-5 h-5 text-[#0284C7]" />
-                        </div>
-                        <div>
-                          <p className="font-mono text-2xl font-extrabold text-[#0284C7] tabular-nums">
-                            {plan.priceLabel}
-                          </p>
-                          <p className="text-xs text-[#475569] mt-1">
-                            {copy.renewPlanActivateNote(getAdDurationLabel(plan.months))}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
+                    {dynamicStorePlans.map((plan) => {
+                      const hasPromo = plan.discountEnabled && plan.price < plan.basePrice;
+                      return (
+                        <button
+                          key={plan.id}
+                          type="button"
+                          disabled={renewSubmitting}
+                          onClick={() => handleConfirmRenewPlan(plan.id)}
+                          className="text-left p-5 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] transition-all cursor-pointer flex flex-col justify-between min-h-[144px] disabled:opacity-60 shadow-xs btn-pastel-spring"
+                        >
+                          <div className="flex items-start justify-between gap-2 mb-2">
+                            <span className="font-display font-extrabold text-[#1E293B] text-base leading-snug">
+                              {plan.hasCustomName ? plan.label : getPlanLabel(plan.id, plan.label)}
+                            </span>
+                            <CreditCard className="w-5 h-5 text-[#0284C7] shrink-0" />
+                          </div>
+                          <div>
+                            {hasPromo && (
+                              <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                                <span className="text-xs font-mono text-slate-400 line-through">
+                                  {formatRupiah(plan.basePrice)}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                  {plan.discountType === 'percent'
+                                    ? `-${plan.discountValue}%`
+                                    : `-${formatRupiah(plan.discountAmount)}`}
+                                </span>
+                              </div>
+                            )}
+                            <p className="font-mono text-2xl font-extrabold text-[#0284C7] tabular-nums">
+                              {plan.priceLabel}
+                            </p>
+                            <p className="text-xs text-[#475569] mt-1">
+                              {copy.renewPlanActivateNote(getAdDurationLabel(plan.months))}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                   <button
                     type="button"
@@ -2894,27 +3154,42 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             <div className="p-6 space-y-4">
               <p className="text-xs font-extrabold text-[#1E293B]">{copy.adModalSection1}</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {AD_SUBSCRIPTION_PLANS.map((plan) => (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    disabled={adSaving}
-                    onClick={() => handleAssignAdPlan(adConfigTarget, 'store', plan.id, 'modal')}
-                    className="text-left p-4 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] cursor-pointer flex flex-col justify-between min-h-[116px] disabled:opacity-60 shadow-xs btn-pastel-spring"
-                  >
-                    <span className="font-display font-extrabold text-[#1E293B]">
-                      {copy.storeAdPlanPrefix} {getAdDurationLabel(plan.months)}
-                    </span>
-                    <div>
-                      <p className="font-mono text-lg font-extrabold text-[#0284C7] tabular-nums">
-                        {plan.priceLabel}
-                      </p>
-                      <p className="text-[11px] text-[#475569] mt-0.5">
-                        {copy.adModalActiveMonths(getAdDurationLabel(plan.months))}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                {dynamicAdPlans.map((plan) => {
+                  const hasPromo = plan.discountEnabled && plan.price < plan.basePrice;
+                  return (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      disabled={adSaving}
+                      onClick={() => handleAssignAdPlan(adConfigTarget, 'store', plan.id, 'modal')}
+                      className="text-left p-4 rounded-3xl border border-sky-200 hover:border-[#38BDF8] bg-white hover:bg-[#F0F9FF] cursor-pointer flex flex-col justify-between min-h-[132px] disabled:opacity-60 shadow-xs btn-pastel-spring"
+                    >
+                      <span className="font-display font-extrabold text-[#1E293B] text-sm leading-snug">
+                        {plan.hasCustomName ? plan.label : getPlanLabel(plan.id, plan.label)}
+                      </span>
+                      <div className="mt-2">
+                        {hasPromo && (
+                          <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                            <span className="text-[11px] font-mono text-slate-400 line-through">
+                              {formatRupiah(plan.basePrice)}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                              {plan.discountType === 'percent'
+                                ? `-${plan.discountValue}%`
+                                : `-${formatRupiah(plan.discountAmount)}`}
+                            </span>
+                          </div>
+                        )}
+                        <p className="font-mono text-lg font-extrabold text-[#0284C7] tabular-nums">
+                          {plan.priceLabel}
+                        </p>
+                        <p className="text-[11px] text-[#475569] mt-0.5">
+                          {copy.adModalActiveMonths(getAdDurationLabel(plan.months))}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="pt-3 border-t border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3232,203 +3507,282 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         </div>
       )}
 
-      {/* PRICING & PROMO DISCOUNTS MODAL */}
-      {showPricingModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="bg-white rounded-3xl max-w-2xl w-full border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)] max-h-[92dvh] overflow-y-auto animate-pastel-pop">
-            <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-sky-200">
-              <div>
-                <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] flex items-center gap-2">
-                  <BadgePercent className="w-5 h-5 text-[#B45309] shrink-0" />
-                  <span>{copy.pricingModalTitle}</span>
-                </h3>
-                <p className="text-xs text-[#475569] mt-0.5">
-                  {copy.pricingModalSub}
+      {/* PRICING & PROMO DISCOUNTS MODAL (PER-PACKAGE CUSTOMIZATION) */}
+      {showPricingModal && (() => {
+        const completedDraft = ensureCompletePricingConfig(pricingDraft);
+        const renderPackageEditorCard = (
+          category: 'storePlanPackages' | 'adPlanPackages',
+          pid: SubscriptionPlanId,
+          accent: 'mint' | 'sky'
+        ) => {
+          const pkg = completedDraft[category]![pid];
+          const calc = computePackageFinalPrice(pkg);
+          const months = pid === '3_months' ? 3 : pid === '6_months' ? 6 : 12;
+          const borderAccent = accent === 'mint' ? 'border-emerald-200/90' : 'border-sky-200';
+          const pillAccent =
+            accent === 'mint'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-sky-50 text-[#0369A1] border-sky-200';
+
+          return (
+            <div
+              key={`${category}-${pid}`}
+              className={`rounded-3xl bg-white border ${borderAccent} p-4 space-y-3.5 shadow-[0_8px_20px_rgba(148,163,184,0.12)]`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className={`px-3 py-1 rounded-full border text-[11px] font-extrabold ${pillAccent}`}
+                >
+                  {getAdDurationLabel(months)}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePackageDraft(category, pid, {
+                      discountEnabled: !pkg.discountEnabled,
+                    })
+                  }
+                  aria-pressed={pkg.discountEnabled}
+                  className={`min-h-[34px] px-3 py-1 rounded-full border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all btn-pastel-spring ${
+                    pkg.discountEnabled
+                      ? 'bg-[#DCFCE7] border-emerald-300 text-emerald-900 shadow-2xs'
+                      : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/70'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      pkg.discountEnabled ? 'bg-emerald-600' : 'bg-slate-400'
+                    }`}
+                  />
+                  {copy.pricingDiscountToggleLabel}:{' '}
+                  {pkg.discountEnabled ? copy.pricingDiscountActive : copy.pricingDiscountInactive}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    {copy.pricingPkgNameLabel}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={pricingDraft[category]?.[pid]?.name ?? pkg.name}
+                    onChange={(e) =>
+                      updatePackageDraft(category, pid, { name: e.target.value })
+                    }
+                    className="w-full min-h-[42px] px-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 bg-[#F8FAFC] text-[#1E293B] text-sm font-semibold outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    {copy.pricingBasePriceLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000000000}
+                    value={pkg.price}
+                    onChange={(e) =>
+                      updatePackageDraft(category, pid, {
+                        price: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-full min-h-[42px] px-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] focus:ring-2 focus:ring-[#BAE6FD]/50 bg-[#F8FAFC] text-[#1E293B] text-sm font-mono font-bold outline-none"
+                  />
+                </div>
+              </div>
+
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity ${
+                  pkg.discountEnabled ? 'opacity-100' : 'opacity-55'
+                }`}
+              >
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    {copy.pricingDiscountTypeLabel}
+                  </label>
+                  <select
+                    disabled={!pkg.discountEnabled}
+                    value={pkg.discountType}
+                    onChange={(e) =>
+                      updatePackageDraft(category, pid, {
+                        discountType: e.target.value as PlanDiscountType,
+                      })
+                    }
+                    className="w-full min-h-[42px] px-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold disabled:bg-slate-100 outline-none"
+                  >
+                    <option value="percent">{copy.discPercent}</option>
+                    <option value="nominal">{copy.discNominal}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    {copy.pricingDiscountValLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={pkg.discountType === 'percent' ? 100 : 1000000000}
+                    disabled={!pkg.discountEnabled}
+                    value={pkg.discountValue}
+                    onChange={(e) =>
+                      updatePackageDraft(category, pid, {
+                        discountValue: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-full min-h-[42px] px-3.5 rounded-2xl border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-mono font-bold disabled:bg-slate-100 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Real-time Final Price Preview */}
+              <div className="rounded-2xl bg-gradient-to-r from-[#F0F9FF] via-[#F0FDF4] to-[#FFFBEB] border border-sky-200/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold text-[#475569]">
+                    {copy.pricingFinalPricePreview}
+                  </p>
+                  {calc.isDiscountActive ? (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span className="text-xs font-mono text-slate-400 line-through">
+                        {formatRupiah(calc.basePrice)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
+                        {pkg.discountType === 'percent'
+                          ? `-${pkg.discountValue}% · `
+                          : ''}
+                        {copy.pricingSaveAmount(formatRupiah(calc.discountAmount))}
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {copy.pricingNoDiscountApplied}
+                    </p>
+                  )}
+                </div>
+
+                <p className="font-mono text-lg sm:text-xl font-black text-[#0369A1] tabular-nums">
+                  {formatRupiah(calc.finalPrice)}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPricingModal(false)}
-                className="w-9 h-9 rounded-full bg-white/85 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0 btn-pastel-spring"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
+          );
+        };
 
-            <form onSubmit={handleSavePricingConfig} className="p-4 sm:p-6 space-y-5">
-              {pricingError && (
-                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                  {pricingError}
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-white rounded-3xl max-w-4xl w-full border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.34)] max-h-[94dvh] flex flex-col overflow-hidden animate-pastel-pop">
+              <div className="bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-4 sm:px-6 py-4 flex items-center justify-between gap-3 border-b border-sky-200 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] flex items-center gap-2">
+                    <BadgePercent className="w-5 h-5 text-[#B45309] shrink-0" />
+                    <span className="truncate">{copy.pricingModalTitle}</span>
+                  </h3>
+                  <p className="text-xs text-[#475569] mt-0.5 leading-snug">
+                    {copy.pricingModalSub}
+                  </p>
                 </div>
-              )}
-
-              {/* Store Subscription Plan Prices */}
-              <div className="rounded-3xl bg-[#F8FAFC] border border-sky-200 p-4 space-y-3">
-                <h4 className="font-display text-sm font-extrabold text-[#1E293B]">
-                  {copy.pricingSection1}
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(['3_months', '6_months', '12_months'] as const).map((pid) => (
-                    <div key={pid}>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        {getPlanLabel(pid)}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={pricingDraft.storePlans[pid]}
-                        onChange={(e) =>
-                          setPricingDraft((prev) => ({
-                            ...prev,
-                            storePlans: {
-                              ...prev.storePlans,
-                              [pid]: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                            },
-                          }))
-                        }
-                        className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-mono outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {copy.pricingStoreDiscLabel}
-                    </label>
-                    <select
-                      value={pricingDraft.storeDiscountType}
-                      onChange={(e) =>
-                        setPricingDraft((prev) => ({
-                          ...prev,
-                          storeDiscountType: e.target.value as DiscountType,
-                        }))
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
-                    >
-                      <option value="none">{copy.discNone}</option>
-                      <option value="percent">{copy.discPercent}</option>
-                      <option value="nominal">{copy.discNominal}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {copy.pricingStoreDiscValLabel}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={pricingDraft.storeDiscountType === 'percent' ? 100 : 1000000000}
-                      disabled={pricingDraft.storeDiscountType === 'none'}
-                      value={pricingDraft.storeDiscountValue}
-                      onChange={(e) =>
-                        setPricingDraft((prev) => ({
-                          ...prev,
-                          storeDiscountValue: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                        }))
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-mono disabled:bg-slate-100 outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Paid Ads Plan Prices */}
-              <div className="rounded-3xl bg-[#E0F2FE]/45 border border-sky-200 p-4 space-y-3">
-                <h4 className="font-display text-sm font-extrabold text-[#1E293B]">
-                  {copy.pricingSection2}
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(['3_months', '6_months', '12_months'] as const).map((pid) => (
-                    <div key={pid}>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        {copy.storeAdPlanPrefix}{' '}
-                        {getAdDurationLabel(pid === '3_months' ? 3 : pid === '6_months' ? 6 : 12)}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={pricingDraft.adPlans[pid]}
-                        onChange={(e) =>
-                          setPricingDraft((prev) => ({
-                            ...prev,
-                            adPlans: {
-                              ...prev.adPlans,
-                              [pid]: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                            },
-                          }))
-                        }
-                        className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-mono outline-none"
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {copy.pricingAdDiscLabel}
-                    </label>
-                    <select
-                      value={pricingDraft.adDiscountType}
-                      onChange={(e) =>
-                        setPricingDraft((prev) => ({
-                          ...prev,
-                          adDiscountType: e.target.value as DiscountType,
-                        }))
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-semibold outline-none"
-                    >
-                      <option value="none">{copy.discNone}</option>
-                      <option value="percent">{copy.discPercent}</option>
-                      <option value="nominal">{copy.discNominal}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {copy.pricingAdDiscValLabel}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={pricingDraft.adDiscountType === 'percent' ? 100 : 1000000000}
-                      disabled={pricingDraft.adDiscountType === 'none'}
-                      value={pricingDraft.adDiscountValue}
-                      onChange={(e) =>
-                        setPricingDraft((prev) => ({
-                          ...prev,
-                          adDiscountValue: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                        }))
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-full border border-sky-200 focus:border-[#38BDF8] bg-white text-[#1E293B] text-sm font-mono disabled:bg-slate-100 outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowPricingModal(false)}
-                  className="min-h-[44px] px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
+                  className="w-9 h-9 rounded-full bg-white/85 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0 btn-pastel-spring"
                 >
-                  {copy.btnCancel}
-                </button>
-                <button
-                  type="submit"
-                  disabled={pricingSaving}
-                  className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
-                >
-                  {pricingSaving ? copy.btnSaving : copy.btnSavePricing}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <form onSubmit={handleSavePricingConfig} className="flex flex-col min-h-0 flex-1">
+                <div className="p-4 sm:p-6 space-y-6 overflow-y-auto flex-1">
+                  {pricingError && (
+                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm font-semibold">
+                      {pricingError}
+                    </div>
+                  )}
+
+                  {/* Category 1: Paket Toko Terdaftar */}
+                  <section className="rounded-3xl bg-gradient-to-br from-[#F0FDF4]/90 to-[#F8FAFC] border border-emerald-200/80 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] flex items-center gap-2">
+                          <Store className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>{copy.pricingSection1}</span>
+                        </h4>
+                        <p className="text-xs text-[#475569] mt-0.5">{copy.pricingSection1Sub}</p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3.5">
+                      {SUBSCRIPTION_PLAN_IDS.map((pid) =>
+                        renderPackageEditorCard('storePlanPackages', pid, 'mint')
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Category 2: Paket Iklan Berbayar */}
+                  <section className="rounded-3xl bg-gradient-to-br from-[#E0F2FE]/65 to-[#F8FAFC] border border-sky-200 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] flex items-center gap-2">
+                          <Megaphone className="w-4 h-4 text-[#0284C7] shrink-0" />
+                          <span>{copy.pricingSection2}</span>
+                        </h4>
+                        <p className="text-xs text-[#475569] mt-0.5">{copy.pricingSection2Sub}</p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3.5">
+                      {SUBSCRIPTION_PLAN_IDS.map((pid) =>
+                        renderPackageEditorCard('adPlanPackages', pid, 'sky')
+                      )}
+                    </div>
+                  </section>
+                </div>
+
+                {/* Sticky Footer Actions */}
+                <div className="px-4 sm:px-6 py-3.5 border-t border-sky-200 bg-white/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={pricingSaving}
+                    onClick={() => {
+                      setPricingDraft(ensureCompletePricingConfig(DEFAULT_PRICING_CONFIG));
+                      setPricingError('');
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-full border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 btn-pastel-spring"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {copy.pricingResetDefaultBtn}
+                  </button>
+
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setShowPricingModal(false)}
+                      className="min-h-[44px] px-4 sm:px-5 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-sm font-bold cursor-pointer btn-pastel-spring"
+                    >
+                      {copy.btnCancel}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={pricingSaving}
+                      className="min-h-[44px] px-5 sm:px-6 py-2 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-sm font-extrabold cursor-pointer disabled:opacity-60 shadow-xs btn-pastel-spring"
+                    >
+                      {pricingSaving ? copy.btnSaving : copy.btnSavePricing}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* RESET SALES PASSWORD MODAL */}
       {resetSalesTarget && (
@@ -3540,7 +3894,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   >
                     {dynamicStorePlans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {getPlanLabel(p.id, p.label)} ({p.priceLabel})
+                        {p.hasCustomName ? p.label : getPlanLabel(p.id, p.label)} ({p.priceLabel})
                       </option>
                     ))}
                   </select>
@@ -3574,7 +3928,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   >
                     {dynamicAdPlans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {copy.storeAdPlanPrefix} {getAdDurationLabel(p.months)} ({p.priceLabel})
+                        {p.hasCustomName ? p.label : getPlanLabel(p.id, p.label)} ({p.priceLabel})
                       </option>
                     ))}
                   </select>

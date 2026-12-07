@@ -15,6 +15,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  buildAdPlanOptions,
+  buildSubscriptionPlanOptions,
   DEFAULT_PRICING_CONFIG,
   formatRupiah,
   getPlanMonths,
@@ -774,18 +776,33 @@ export const SalesPortalView: React.FC<SalesPortalViewProps> = ({
                   <div>
                     <p className="text-[#475569] font-semibold">{copy.colStorePkg}</p>
                     <p className="font-bold text-[#1E293B] mt-0.5">
-                      {getAdDurationLabel(getPlanMonths(req.subscriptionPlan))} ·{' '}
-                      {formatRupiah(req.subscriptionPrice)}
+                      {(() => {
+                        const matchedSub = buildSubscriptionPlanOptions(pricingConfig).find(
+                          (p) => p.id === req.subscriptionPlan
+                        );
+                        return matchedSub?.hasCustomName
+                          ? matchedSub.label
+                          : getAdDurationLabel(getPlanMonths(req.subscriptionPlan));
+                      })()}{' '}
+                      · {formatRupiah(req.subscriptionPrice)}
                     </p>
                   </div>
                   <div>
                     <p className="text-[#475569] font-semibold">{copy.colAdPkg}</p>
                     <p className="font-bold text-[#1E293B] mt-0.5">
                       {req.adMode === 'store' && req.adPlan
-                        ? copy.adStoreFmt(
-                            getAdDurationLabel(getPlanMonths(req.adPlan)),
-                            formatRupiah(req.adPrice)
-                          )
+                        ? (() => {
+                            const matchedAd = buildAdPlanOptions(pricingConfig).find(
+                              (p) => p.id === req.adPlan
+                            );
+                            if (matchedAd?.hasCustomName) {
+                              return `${matchedAd.label} · ${formatRupiah(req.adPrice)}`;
+                            }
+                            return copy.adStoreFmt(
+                              getAdDurationLabel(getPlanMonths(req.adPlan)),
+                              formatRupiah(req.adPrice)
+                            );
+                          })()
                         : req.adMode === 'developer'
                           ? copy.adDev
                           : copy.adNone}

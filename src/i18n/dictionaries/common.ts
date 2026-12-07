@@ -1165,11 +1165,11 @@ export const COMMON_DICT: Record<string, Record<AppLanguage, string>> = {
     ms: 'Membuka Percubaan...',
   },
   'login.footerHint': {
-    id: 'Masuk dengan akun Toko, Sales, atau klik Trial Account untuk simulasi 15 menit.',
-    zh: '使用门店账号、销售账号登录，或点击试用账号体验15分钟免费模拟。',
-    en: 'Sign in with your Store or Sales account, or tap Trial Account for a 15-minute simulation.',
-    pt: 'Entre com conta de Loja, Vendas ou toque em Conta Trial para simulação de 15 minutos.',
-    ms: 'Log masuk dengan akaun Kedai, Jualan atau klik Akaun Percubaan untuk simulasi 15 minit.',
+    id: 'Masuk dengan akun Toko, Sales, atau klik Trial Account untuk simulasi 30 menit.',
+    zh: '使用门店账号、销售账号登录，或点击试用账号体验30分钟免费模拟。',
+    en: 'Sign in with your Store or Sales account, or tap Trial Account for a 30-minute simulation.',
+    pt: 'Entre com conta de Loja, Vendas ou toque em Conta Trial para simulação de 30 minutos.',
+    ms: 'Log masuk dengan akaun Kedai, Jualan atau klik Akaun Percubaan untuk simulasi 30 minit.',
   },
   'login.errMissingCreds': {
     id: 'Silakan masukkan User ID dan Password.',
@@ -1251,11 +1251,11 @@ export const COMMON_DICT: Record<string, Record<AppLanguage, string>> = {
     ms: 'PERCUBAAN',
   },
   'app.trialExpiredNotice': {
-    id: 'Waktu simulasi Trial Account 15 menit telah berakhir. Data kembali bersih — Anda dapat mencoba Trial kembali atau masuk dengan akun toko.',
-    zh: '15分钟试用模拟已结束，数据已自动重置——您可以再次试用或使用正式门店账号登录。',
-    en: 'Your 15-minute Trial simulation has ended. Data has been reset — try again or sign in with a store account.',
-    pt: 'A simulação Trial de 15 minutos terminou. Os dados foram repostos — experimente novamente ou entre com uma conta de loja.',
-    ms: 'Tempoh simulasi Akaun Percubaan 15 minit telah tamat. Data ditetapkan semula — cuba lagi atau log masuk dengan akaun kedai.',
+    id: 'Waktu simulasi Trial Account 30 menit telah berakhir. Data kembali bersih — Anda dapat mencoba Trial kembali atau masuk dengan akun toko.',
+    zh: '30分钟试用模拟已结束，数据已自动重置——您可以再次试用或使用正式门店账号登录。',
+    en: 'Your 30-minute Trial simulation has ended. Data has been reset — try again or sign in with a store account.',
+    pt: 'A simulação Trial de 30 minutos terminou. Os dados foram repostos — experimente novamente ou entre com uma conta de loja.',
+    ms: 'Tempoh simulasi Akaun Percubaan 30 minit telah tamat. Data ditetapkan semula — cuba lagi atau log masuk dengan akaun kedai.',
   },
   'app.demoBanner': {
     id: 'Toko Sedang Melihat Pratinjau Aplikasi (Data produk Anda aman tersimpan)',

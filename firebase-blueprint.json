@@ -469,6 +469,10 @@
         "fileSizeBytes": {
           "type": "integer"
         },
+        "brandKey": {
+          "type": "string",
+          "maxLength": 64
+        },
         "brandName": {
           "type": "string",
           "maxLength": 80
@@ -536,6 +540,10 @@
         },
         "fileSizeBytes": {
           "type": "integer"
+        },
+        "brandKey": {
+          "type": "string",
+          "maxLength": 64
         },
         "brandName": {
           "type": "string",
@@ -610,7 +618,7 @@
     },
     "PricingConfig": {
       "title": "PricingConfig",
-      "description": "Developer-configurable subscription & paid ads pricing with optional discounts stored at app_config/pricing_config",
+      "description": "Developer-configurable subscription & paid ads pricing with per-package names and discounts stored at app_config/pricing_config",
       "type": "object",
       "properties": {
         "store_plan_3": { "type": "number" },
@@ -619,6 +627,22 @@
         "ad_plan_3": { "type": "number" },
         "ad_plan_6": { "type": "number" },
         "ad_plan_12": { "type": "number" },
+        "store_plan_details": {
+          "type": "object",
+          "properties": {
+            "3_months": { "type": "object" },
+            "6_months": { "type": "object" },
+            "12_months": { "type": "object" }
+          }
+        },
+        "ad_plan_details": {
+          "type": "object",
+          "properties": {
+            "3_months": { "type": "object" },
+            "6_months": { "type": "object" },
+            "12_months": { "type": "object" }
+          }
+        },
         "store_discount_type": { "type": "string", "enum": ["none", "percent", "nominal"] },
         "store_discount_value": { "type": "number" },
         "ad_discount_type": { "type": "string", "enum": ["none", "percent", "nominal"] },
@@ -632,6 +656,8 @@
         "ad_plan_3",
         "ad_plan_6",
         "ad_plan_12",
+        "store_plan_details",
+        "ad_plan_details",
         "store_discount_type",
         "store_discount_value",
         "ad_discount_type",

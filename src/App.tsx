@@ -45,6 +45,12 @@ import { safeParseJsonResponse } from './services/apiClient';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
 import {
+  buildFairRandomVideoPlaylist,
+  interleaveAdsFairlyByBrand,
+  recordVideoAdImpression,
+  resolveRecordBrandKey,
+} from './utils/adBrandUtils';
+import {
   fetchAppVersionInfoFromFirestore,
   fetchStoreFromFirestore,
   fetchStoreProductsFromFirestore,
@@ -116,6 +122,7 @@ const APP_COPY: Record<
     navStaff: string;
     adAfterOrder: string;
     adConsumerEntry: string;
+    adCheckoutEntry: string;
     trialExpiredNotice: string;
   }
 > = {
@@ -155,8 +162,9 @@ const APP_COPY: Record<
     navStaff: 'Pegawai',
     adAfterOrder: 'Iklan Setelah Submit Order · Terima kasih sudah berbelanja',
     adConsumerEntry: 'Iklan Pembuka Menu Konsumen',
+    adCheckoutEntry: 'Iklan Sponsor · Rincian Orderan',
     trialExpiredNotice:
-      'Waktu sesi Trial Account (15 menit) telah berakhir. Data sesi trial dibersihkan, silakan masuk kembali.',
+      'Waktu sesi Trial Account (30 menit) telah berakhir. Data sesi trial dibersihkan, silakan masuk kembali.',
   },
   zh: {
     pageTitleSuffix: 'Smart Baby Assistant',
@@ -193,7 +201,8 @@ const APP_COPY: Record<
     navStaff: '店员',
     adAfterOrder: '提交订单后广告 · 感谢您的惠顾',
     adConsumerEntry: '顾客菜单开场广告',
-    trialExpiredNotice: '试用账号（15 分钟）已到期。试用数据已清理，请重新登录。',
+    adCheckoutEntry: '赞助广告 · 订单详情',
+    trialExpiredNotice: '试用账号（30 分钟）已到期。试用数据已清理，请重新登录。',
   },
   en: {
     pageTitleSuffix: 'Smart Baby Assistant',
@@ -232,8 +241,9 @@ const APP_COPY: Record<
     navStaff: 'Staff',
     adAfterOrder: 'Post-Order Ad · Thank you for shopping with us',
     adConsumerEntry: 'Consumer Menu Opening Ad',
+    adCheckoutEntry: 'Sponsored Ad · Order Summary',
     trialExpiredNotice:
-      'Trial Account session (15 minutes) has expired. Trial data has been cleared, please sign in again.',
+      'Trial Account session (30 minutes) has expired. Trial data has been cleared, please sign in again.',
   },
   pt: {
     pageTitleSuffix: 'Smart Baby Assistant',
@@ -272,8 +282,9 @@ const APP_COPY: Record<
     navStaff: 'Equipe',
     adAfterOrder: 'Anúncio Pós-Pedido · Obrigado por comprar conosco',
     adConsumerEntry: 'Anúncio de Abertura ao Consumidor',
+    adCheckoutEntry: 'Anúncio Patrocinado · Resumo do Pedido',
     trialExpiredNotice:
-      'A sessão Trial (15 minutos) expirou. Os dados de teste foram limpos; entre novamente.',
+      'A sessão Trial (30 minutos) expirou. Os dados de teste foram limpos; entre novamente.',
   },
   ms: {
     pageTitleSuffix: 'Smart Baby Assistant',
@@ -312,8 +323,9 @@ const APP_COPY: Record<
     navStaff: 'Kakitangan',
     adAfterOrder: 'Iklan Selepas Pesanan · Terima kasih kerana membeli-belah',
     adConsumerEntry: 'Iklan Pembukaan Menu Pengguna',
+    adCheckoutEntry: 'Iklan Tajaan · Ringkasan Pesanan',
     trialExpiredNotice:
-      'Sesi Akaun Percubaan (15 minit) telah tamat. Data percubaan dibersihkan, sila log masuk semula.',
+      'Sesi Akaun Percubaan (30 minit) telah tamat. Data percubaan dibersihkan, sila log masuk semula.',
   },
 };
 
@@ -413,12 +425,13 @@ export default function App() {
     videos: AdVideoRecord[];
     skipDelaySeconds: 5 | 10;
     contextLabel: string;
-    mode: 'consumer_entry' | 'submit_order';
+    mode: 'consumer_entry' | 'checkout_entry';
     pendingTarget?: 'catalog' | 'compare';
     pendingIntent?: BerandaFeatureIntent | null;
   } | null>(null);
   const adInterstitialRef = useRef(adInterstitial);
   adInterstitialRef.current = adInterstitial;
+  const consumerEntryAdPlayedRef = useRef(false);
   const [availableAppUpdate, setAvailableAppUpdate] = useState<AppVersionInfoDoc | null>(null);
   const [dismissedUpdateVersionCode, setDismissedUpdateVersionCode] = useState<number | null>(null);
 
@@ -631,13 +644,13 @@ export default function App() {
     };
   }, []);
 
-  const activeVideoAds = useMemo(
-    () =>
-      [...homeAds.topVideos, ...homeAds.bottomVideos].sort(
-        (a, b) => a.slotNumber - b.slotNumber
-      ),
-    [homeAds.topVideos, homeAds.bottomVideos]
-  );
+  const activeVideoAds = useMemo(() => {
+    const map = new Map<string, (typeof homeAds.topVideos)[number]>();
+    for (const v of [...homeAds.topVideos, ...homeAds.bottomVideos]) {
+      map.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+    }
+    return interleaveAdsFairlyByBrand(Array.from(map.values()));
+  }, [homeAds.topVideos, homeAds.bottomVideos]);
 
   useEffect(() => {
     if (!selectedStore?.id) {
@@ -841,6 +854,28 @@ export default function App() {
     });
   };
 
+  const openCheckoutWithAd = useCallback(() => {
+    if (!selectedStore || !selectedStore.isSubscriptionValid) {
+      setView('landing');
+      return;
+    }
+    setIsPostOrderRatingFlow(false);
+    setView('checkout');
+    if (view !== 'checkout' && activeVideoAds.length > 0) {
+      const fairVideos = buildFairRandomVideoPlaylist(
+        activeVideoAds,
+        `video_${selectedStore?.id || 0}`
+      );
+      setAdInterstitial({
+        open: true,
+        videos: fairVideos,
+        skipDelaySeconds: 5,
+        contextLabel: copy.adCheckoutEntry,
+        mode: 'checkout_entry',
+      });
+    }
+  }, [activeVideoAds, copy.adCheckoutEntry, selectedStore, view]);
+
   const handleBuyProduct = (product: ProductRecord) => {
     setCartItems((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
@@ -854,8 +889,7 @@ export default function App() {
       }
       return [...prev, { product, quantity: 1 }];
     });
-    setIsPostOrderRatingFlow(false);
-    setView('checkout');
+    openCheckoutWithAd();
   };
 
   const handleUpdateCartQuantity = (productId: number, delta: number) => {
@@ -877,6 +911,7 @@ export default function App() {
 
   const handleResetKioskSession = useCallback(() => {
     const nextSessionId = createSessionId();
+    consumerEntryAdPlayedRef.current = false;
     setSessionId(nextSessionId);
     setSelectedProducts([]);
     setCartItems([]);
@@ -898,20 +933,10 @@ export default function App() {
       if (selectedStore?.id) {
         dispatchLocalStoreSync('orders', selectedStore.id, order.receiptNumber);
       }
-      if (activeVideoAds.length > 0) {
-        setAdInterstitial({
-          open: true,
-          videos: activeVideoAds,
-          skipDelaySeconds: 10,
-          contextLabel: copy.adAfterOrder,
-          mode: 'submit_order',
-        });
-      } else {
-        setPostOrderWaitSec(5);
-        setView('post_order_wait');
-      }
+      setPostOrderWaitSec(5);
+      setView('post_order_wait');
     },
-    [activeVideoAds, alreadyRated, selectedStore?.id, copy.adAfterOrder]
+    [alreadyRated, selectedStore?.id]
   );
 
   const openConsumerMenuWithAd = useCallback(
@@ -921,13 +946,22 @@ export default function App() {
         return;
       }
       setIsPostOrderRatingFlow(false);
-      const isEnteringConsumerFromOutside =
-        view !== 'catalog' && view !== 'compare' && view !== 'checkout';
+      const isEnteringConsumerFromHome =
+        view === 'landing' || view === 'staff' || view === 'login';
 
-      if (isEnteringConsumerFromOutside && activeVideoAds.length > 0) {
+      if (
+        isEnteringConsumerFromHome &&
+        !consumerEntryAdPlayedRef.current &&
+        activeVideoAds.length > 0
+      ) {
+        consumerEntryAdPlayedRef.current = true;
+        const fairVideos = buildFairRandomVideoPlaylist(
+          activeVideoAds,
+          `video_${selectedStore?.id || 0}`
+        );
         setAdInterstitial({
           open: true,
-          videos: activeVideoAds,
+          videos: fairVideos,
           skipDelaySeconds: 5,
           contextLabel: copy.adConsumerEntry,
           mode: 'consumer_entry',
@@ -952,9 +986,8 @@ export default function App() {
     if (current.mode === 'consumer_entry') {
       setCatalogIntent(current.pendingIntent ?? null);
       setView(current.pendingTarget || 'catalog');
-    } else if (current.mode === 'submit_order') {
-      setPostOrderWaitSec(5);
-      setView('post_order_wait');
+    } else if (current.mode === 'checkout_entry') {
+      setView('checkout');
     }
   }, []);
 
@@ -988,22 +1021,26 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [view, handleResetKioskSession]);
 
-  const handleGuardConsumerNav = (targetView: 'catalog' | 'rating') => {
+  const handleGuardConsumerNav = (targetView: 'catalog' | 'rating', intent?: BerandaFeatureIntent | null) => {
     if (!selectedStore || !selectedStore.isSubscriptionValid) {
       setView('landing');
       return;
     }
+    setIsPostOrderRatingFlow(false);
     if (targetView === 'catalog') {
-      openConsumerMenuWithAd('catalog', null);
+      setCatalogIntent(intent ?? null);
+      setView('catalog');
       return;
     }
-    setIsPostOrderRatingFlow(false);
     setView(targetView);
   };
 
   const handleEndTrialSession = useCallback(
     async (noticeMsg: string) => {
       const trialStoreId = selectedStore?.isTrial ? selectedStore.id : undefined;
+      consumerEntryAdPlayedRef.current = false;
+      adInterstitialRef.current = null;
+      setAdInterstitial(null);
       setIsTrialMode(false);
       setTrialExpiresAt(null);
       setTrialRemainingSec(Math.floor(TRIAL_SESSION_DURATION_MS / 1000));
@@ -1026,7 +1063,7 @@ export default function App() {
     [selectedStore]
   );
 
-  // Automatic 15-minute Trial Account countdown & session expiration cleanup
+  // Automatic 30-minute Trial Account countdown & session expiration cleanup
   useEffect(() => {
     if (!isTrialMode || !trialExpiresAt) return;
     const tick = () => {
@@ -1078,6 +1115,9 @@ export default function App() {
       void handleEndTrialSession('');
       return;
     }
+    consumerEntryAdPlayedRef.current = false;
+    adInterstitialRef.current = null;
+    setAdInterstitial(null);
     setSelectedProducts([]);
     setCartItems([]);
     setCustomerOrderInfo(null);
@@ -1114,6 +1154,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                consumerEntryAdPlayedRef.current = false;
                 setIsPostOrderRatingFlow(false);
                 setView('landing');
               }}
@@ -1161,7 +1202,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setCatalogIntent(null);
-                  handleGuardConsumerNav(view === 'catalog' ? 'rating' : 'catalog');
+                  if (view === 'catalog') {
+                    handleGuardConsumerNav('rating');
+                  } else {
+                    openConsumerMenuWithAd('catalog', null);
+                  }
                 }}
                 className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] 2xl:min-h-[46px] px-2.5 sm:px-4 2xl:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] hover:brightness-[1.03] border border-amber-300/80 shadow-[0_4px_14px_rgba(253,230,138,0.42)] text-[#1E293B] text-[11px] sm:text-sm 2xl:text-base font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -1352,7 +1397,7 @@ export default function App() {
             onResetSelection={() => setSelectedProducts([])}
             onStartAIComparison={() => setView('compare')}
             onBuyProduct={handleBuyProduct}
-            onOpenCheckout={() => setView('checkout')}
+            onOpenCheckout={openCheckoutWithAd}
             onOpenRating={() => {
               setIsPostOrderRatingFlow(false);
               setView('rating');
@@ -1496,7 +1541,7 @@ export default function App() {
                 view === 'catalog' && selectedProducts.length > 0 ? 'pb-28' : 'pb-8'
               }`}
             >
-              <HomeAdBannerBar banners={homeAds.banners} />
+              <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />
             </div>
           )}
 
@@ -1618,6 +1663,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                consumerEntryAdPlayedRef.current = false;
                 setIsPostOrderRatingFlow(false);
                 setView('landing');
               }}
@@ -1655,7 +1701,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => openConsumerMenuWithAd('catalog', 'ai_search')}
+              onClick={() => handleGuardConsumerNav('catalog', 'ai_search')}
               className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
                 view === 'catalog' && catalogIntent === 'ai_search'
                   ? 'bg-[#FEF3C7] text-[#92400E] font-extrabold shadow-xs'
@@ -1687,6 +1733,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  consumerEntryAdPlayedRef.current = false;
                   setIsPostOrderRatingFlow(false);
                   setView('staff');
                 }}
@@ -1712,6 +1759,13 @@ export default function App() {
           videos={adInterstitial.videos}
           skipDelaySeconds={adInterstitial.skipDelaySeconds}
           contextLabel={adInterstitial.contextLabel}
+          onVideoShown={(shownVideo) => {
+            recordVideoAdImpression(
+              `video_${selectedStore?.id || 0}`,
+              shownVideo,
+              activeVideoAds
+            );
+          }}
           onComplete={handleAdInterstitialComplete}
         />
       )}
