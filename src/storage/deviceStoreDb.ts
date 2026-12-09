@@ -2,6 +2,7 @@ import { safeParseJsonResponse } from '../services/apiClient';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   fetchDeveloperAdsFromFirestore,
+  fetchStoreActivityFromFirestore,
   fetchStoreAdsFromFirestore,
   fetchStoreOrdersFromFirestore,
   fetchStoreReviewsFromFirestore,
@@ -165,6 +166,13 @@ export function revokeDeviceMediaUrls(): void {
 }
 
 function trackObjectUrl(blob: Blob, cacheKey?: string): string {
+  if (cacheKey) {
+    const existingKeyedUrl = keyedObjectUrls.get(cacheKey);
+    if (existingKeyedUrl) {
+      blobObjectUrlCache.set(blob, existingKeyedUrl);
+      return existingKeyedUrl;
+    }
+  }
   const existingBlobUrl = blobObjectUrlCache.get(blob);
   if (existingBlobUrl) {
     if (cacheKey) keyedObjectUrls.set(cacheKey, existingBlobUrl);
@@ -1464,6 +1472,10 @@ export async function getHomeAdsForDevice(
   // Developer ads mode (or default fallback when adMode === 'developer')
   const shouldShowDeveloperAds = !store || store.adMode === 'developer' || store.adMode === 'none';
   if (shouldShowDeveloperAds) {
+    let serverVideos: AdVideoRecord[] = [];
+    let serverBanners: AdBannerRecord[] = [];
+    let hasServerJson = false;
+
     try {
       const res = await fetch('/api/ads/developer');
       if (res.ok) {
@@ -1472,38 +1484,53 @@ export async function getHomeAdsForDevice(
           banners?: AdBannerRecord[];
         }>(res);
         if (parsed.isJson && parsed.data) {
-          let videos = parsed.data.videos || [];
-          let banners = parsed.data.banners || [];
-
-          if (isOnlineNow && isFirebaseConfigured && videos.length === 0 && banners.length === 0) {
-            const fsDev = await fetchDeveloperAdsFromFirestore();
-            if (fsDev.videos.length > 0) videos = fsDev.videos;
-            if (fsDev.banners.length > 0) banners = fsDev.banners;
-          }
-
-          // Cache developer ads metadata for offline fallback
-          const meta = await getDeviceMeta();
-          await saveDeviceMeta({
-            ...meta,
-            cachedDevAds: { videos, banners },
-          });
-
-          const hasVideoAds = videos.length > 0;
-          const hasBannerAds = banners.length > 0;
-          const { topVideos, bottomVideos } = splitVideos(videos);
-          return {
-            hasAds: hasVideoAds || hasBannerAds,
-            hasVideoAds,
-            hasBannerAds,
-            adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
-            topVideos,
-            bottomVideos,
-            banners,
-          };
+          hasServerJson = true;
+          serverVideos = parsed.data.videos || [];
+          serverBanners = parsed.data.banners || [];
         }
       }
     } catch {
       // Fall through to Firestore / offline cache
+    }
+
+    const fsDev =
+      isOnlineNow && isFirebaseConfigured
+        ? await fetchDeveloperAdsFromFirestore().catch(() => ({
+            videos: [] as AdVideoRecord[],
+            banners: [] as AdBannerRecord[],
+          }))
+        : { videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] };
+
+    if (hasServerJson || fsDev.videos.length > 0 || fsDev.banners.length > 0) {
+      const vidMap = new Map<string, AdVideoRecord>();
+      for (const v of fsDev.videos) vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+      for (const v of serverVideos) vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+      const videos = interleaveAdsFairlyByBrand(Array.from(vidMap.values()));
+
+      const banMap = new Map<string, AdBannerRecord>();
+      for (const b of fsDev.banners) banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+      for (const b of serverBanners) banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+      const banners = interleaveAdsFairlyByBrand(Array.from(banMap.values()));
+
+      // Cache developer ads metadata for offline fallback
+      const meta = await getDeviceMeta();
+      await saveDeviceMeta({
+        ...meta,
+        cachedDevAds: { videos, banners },
+      }).catch(() => {});
+
+      const hasVideoAds = videos.length > 0;
+      const hasBannerAds = banners.length > 0;
+      const { topVideos, bottomVideos } = splitVideos(videos);
+      return {
+        hasAds: hasVideoAds || hasBannerAds,
+        hasVideoAds,
+        hasBannerAds,
+        adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+        topVideos,
+        bottomVideos,
+        banners,
+      };
     }
 
     if (isOnlineNow && isFirebaseConfigured) {
@@ -1813,6 +1840,51 @@ export async function markDeviceOrderPrinted(
   return updated;
 }
 
+export async function syncDeviceOrdersSnapshot(
+  storeId: number,
+  remoteOrders: SalesOrderRecord[]
+): Promise<void> {
+  const db = await openDeviceDb();
+  const txRead = db.transaction(STORE_SALES, 'readonly');
+  const existingAll = (await reqToPromise(txRead.objectStore(STORE_SALES).getAll())) as SalesOrderRecord[];
+  const existingByReceipt = new Map<string, SalesOrderRecord>();
+  const remoteReceipts = new Set(remoteOrders.map((o) => o.receiptNumber.trim()).filter(Boolean));
+
+  for (const row of existingAll) {
+    if (Number(row.storeId) === storeId && row.receiptNumber) {
+      existingByReceipt.set(row.receiptNumber.trim(), row);
+    }
+  }
+
+  const tx = db.transaction(STORE_SALES, 'readwrite');
+  const store = tx.objectStore(STORE_SALES);
+
+  for (const existing of existingByReceipt.values()) {
+    if (!remoteReceipts.has(existing.receiptNumber.trim()) && typeof existing.id === 'number') {
+      store.delete(existing.id);
+    }
+  }
+
+  for (const remote of remoteOrders) {
+    const normalized = normalizeDeviceSaleOrder({ ...remote, storeId, store_id: storeId });
+    const prev = existingByReceipt.get(normalized.receiptNumber);
+    if (prev && typeof prev.id === 'number') {
+      const isPrinted = prev.status === 'printed' || normalized.status === 'printed';
+      store.put({
+        ...normalized,
+        id: prev.id,
+        status: isPrinted ? 'printed' : 'incoming',
+        printedAt: normalized.printedAt || prev.printedAt || null,
+        printerName: normalized.printerName || prev.printerName || '',
+      });
+    } else {
+      store.add(normalized);
+    }
+  }
+
+  await txDone(tx);
+}
+
 function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
   brandSalesSummary: BrandSalesSummary;
   brandSalesReport: BrandSalesRow[];
@@ -1956,10 +2028,21 @@ export async function getDeviceDashboardReport(
   }
 
   const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+  let remoteActivitiesCounted: Array<{
+    sessionId: string;
+    eventType: DeviceActivityRow['eventType'];
+    productId: number | null;
+    productIds?: number[];
+    queryText?: string;
+    resultCount?: number;
+    createdAt: string;
+  }> = [];
+
   if (isOnlineNow && isFirebaseConfigured && storeId !== 999901) {
-    const [fsOrders, fsReviews] = await Promise.all([
+    const [fsOrders, fsReviews, fsActivities] = await Promise.all([
       fetchStoreOrdersFromFirestore(storeId),
       fetchStoreReviewsFromFirestore(storeId),
+      fetchStoreActivityFromFirestore(storeId).catch(() => []),
     ]);
     for (const remoteOrder of fsOrders) {
       if (remoteOrder.receiptNumber && inRange(remoteOrder.createdAt)) {
@@ -1976,6 +2059,17 @@ export async function getDeviceDashboardReport(
         }
       }
     }
+    remoteActivitiesCounted = fsActivities
+      .filter((a) => inRange(a.created_at))
+      .map((a) => ({
+        sessionId: a.session_id,
+        eventType: a.event_type,
+        productId: a.product_id ?? null,
+        productIds: a.product_ids,
+        queryText: a.query_text,
+        resultCount: a.result_count,
+        createdAt: a.created_at,
+      }));
   }
 
   if (
@@ -1990,10 +2084,12 @@ export async function getDeviceDashboardReport(
         headers: { Authorization: `Bearer ${staffToken}` },
       });
       if (res.ok) {
-        const data = (await res.json()) as { orders?: SalesOrderRecord[] };
-        for (const remoteOrder of data.orders || []) {
-          if (remoteOrder.receiptNumber && !mergedOrdersMap.has(remoteOrder.receiptNumber)) {
-            mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
+        const parsed = await safeParseJsonResponse<{ orders?: SalesOrderRecord[] }>(res);
+        if (parsed.isJson && parsed.data) {
+          for (const remoteOrder of parsed.data.orders || []) {
+            if (remoteOrder.receiptNumber && !mergedOrdersMap.has(remoteOrder.receiptNumber)) {
+              mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
+            }
           }
         }
       }
@@ -2011,27 +2107,80 @@ export async function getDeviceDashboardReport(
   const viewCountMap = new Map<number, number>();
   const compareCountMap = new Map<number, number>();
 
-  for (const act of rangedActivities) {
-    if (act.eventType === 'app_session_start') {
-      sessionSet.add(act.sessionId);
-    } else if (act.eventType === 'product_view' && act.productId) {
+  const remoteEventFingerprints = new Set(
+    remoteActivitiesCounted.map(
+      (a) => `${a.sessionId}:${a.eventType}:${a.productId || 0}:${a.createdAt.slice(0, 16)}`
+    )
+  );
+
+  const applyActivityEvent = (
+    sessionId: string,
+    eventType: DeviceActivityRow['eventType'],
+    productId: number | null,
+    productIds: number[]
+  ) => {
+    if (eventType === 'app_session_start') {
+      sessionSet.add(sessionId);
+    } else if (eventType === 'product_view' && productId) {
       totalProductViews += 1;
-      viewCountMap.set(act.productId, (viewCountMap.get(act.productId) || 0) + 1);
-    } else if (act.eventType === 'compare_ai') {
+      viewCountMap.set(productId, (viewCountMap.get(productId) || 0) + 1);
+    } else if (eventType === 'compare_ai') {
       totalComparisons += 1;
+      for (const pid of productIds) {
+        compareCountMap.set(pid, (compareCountMap.get(pid) || 0) + 1);
+      }
+    }
+  };
+
+  for (const act of remoteActivitiesCounted) {
+    applyActivityEvent(act.sessionId, act.eventType, act.productId, act.productIds || []);
+  }
+
+  for (const act of rangedActivities) {
+    const fp = `${act.sessionId}:${act.eventType}:${act.productId || 0}:${act.createdAt.slice(0, 16)}`;
+    if (remoteEventFingerprints.has(fp)) continue;
+    let parsedPids: number[] = [];
+    if (act.eventType === 'compare_ai') {
       try {
         const meta = JSON.parse(act.metadataJson || '{}') as { productIds?: number[] };
-        for (const pid of meta.productIds || []) {
-          compareCountMap.set(pid, (compareCountMap.get(pid) || 0) + 1);
-        }
+        parsedPids = meta.productIds || [];
       } catch {
-        // ignore parse error
+        parsedPids = [];
+      }
+    }
+    applyActivityEvent(act.sessionId, act.eventType, act.productId, parsedPids);
+  }
+
+  const zeroMap = new Map<string, { queryText: string; searchCount: number; lastSearchedAt: string }>();
+  const remoteSearchFingerprints = new Set<string>();
+  let remoteSearchesCount = 0;
+
+  for (const act of remoteActivitiesCounted) {
+    if (act.eventType !== 'search_product' || !act.queryText) continue;
+    remoteSearchesCount += 1;
+    const fp = `${act.sessionId}:${act.queryText.trim().toLowerCase()}:${act.createdAt.slice(0, 16)}`;
+    remoteSearchFingerprints.add(fp);
+    if ((act.resultCount ?? 0) === 0) {
+      const key = act.queryText.trim().toLowerCase();
+      const prev = zeroMap.get(key);
+      if (!prev) {
+        zeroMap.set(key, {
+          queryText: act.queryText,
+          searchCount: 1,
+          lastSearchedAt: act.createdAt,
+        });
+      } else {
+        prev.searchCount += 1;
+        if (act.createdAt > prev.lastSearchedAt) prev.lastSearchedAt = act.createdAt;
       }
     }
   }
 
-  const zeroMap = new Map<string, { queryText: string; searchCount: number; lastSearchedAt: string }>();
+  let extraLocalSearchesCount = 0;
   for (const s of rangedSearches) {
+    const fp = `${s.sessionId}:${s.queryText.trim().toLowerCase()}:${s.createdAt.slice(0, 16)}`;
+    if (remoteSearchFingerprints.has(fp)) continue;
+    extraLocalSearchesCount += 1;
     if (s.resultCount === 0) {
       const key = s.queryText.trim().toLowerCase();
       const prev = zeroMap.get(key);
@@ -2047,6 +2196,7 @@ export async function getDeviceDashboardReport(
       }
     }
   }
+  const totalMergedSearches = remoteSearchesCount + extraLocalSearchesCount;
 
   const mostComparedProducts = Array.from(compareCountMap.entries())
     .map(([productId, compareCount]) => {
@@ -2087,7 +2237,7 @@ export async function getDeviceDashboardReport(
     customDate,
     consumerActivity: {
       totalAppSessions: sessionSet.size,
-      totalSearches: rangedSearches.length,
+      totalSearches: totalMergedSearches,
       totalProductViews,
       totalComparisons,
       mostComparedProducts,

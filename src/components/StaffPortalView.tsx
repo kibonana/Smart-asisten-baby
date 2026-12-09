@@ -45,12 +45,14 @@ import {
   unlockOwnerDashboard,
 } from '../services/authService';
 import { isFirebaseConfigured } from '../services/firebase';
+import { safeParseJsonResponse } from '../services/apiClient';
 import {
+  fetchStoreFromFirestore,
   isTrialStore,
+  subscribeStoreInFirestore,
   subscribeStoreOrdersInFirestore,
   subscribeStoreProductsInFirestore,
 } from '../services/firestoreSync';
-import { upsertDeviceSaleOrder } from '../storage/deviceStoreDb';
 import { getActiveIndonesianHolidayTheme } from '../utils/indonesianHolidays';
 import type {
   AIStaffLookupResult,
@@ -530,23 +532,32 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       } else if (topic === 'ads') {
         onAdsChanged?.();
       } else if (topic === 'background') {
-        fetch(`/api/stores/${storeId}/background`)
-          .then((res) => (res.ok ? res.json() : null))
-          .then(async (data) => {
-            if (data && typeof data.backgroundUrl === 'string') {
-              setCustomBackgroundUrl(data.backgroundUrl);
-              onBackgroundChanged?.(data.backgroundUrl);
-              return;
+        void (async () => {
+          try {
+            if (isFirebaseConfigured && !isTrialStore(loggedInStore)) {
+              const remoteStore = await fetchStoreFromFirestore(storeId).catch(() => null);
+              if (remoteStore && typeof remoteStore.customBackgroundUrl === 'string') {
+                setCustomBackgroundUrl(remoteStore.customBackgroundUrl);
+                onBackgroundChanged?.(remoteStore.customBackgroundUrl);
+                return;
+              }
             }
-            const fallbackBg = await dataRepository.getCustomBackground(storeId).catch(() => '');
-            setCustomBackgroundUrl(fallbackBg);
-            onBackgroundChanged?.(fallbackBg);
-          })
-          .catch(async () => {
-            const fallbackBg = await dataRepository.getCustomBackground(storeId).catch(() => '');
-            setCustomBackgroundUrl(fallbackBg);
-            onBackgroundChanged?.(fallbackBg);
-          });
+            const res = await fetch(`/api/stores/${storeId}/background`);
+            if (res.ok) {
+              const parsed = await safeParseJsonResponse<{ backgroundUrl?: string }>(res);
+              if (parsed.data && typeof parsed.data.backgroundUrl === 'string') {
+                setCustomBackgroundUrl(parsed.data.backgroundUrl);
+                onBackgroundChanged?.(parsed.data.backgroundUrl);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to local repository
+          }
+          const fallbackBg = await dataRepository.getCustomBackground(storeId).catch(() => '');
+          setCustomBackgroundUrl(fallbackBg);
+          onBackgroundChanged?.(fallbackBg);
+        })();
       }
     };
 
@@ -561,19 +572,29 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
 
+    let unsubFsStore: () => void = () => {};
     let unsubFsOrders: () => void = () => {};
     let unsubFsProducts: () => void = () => {};
     if (isFirebaseConfigured && !isTrialStore(loggedInStore)) {
+      unsubFsStore = subscribeStoreInFirestore(storeId, (remoteStore) => {
+        if (!remoteStore) return;
+        setLoggedInStore((prev) =>
+          prev ? { ...prev, ...remoteStore.store } : remoteStore.store
+        );
+        if (typeof remoteStore.customBackgroundUrl === 'string') {
+          setCustomBackgroundUrl(remoteStore.customBackgroundUrl);
+          onBackgroundChanged?.(remoteStore.customBackgroundUrl);
+        }
+      });
+
       unsubFsOrders = subscribeStoreOrdersInFirestore(storeId, (remoteOrders) => {
-        if (remoteOrders.length === 0) return;
-        void Promise.all(
-          remoteOrders.map((order) =>
-            upsertDeviceSaleOrder({ ...order, storeId, store_id: storeId }).catch(() => null)
-          )
-        ).then(() => {
-          void loadIncomingOrders(storeId, staffToken);
-          setHistoryRefreshSignal((n) => n + 1);
-        });
+        void dataRepository
+          .syncOrdersSnapshot(storeId, remoteOrders)
+          .then(() => {
+            void loadIncomingOrders(storeId, staffToken);
+            setHistoryRefreshSignal((n) => n + 1);
+          })
+          .catch(() => {});
       });
 
       let hadRemoteProducts = false;
@@ -599,6 +620,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
     return () => {
       unsubscribeSse();
+      unsubFsStore();
       unsubFsOrders();
       unsubFsProducts();
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
@@ -821,13 +843,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const runAILookupWithDraft = async (draft: ProductFormState) => {
     if (!staffToken) return;
-    if (!isServerSyncToken(staffToken)) {
-      setModalNotice({
-        type: 'err',
-        text: copy.errAiOfflineMode,
-      });
-      return;
-    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setModalNotice({
         type: 'err',
@@ -878,6 +893,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           Authorization: `Bearer ${staffToken}`,
         },
         body: JSON.stringify({
+          storeId: loggedInStore?.id,
           name: draft.name,
           brand: draft.brand,
           variant: draft.variant,
@@ -889,13 +905,18 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           backPackagingUrl: backPayload,
         }),
       });
-      if (res.status === 401 || res.status === 403) {
+      const parsed = await safeParseJsonResponse<{
+        lookup?: AIStaffLookupResult;
+        error?: string;
+      }>(res);
+      if ((res.status === 401 || res.status === 403) && isServerSyncToken(staffToken)) {
         handleUnauthorized();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errAiFailed);
-      const lookup = data.lookup as AIStaffLookupResult;
+      if (!res.ok || !parsed.isJson || !parsed.data?.lookup) {
+        throw new Error(parsed.data?.error || copy.errAiFailed);
+      }
+      const lookup = parsed.data.lookup;
       const elapsedSec = Math.max(0.2, (performance.now() - startedAt) / 1000).toFixed(1);
 
       // Sesuai aturan manual: AI HANYA mengisi keterangan produk, anjuran pemakaian usia & bahan-bahan produk.
@@ -978,6 +999,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           Authorization: `Bearer ${staffToken}`,
         },
         body: JSON.stringify({
+          storeId: loggedInStore?.id ?? product.storeId,
           name: product.name,
           brand: product.brand,
           variant: product.variant,
@@ -987,13 +1009,18 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           primaryPhotoUrl: aiDataUrl,
         }),
       });
-      if (lookupRes.status === 401 || lookupRes.status === 403) {
+      const lookupParsed = await safeParseJsonResponse<{
+        lookup?: AIStaffLookupResult;
+        error?: string;
+      }>(lookupRes);
+      if ((lookupRes.status === 401 || lookupRes.status === 403) && isServerSyncToken(staffToken)) {
         handleUnauthorized();
         return;
       }
-      const lookupData = await lookupRes.json();
-      if (!lookupRes.ok) throw new Error(lookupData.error || copy.errQuickAiRead);
-      const lookup = lookupData.lookup as AIStaffLookupResult;
+      if (!lookupRes.ok || !lookupParsed.isJson || !lookupParsed.data?.lookup) {
+        throw new Error(lookupParsed.data?.error || copy.errQuickAiRead);
+      }
+      const lookup = lookupParsed.data.lookup;
 
       const updatedPayload = {
         id: product.id,
@@ -1060,12 +1087,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               body: JSON.stringify(updatedPayload),
             });
             if (postRes.ok) {
-              const postData = await postRes.json();
-              if (postData?.product) {
+              const postParsed = await safeParseJsonResponse<{ product?: ProductRecord }>(postRes);
+              if (postParsed.data?.product) {
                 await dataRepository.replaceProductRecord(
                   targetStoreId,
                   localSaved.id,
-                  postData.product as ProductRecord
+                  postParsed.data.product
                 );
               }
             }
@@ -1120,6 +1147,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           Authorization: `Bearer ${staffToken}`,
         },
         body: JSON.stringify({
+          storeId: loggedInStore?.id,
           name: form.name,
           brand: form.brand,
           categorySlug: form.categorySlug,
@@ -1127,16 +1155,21 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           storePrice: netPrice,
         }),
       });
-      if (res.status === 401 || res.status === 403) {
+      const parsed = await safeParseJsonResponse<{
+        classification?: {
+          recommendedPriceTier: PriceTier;
+          competitorPriceNote: string;
+        };
+        error?: string;
+      }>(res);
+      if ((res.status === 401 || res.status === 403) && isServerSyncToken(staffToken)) {
         handleUnauthorized();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errTierFailed);
-      const cls = data.classification as {
-        recommendedPriceTier: PriceTier;
-        competitorPriceNote: string;
-      };
+      if (!res.ok || !parsed.isJson || !parsed.data?.classification) {
+        throw new Error(parsed.data?.error || copy.errTierFailed);
+      }
+      const cls = parsed.data.classification;
       setForm((prev) => ({
         ...prev,
         aiPriceTier: cls.recommendedPriceTier,
@@ -1229,12 +1262,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 body: JSON.stringify(productPayload),
               });
               if (postRes.ok) {
-                const postData = await postRes.json();
-                if (postData?.product) {
+                const postParsed = await safeParseJsonResponse<{ product?: ProductRecord }>(postRes);
+                if (postParsed.data?.product) {
                   await dataRepository.replaceProductRecord(
                     loggedInStore.id,
                     localSaved.id,
-                    postData.product as ProductRecord
+                    postParsed.data.product
                   );
                 }
               }
@@ -1249,12 +1282,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               body: JSON.stringify(productPayload),
             });
             if (postRes.ok) {
-              const postData = await postRes.json();
-              if (postData?.product) {
+              const postParsed = await safeParseJsonResponse<{ product?: ProductRecord }>(postRes);
+              if (postParsed.data?.product) {
                 await dataRepository.replaceProductRecord(
                   loggedInStore.id,
                   localSaved.id,
-                  postData.product as ProductRecord
+                  postParsed.data.product
                 );
               }
             }
@@ -1337,12 +1370,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               body: JSON.stringify(updated),
             });
             if (postRes.ok) {
-              const postData = await postRes.json();
-              if (postData?.product) {
+              const postParsed = await safeParseJsonResponse<{ product?: ProductRecord }>(postRes);
+              if (postParsed.data?.product) {
                 await dataRepository.replaceProductRecord(
                   loggedInStore.id,
                   updated.id,
-                  postData.product as ProductRecord
+                  postParsed.data.product
                 );
               }
             }
@@ -1901,7 +1934,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
         {/* Level 2: Compact Sub-Menu Strip for the Active Category */}
         {activeMenuGroup === 'catalog' && (
-          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
+          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
             <div className="relative">
               <button
                 type="button"
@@ -1945,7 +1978,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         )}
 
         {activeMenuGroup === 'orders' && (
-          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
+          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
             <div className="relative">
               <button
                 type="button"
@@ -2033,7 +2066,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         )}
 
         {activeMenuGroup === 'appearance' && (
-          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-sky-100">
+          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
             {canManageStoreAds && (
               <div className="relative">
                 <button

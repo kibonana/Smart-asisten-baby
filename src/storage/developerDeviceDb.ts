@@ -114,6 +114,13 @@ export function revokeDevMediaUrls(): void {
 }
 
 function trackDevObjectUrl(blob: Blob, cacheKey?: string): string {
+  if (cacheKey) {
+    const existingKeyed = devKeyedMediaUrls.get(cacheKey);
+    if (existingKeyed) {
+      devBlobUrlCache.set(blob, existingKeyed);
+      return existingKeyed;
+    }
+  }
   const cached = devBlobUrlCache.get(blob);
   if (cached) {
     if (cacheKey) devKeyedMediaUrls.set(cacheKey, cached);

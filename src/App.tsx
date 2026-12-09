@@ -35,6 +35,7 @@ import {
   TRIAL_SESSION_DURATION_MS,
 } from './components/TrialInfoBadge';
 import { VideoAdInterstitialModal } from './components/VideoAdInterstitialModal';
+import { RewardedAiVideoModal } from './components/RewardedAiVideoModal';
 import { AnimatedBabyBackground } from './components/AnimatedBabyBackground';
 import {
   CURRENT_APP_VERSION,
@@ -69,7 +70,6 @@ import {
   getHomeAdsForDevice,
   revokeDeviceMediaUrls,
   saveDeviceCustomBackground,
-  upsertDeviceSaleOrder,
 } from './storage/deviceStoreDb';
 import { dispatchLocalStoreSync, subscribeToStoreEvents } from './utils/storeSync';
 import { useI18n } from './i18n/I18nContext';
@@ -432,6 +432,13 @@ export default function App() {
   const adInterstitialRef = useRef(adInterstitial);
   adInterstitialRef.current = adInterstitial;
   const consumerEntryAdPlayedRef = useRef(false);
+  const [aiRewardUnlocked, setAiRewardUnlocked] = useState(false);
+  const [aiRunGrantNonce, setAiRunGrantNonce] = useState(0);
+  const [rewardedAiAd, setRewardedAiAd] = useState<{
+    open: boolean;
+    videos: AdVideoRecord[];
+    mode: 'enter_compare' | 'rerun_compare';
+  } | null>(null);
   const [availableAppUpdate, setAvailableAppUpdate] = useState<AppVersionInfoDoc | null>(null);
   const [dismissedUpdateVersionCode, setDismissedUpdateVersionCode] = useState<number | null>(null);
 
@@ -783,14 +790,12 @@ export default function App() {
     });
 
     const unsubOrders = subscribeStoreOrdersInFirestore(storeId, (remoteOrders) => {
-      if (remoteOrders.length === 0) return;
-      void Promise.all(
-        remoteOrders.map((order) =>
-          upsertDeviceSaleOrder({ ...order, storeId, store_id: storeId }).catch(() => null)
-        )
-      ).then(() => {
-        dispatchLocalStoreSync('orders', storeId);
-      });
+      void dataRepository
+        .syncOrdersSnapshot(storeId, remoteOrders)
+        .then(() => {
+          dispatchLocalStoreSync('orders', storeId);
+        })
+        .catch(() => {});
     });
 
     const unsubStoreAds = subscribeStoreAdsInFirestore(storeId, () => {
@@ -912,6 +917,9 @@ export default function App() {
   const handleResetKioskSession = useCallback(() => {
     const nextSessionId = createSessionId();
     consumerEntryAdPlayedRef.current = false;
+    setAiRewardUnlocked(false);
+    setAiRunGrantNonce(0);
+    setRewardedAiAd(null);
     setSessionId(nextSessionId);
     setSelectedProducts([]);
     setCartItems([]);
@@ -991,6 +999,72 @@ export default function App() {
     }
   }, []);
 
+  const hasVideoAds = activeVideoAds.length > 0;
+
+  const openRewardedAiModal = useCallback(
+    (mode: 'enter_compare' | 'rerun_compare') => {
+      if (!selectedStore || !selectedStore.isSubscriptionValid) return;
+      if (activeVideoAds.length === 0) {
+        setAiRewardUnlocked(false);
+        setAiRunGrantNonce((n) => n + 1);
+        if (mode === 'enter_compare') setView('compare');
+        return;
+      }
+      const fairVideos = buildFairRandomVideoPlaylist(
+        activeVideoAds,
+        `video_${selectedStore.id}`
+      );
+      setRewardedAiAd({
+        open: true,
+        videos: fairVideos,
+        mode,
+      });
+    },
+    [activeVideoAds, selectedStore]
+  );
+
+  const handleRequestCatalogAiComparison = useCallback(() => {
+    if (!selectedStore || !selectedStore.isSubscriptionValid) {
+      setView('landing');
+      return;
+    }
+    if (activeVideoAds.length === 0 || aiRewardUnlocked) {
+      setAiRewardUnlocked(false);
+      setAiRunGrantNonce((n) => n + 1);
+      setView('compare');
+      return;
+    }
+    openRewardedAiModal('enter_compare');
+  }, [activeVideoAds.length, aiRewardUnlocked, openRewardedAiModal, selectedStore]);
+
+  const handleRequestCompareRerunWithAd = useCallback(() => {
+    if (!selectedStore || !selectedStore.isSubscriptionValid) {
+      setView('landing');
+      return;
+    }
+    if (activeVideoAds.length === 0 || aiRewardUnlocked) {
+      setAiRewardUnlocked(false);
+      setAiRunGrantNonce((n) => n + 1);
+      return;
+    }
+    openRewardedAiModal('rerun_compare');
+  }, [activeVideoAds.length, aiRewardUnlocked, openRewardedAiModal, selectedStore]);
+
+  const handleRewardedAiUseNow = useCallback(() => {
+    const current = rewardedAiAd;
+    setRewardedAiAd(null);
+    setAiRewardUnlocked(false);
+    setAiRunGrantNonce((n) => n + 1);
+    if (!current || current.mode === 'enter_compare') {
+      setView('compare');
+    }
+  }, [rewardedAiAd]);
+
+  const handleRewardedAiKeepLater = useCallback(() => {
+    setRewardedAiAd(null);
+    setAiRewardUnlocked(true);
+  }, []);
+
   // 5-second countdown (5 -> 1) on Waiting Screen before auto-opening Rating page
   useEffect(() => {
     if (view !== 'post_order_wait') return;
@@ -1041,6 +1115,9 @@ export default function App() {
       consumerEntryAdPlayedRef.current = false;
       adInterstitialRef.current = null;
       setAdInterstitial(null);
+      setAiRewardUnlocked(false);
+      setAiRunGrantNonce(0);
+      setRewardedAiAd(null);
       setIsTrialMode(false);
       setTrialExpiresAt(null);
       setTrialRemainingSec(Math.floor(TRIAL_SESSION_DURATION_MS / 1000));
@@ -1118,6 +1195,9 @@ export default function App() {
     consumerEntryAdPlayedRef.current = false;
     adInterstitialRef.current = null;
     setAdInterstitial(null);
+    setAiRewardUnlocked(false);
+    setAiRunGrantNonce(0);
+    setRewardedAiAd(null);
     setSelectedProducts([]);
     setCartItems([]);
     setCustomerOrderInfo(null);
@@ -1290,6 +1370,9 @@ export default function App() {
               setCustomerOrderInfo(null);
               setSessionId(createSessionId());
               setAlreadyRated(false);
+              setAiRewardUnlocked(false);
+              setAiRunGrantNonce(0);
+              setRewardedAiAd(null);
               setLoginNotice('');
               if (role === 'trial' || normalizedStore.isTrial) {
                 setIsTrialMode(true);
@@ -1370,7 +1453,14 @@ export default function App() {
             isBarcodeConsumerMode={isBarcodeConsumerMode}
             isTrialMode={isTrialMode}
             onSelectConsumer={(intent) => {
-              if (intent === 'compare' && selectedProducts.length >= 2 && selectedStore?.isSubscriptionValid) {
+              if (
+                intent === 'compare' &&
+                selectedProducts.length >= 2 &&
+                selectedStore?.isSubscriptionValid &&
+                (!hasVideoAds || aiRewardUnlocked)
+              ) {
+                setAiRewardUnlocked(false);
+                setAiRunGrantNonce((n) => n + 1);
                 openConsumerMenuWithAd('compare', null);
                 return;
               }
@@ -1393,9 +1483,11 @@ export default function App() {
             onClearIntent={() => setCatalogIntent(null)}
             selectedProducts={selectedProducts}
             cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
+            hasVideoAds={hasVideoAds}
+            aiRewardUnlocked={aiRewardUnlocked}
             onToggleSelectProduct={handleToggleSelectProduct}
             onResetSelection={() => setSelectedProducts([])}
-            onStartAIComparison={() => setView('compare')}
+            onStartAIComparison={handleRequestCatalogAiComparison}
             onBuyProduct={handleBuyProduct}
             onOpenCheckout={openCheckoutWithAd}
             onOpenRating={() => {
@@ -1412,6 +1504,10 @@ export default function App() {
             sessionId={sessionId}
             isTrialMode={isTrialMode}
             selectedProducts={selectedProducts}
+            hasVideoAds={hasVideoAds}
+            aiRewardUnlocked={aiRewardUnlocked}
+            aiRunGrantNonce={aiRunGrantNonce}
+            onRequestAiWithAd={handleRequestCompareRerunWithAd}
             onBackToCatalog={() => setView('catalog')}
             onRemoveProduct={handleToggleSelectProduct}
             onBuyProduct={handleBuyProduct}
@@ -1767,6 +1863,22 @@ export default function App() {
             );
           }}
           onComplete={handleAdInterstitialComplete}
+        />
+      )}
+
+      {rewardedAiAd?.open && (
+        <RewardedAiVideoModal
+          open={rewardedAiAd.open}
+          videos={rewardedAiAd.videos}
+          onVideoShown={(shownVideo) => {
+            recordVideoAdImpression(
+              `video_${selectedStore?.id || 0}`,
+              shownVideo,
+              activeVideoAds
+            );
+          }}
+          onUseAiNow={handleRewardedAiUseNow}
+          onKeepRewardAndClose={handleRewardedAiKeepLater}
         />
       )}
 

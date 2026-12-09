@@ -28,6 +28,7 @@ import {
   fetchSalesAccountWithVerifierFromFirestore,
   listSalesStoreRequestsFromFirestore,
   subscribePricingConfigInFirestore,
+  subscribeSalesAccountByIdInFirestore,
   subscribeSalesStoreRequestsInFirestore,
 } from '../services/firestoreSync';
 import {
@@ -446,10 +447,17 @@ export const SalesPortalView: React.FC<SalesPortalViewProps> = ({
       }
     });
 
+    const unsubAccount = subscribeSalesAccountByIdInFirestore(salesAccount.userId, (acc) => {
+      if (!cancelled && acc) {
+        setLiveAccount(acc);
+      }
+    });
+
     return () => {
       cancelled = true;
       unsubPricing();
       unsubRequests();
+      unsubAccount();
     };
   }, [salesAccount.userId]);
 

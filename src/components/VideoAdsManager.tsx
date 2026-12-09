@@ -18,11 +18,14 @@ import { BRAND_AD_DURATION_OPTIONS } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { isFirebaseConfigured } from '../services/firebase';
+import { safeParseJsonResponse } from '../services/apiClient';
 import {
   deleteDeveloperAdBrandInFirestore,
   deleteDeveloperAdInFirestore,
   deleteStoreAdBrandInFirestore,
   deleteStoreAdInFirestore,
+  fetchDeveloperAdsFromFirestore,
+  fetchStoreAdsFromFirestore,
   subscribeDeveloperAdsInFirestore,
   subscribeStoreAdsInFirestore,
   upsertDeveloperAdBrandSettingsInFirestore,
@@ -616,8 +619,19 @@ function isLocalOnlyAdSession(storeId?: number, authToken?: string): boolean {
     clean === 'offline-staff' ||
     clean === 'offline-owner' ||
     clean === 'offline-trial' ||
-    clean === 'trial-token'
+    clean === 'offline-dev' ||
+    clean === 'trial-token' ||
+    clean.startsWith('firestore-')
   );
+}
+
+function readBlobAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Gagal membaca file media'));
+    reader.readAsDataURL(file);
+  });
 }
 
 function readVideoDurationSeconds(
@@ -835,7 +849,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           const recentTs = recentUploadsRef.current.get(`v:${k}`) || 0;
           const existing = videoMap.get(k);
           // Preserve fresher local optimistic item if remote hasn't caught up yet
-          if (existing && now - recentTs <= 6000 && existing.updatedAt > remote.updatedAt) {
+          if (existing && now - recentTs <= 6000 && existing.updatedAt >= remote.updatedAt) {
             continue;
           }
           videoMap.set(k, remote);
@@ -865,7 +879,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           const k = makeCompositeKey(resolveRecordBrandKey(remote), remote.slotNumber);
           const recentTs = recentUploadsRef.current.get(`b:${k}`) || 0;
           const existing = bannerMap.get(k);
-          if (existing && now - recentTs <= 6000 && existing.updatedAt > remote.updatedAt) {
+          if (existing && now - recentTs <= 6000 && existing.updatedAt >= remote.updatedAt) {
             continue;
           }
           bannerMap.set(k, remote);
@@ -907,22 +921,41 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               }),
             ]);
             if (vRes.ok && bRes.ok) {
-              const vData = await vRes.json();
-              const bData = await bRes.json();
-              serverVideos = (vData.videos || []) as AdVideoRecord[];
-              serverBanners = (bData.banners || []) as AdBannerRecord[];
-              serverBrands = (vData.brands || []) as AdBrandCampaignSummary[];
+              const [vParsed, bParsed] = await Promise.all([
+                safeParseJsonResponse<{ videos?: AdVideoRecord[]; brands?: AdBrandCampaignSummary[] }>(vRes),
+                safeParseJsonResponse<{ banners?: AdBannerRecord[] }>(bRes),
+              ]);
+              if (vParsed.isJson && vParsed.data) {
+                serverVideos = vParsed.data.videos || [];
+                serverBrands = vParsed.data.brands || [];
+              }
+              if (bParsed.isJson && bParsed.data) {
+                serverBanners = bParsed.data.banners || [];
+              }
             }
           } catch {
             // Fallback to local device storage + Firestore
           }
         }
 
-        const [localVideos, localBanners, localBrands] = await Promise.all([
+        const [localVideos, localBanners, localBrands, fsStoreAds] = await Promise.all([
           listDeviceAdVideos(storeId),
           listDeviceAdBanners(storeId),
           listDeviceAdBrandCampaigns(storeId),
+          isOnlineNow && isFirebaseConfigured && storeId !== 999901
+            ? fetchStoreAdsFromFirestore(storeId).catch(() => ({
+                videos: [] as AdVideoRecord[],
+                banners: [] as AdBannerRecord[],
+              }))
+            : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
         ]);
+
+        for (const v of fsStoreAds.videos) {
+          remoteVideoKeysRef.current.add(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber));
+        }
+        for (const b of fsStoreAds.banners) {
+          remoteBannerKeysRef.current.add(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber));
+        }
 
         const mergedBrandsMap = new Map<string, AdBrandCampaignSummary>();
         for (const c of localBrands) mergedBrandsMap.set(c.brandKey, c);
@@ -932,6 +965,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         const nowTs = Date.now();
         setVideos((prev) => {
           const videoMap = new Map<string, AdVideoRecord>();
+          for (const v of fsStoreAds.videos) {
+            videoMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
+          }
           for (const v of serverVideos) {
             videoMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
           }
@@ -951,6 +987,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         });
         setBanners((prev) => {
           const bannerMap = new Map<string, AdBannerRecord>();
+          for (const b of fsStoreAds.banners) {
+            bannerMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
+          }
           for (const b of serverBanners) {
             bannerMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
           }
@@ -968,10 +1007,24 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber
           );
         });
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
-        const snap = await loadDeveloperDeviceSnapshot();
-        setVideos(snap.videos);
-        setBanners(snap.banners);
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
+        const [snap, fsDev] = await Promise.all([
+          loadDeveloperDeviceSnapshot(),
+          isFirebaseConfigured
+            ? fetchDeveloperAdsFromFirestore().catch(() => ({
+                videos: [] as AdVideoRecord[],
+                banners: [] as AdBannerRecord[],
+              }))
+            : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
+        ]);
+        const vMap = new Map<string, AdVideoRecord>();
+        for (const v of fsDev.videos) vMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
+        for (const v of snap.videos) vMap.set(makeCompositeKey(resolveRecordBrandKey(v), v.slotNumber), v);
+        const bMap = new Map<string, AdBannerRecord>();
+        for (const b of fsDev.banners) bMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
+        for (const b of snap.banners) bMap.set(makeCompositeKey(resolveRecordBrandKey(b), b.slotNumber), b);
+        setVideos(Array.from(vMap.values()));
+        setBanners(Array.from(bMap.values()));
         setSavedCampaigns(snap.brands);
       } else {
         try {
@@ -999,15 +1052,26 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           let nextBanners: AdBannerRecord[] = [];
           let nextBrands: AdBrandCampaignSummary[] = [];
           if (vRes) {
-            const vData = await vRes.json();
-            if (!vRes.ok) throw new Error(vData.error ? trRef.current(vData.error) : copy.errLoadVideos);
-            nextVideos = (vData.videos || []) as AdVideoRecord[];
-            nextBrands = (vData.brands || []) as AdBrandCampaignSummary[];
+            const vParsed = await safeParseJsonResponse<{
+              videos?: AdVideoRecord[];
+              brands?: AdBrandCampaignSummary[];
+              error?: string;
+            }>(vRes);
+            if (!vRes.ok || !vParsed.isJson || !vParsed.data) {
+              throw new Error(vParsed.data?.error ? trRef.current(vParsed.data.error) : copy.errLoadVideos);
+            }
+            nextVideos = vParsed.data.videos || [];
+            nextBrands = vParsed.data.brands || [];
           }
           if (bRes) {
-            const bData = await bRes.json();
-            if (!bRes.ok) throw new Error(bData.error ? trRef.current(bData.error) : copy.errLoadBanners);
-            nextBanners = (bData.banners || []) as AdBannerRecord[];
+            const bParsed = await safeParseJsonResponse<{
+              banners?: AdBannerRecord[];
+              error?: string;
+            }>(bRes);
+            if (!bRes.ok || !bParsed.isJson || !bParsed.data) {
+              throw new Error(bParsed.data?.error ? trRef.current(bParsed.data.error) : copy.errLoadBanners);
+            }
+            nextBanners = bParsed.data.banners || [];
           }
 
           setSavedCampaigns(nextBrands);
@@ -1039,9 +1103,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
           });
         } catch (netErr: any) {
           if (developerLocalFallback) {
-            const snap = await loadDeveloperDeviceSnapshot();
-            setVideos((prev) => (prev.length > 0 ? prev : snap.videos));
-            setBanners((prev) => (prev.length > 0 ? prev : snap.banners));
+            const [snap, fsDev] = await Promise.all([
+              loadDeveloperDeviceSnapshot(),
+              isFirebaseConfigured
+                ? fetchDeveloperAdsFromFirestore().catch(() => ({
+                    videos: [] as AdVideoRecord[],
+                    banners: [] as AdBannerRecord[],
+                  }))
+                : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
+            ]);
+            setVideos((prev) => (prev.length > 0 ? prev : fsDev.videos.length > 0 ? fsDev.videos : snap.videos));
+            setBanners((prev) => (prev.length > 0 ? prev : fsDev.banners.length > 0 ? fsDev.banners : snap.banners));
             setSavedCampaigns((prev) => (prev.length > 0 ? prev : snap.brands));
           } else {
             throw netErr;
@@ -1257,22 +1329,19 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               body: file,
             });
             if (res.ok) {
-              const upData = await res.json().catch(() => ({}));
-              if (upData?.video) {
-                syncTargetVideo = upData.video as AdVideoRecord;
+              const upParsed = await safeParseJsonResponse<{ video?: AdVideoRecord }>(res);
+              if (upParsed.isJson && upParsed.data?.video) {
+                syncTargetVideo = upParsed.data.video;
               }
             } else {
-              const errData = await res.json().catch(() => ({}));
-              serverSyncWarning = errData?.error ? trRef.current(errData.error) : copy.errVideoSync;
+              const errParsed = await safeParseJsonResponse<{ error?: string }>(res);
+              serverSyncWarning = errParsed.data?.error ? trRef.current(errParsed.data.error) : copy.errVideoSync;
             }
           } catch {
             serverSyncWarning = copy.errVideoSync;
           }
         }
-      } else if (
-        developerLocalFallback &&
-        (authToken === 'offline-dev' || isLocalOnlyAdSession(undefined, authToken))
-      ) {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         uploadedVideo = await saveDevAdVideoToDevice(
           slot,
           file,
@@ -1285,36 +1354,62 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             expiresAt,
           }
         );
+        syncTargetVideo = uploadedVideo;
       } else {
-        const res = await fetch(`${videoUploadEndpointBase}/${slot}`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-            'Content-Type': file.type || 'video/mp4',
-            'X-Duration-Seconds': String(duration.toFixed(1)),
-            'X-Package-Months': String(packageMonths),
-            'X-Brand-Name': encodeURIComponent(cleanBrand),
-            'X-Brand-Key': encodeURIComponent(bKey),
-          },
-          body: file,
-        });
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
+        let serverSucceeded = false;
+        try {
+          const res = await fetch(`${videoUploadEndpointBase}/${slot}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': file.type || 'video/mp4',
+              'X-Duration-Seconds': String(duration.toFixed(1)),
+              'X-Package-Months': String(packageMonths),
+              'X-Brand-Name': encodeURIComponent(cleanBrand),
+              'X-Brand-Key': encodeURIComponent(bKey),
+            },
+            body: file,
+          });
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          const parsed = await safeParseJsonResponse<{ video?: AdVideoRecord; error?: string }>(res);
+          if (res.ok && parsed.isJson && parsed.data?.video) {
+            serverSucceeded = true;
+            uploadedVideo = parsed.data.video;
+            syncTargetVideo = uploadedVideo;
+            if (developerLocalFallback) {
+              await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
+                brandKey: bKey,
+                brandName: cleanBrand,
+                packageMonths,
+                expiresAt: uploadedVideo.expiresAt || expiresAt,
+              }).catch(() => {});
+            }
+          } else if (!developerLocalFallback) {
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errVideoUpload);
+          } else {
+            serverSyncWarning = parsed.data?.error ? trRef.current(parsed.data.error) : copy.errVideoSync;
+          }
+        } catch (netErr: any) {
+          if (!developerLocalFallback) throw netErr;
+          serverSyncWarning = copy.errVideoSync;
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errVideoUpload);
-        if (data?.video) {
-          uploadedVideo = data.video as AdVideoRecord;
+        if (!serverSucceeded && developerLocalFallback) {
+          uploadedVideo = await saveDevAdVideoToDevice(
+            slot,
+            file,
+            file.type || 'video/mp4',
+            duration,
+            {
+              brandKey: bKey,
+              brandName: cleanBrand,
+              packageMonths,
+              expiresAt,
+            }
+          );
           syncTargetVideo = uploadedVideo;
-        }
-        if (developerLocalFallback) {
-          await saveDevAdVideoToDevice(slot, file, file.type || 'video/mp4', duration, {
-            brandKey: bKey,
-            brandName: cleanBrand,
-            packageMonths,
-            expiresAt: data.video?.expiresAt || expiresAt,
-          }).catch(() => {});
         }
       }
 
@@ -1338,6 +1433,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       setSelectedBrandKey(bKey);
       setIsNewBrandDraft(false);
       setSavedCampaigns((prev) => {
+        const existing = prev.find((c) => c.brandKey === bKey);
         const others = prev.filter((c) => c.brandKey !== bKey);
         return [
           ...others,
@@ -1346,8 +1442,8 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             brandName: cleanBrand,
             packageMonths,
             expiresAt,
-            videoCount: 1,
-            bannerCount: 0,
+            videoCount: Math.max(1, existing?.videoCount || 0),
+            bannerCount: existing?.bannerCount || 0,
             updatedAt: new Date().toISOString(),
           },
         ];
@@ -1414,22 +1510,31 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         if (isFirebaseConfigured && storeId !== 999901) {
           await deleteStoreAdInFirestore(storeId, 'video', slot, bKey);
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         await deleteDevAdVideoFromDevice(slot, bKey);
-      } else {
-        const res = await fetch(
-          `${videoDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${authToken}` },
-          }
-        );
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
+        if (isFirebaseConfigured) {
+          await deleteDeveloperAdInFirestore('video', slot, bKey);
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errVideoDelete);
+      } else {
+        try {
+          const res = await fetch(
+            `${videoDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+          if (!res.ok && !developerLocalFallback) {
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errVideoDelete);
+          }
+        } catch (err) {
+          if (!developerLocalFallback) throw err;
+        }
         if (isFirebaseConfigured) {
           await deleteDeveloperAdInFirestore('video', slot, bKey);
         }
@@ -1541,54 +1646,74 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
               body: file,
             });
             if (res.ok) {
-              const upData = await res.json().catch(() => ({}));
-              if (upData?.banner) {
-                syncTargetBanner = upData.banner as AdBannerRecord;
+              const upParsed = await safeParseJsonResponse<{ banner?: AdBannerRecord }>(res);
+              if (upParsed.isJson && upParsed.data?.banner) {
+                syncTargetBanner = upParsed.data.banner;
               }
             } else {
-              const errData = await res.json().catch(() => ({}));
-              serverSyncWarning = errData?.error ? trRef.current(errData.error) : copy.errBannerSync;
+              const errParsed = await safeParseJsonResponse<{ error?: string }>(res);
+              serverSyncWarning = errParsed.data?.error ? trRef.current(errParsed.data.error) : copy.errBannerSync;
             }
           } catch {
             serverSyncWarning = copy.errBannerSync;
           }
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         uploadedBanner = await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
           brandKey: bKey,
           brandName: cleanBrand,
           packageMonths,
           expiresAt,
         });
+        syncTargetBanner = uploadedBanner;
       } else {
-        const res = await fetch(`${bannerUploadEndpointBase}/${slot}`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-            'Content-Type': file.type || 'image/jpeg',
-            'X-Package-Months': String(packageMonths),
-            'X-Brand-Name': encodeURIComponent(cleanBrand),
-            'X-Brand-Key': encodeURIComponent(bKey),
-          },
-          body: file,
-        });
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
+        let serverSucceeded = false;
+        try {
+          const res = await fetch(`${bannerUploadEndpointBase}/${slot}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': file.type || 'image/jpeg',
+              'X-Package-Months': String(packageMonths),
+              'X-Brand-Name': encodeURIComponent(cleanBrand),
+              'X-Brand-Key': encodeURIComponent(bKey),
+            },
+            body: file,
+          });
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          const parsed = await safeParseJsonResponse<{ banner?: AdBannerRecord; error?: string }>(res);
+          if (res.ok && parsed.isJson && parsed.data?.banner) {
+            serverSucceeded = true;
+            uploadedBanner = parsed.data.banner;
+            syncTargetBanner = uploadedBanner;
+            if (developerLocalFallback) {
+              await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+                brandKey: bKey,
+                brandName: cleanBrand,
+                packageMonths,
+                expiresAt: uploadedBanner.expiresAt || expiresAt,
+              }).catch(() => {});
+            }
+          } else if (!developerLocalFallback) {
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errBannerUpload);
+          } else {
+            serverSyncWarning = parsed.data?.error ? trRef.current(parsed.data.error) : copy.errBannerSync;
+          }
+        } catch (netErr: any) {
+          if (!developerLocalFallback) throw netErr;
+          serverSyncWarning = copy.errBannerSync;
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errBannerUpload);
-        if (data?.banner) {
-          uploadedBanner = data.banner as AdBannerRecord;
-          syncTargetBanner = uploadedBanner;
-        }
-        if (developerLocalFallback) {
-          await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
+        if (!serverSucceeded && developerLocalFallback) {
+          uploadedBanner = await saveDevAdBannerToDevice(slot, file, file.type || 'image/jpeg', {
             brandKey: bKey,
             brandName: cleanBrand,
             packageMonths,
-            expiresAt: data.banner?.expiresAt || expiresAt,
-          }).catch(() => {});
+            expiresAt,
+          });
+          syncTargetBanner = uploadedBanner;
         }
       }
 
@@ -1611,6 +1736,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       setSelectedBrandKey(bKey);
       setIsNewBrandDraft(false);
       setSavedCampaigns((prev) => {
+        const existing = prev.find((c) => c.brandKey === bKey);
         const others = prev.filter((c) => c.brandKey !== bKey);
         return [
           ...others,
@@ -1619,8 +1745,8 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             brandName: cleanBrand,
             packageMonths,
             expiresAt,
-            videoCount: 0,
-            bannerCount: 1,
+            videoCount: existing?.videoCount || 0,
+            bannerCount: Math.max(1, existing?.bannerCount || 0),
             updatedAt: new Date().toISOString(),
           },
         ];
@@ -1634,10 +1760,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       });
 
       if (isFirebaseConfigured && syncTargetBanner) {
+        let firestoreBanner = syncTargetBanner;
+        if (!firestoreBanner.imageUrl || firestoreBanner.imageUrl.startsWith('blob:')) {
+          const dataUrl = await readBlobAsDataUrl(file).catch(() => '');
+          if (dataUrl) {
+            firestoreBanner = { ...firestoreBanner, imageUrl: dataUrl };
+          }
+        }
         if (storageMode === 'device' && storeId && storeId !== 999901) {
-          void upsertStoreAdInFirestore(storeId, 'banner', syncTargetBanner).catch(() => {});
+          void upsertStoreAdInFirestore(storeId, 'banner', firestoreBanner).catch(() => {});
         } else if (storageMode === 'server') {
-          void upsertDeveloperAdInFirestore('banner', syncTargetBanner).catch(() => {});
+          void upsertDeveloperAdInFirestore('banner', firestoreBanner).catch(() => {});
         }
       }
 
@@ -1686,22 +1819,31 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         if (isFirebaseConfigured && storeId !== 999901) {
           await deleteStoreAdInFirestore(storeId, 'banner', slot, bKey);
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         await deleteDevAdBannerFromDevice(slot, bKey);
-      } else {
-        const res = await fetch(
-          `${bannerDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${authToken}` },
-          }
-        );
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
+        if (isFirebaseConfigured) {
+          await deleteDeveloperAdInFirestore('banner', slot, bKey);
         }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ? trRef.current(data.error) : copy.errBannerDelete);
+      } else {
+        try {
+          const res = await fetch(
+            `${bannerDeleteEndpointBase}/${slot}?brandKey=${encodeURIComponent(bKey)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+          if (!res.ok && !developerLocalFallback) {
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errBannerDelete);
+          }
+        } catch (err) {
+          if (!developerLocalFallback) throw err;
+        }
         if (isFirebaseConfigured) {
           await deleteDeveloperAdInFirestore('banner', slot, bKey);
         }
@@ -1791,13 +1933,27 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             }),
           }).catch(() => null);
           if (res && res.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (data?.brand) savedCampaign = data.brand as AdBrandCampaignSummary;
-            if (Array.isArray(data?.videos) && data.videos.length > 0 && updatedVideosForBrand.length === 0) {
-              updatedVideosForBrand = data.videos as AdVideoRecord[];
-            }
-            if (Array.isArray(data?.banners) && data.banners.length > 0 && updatedBannersForBrand.length === 0) {
-              updatedBannersForBrand = data.banners as AdBannerRecord[];
+            const parsed = await safeParseJsonResponse<{
+              brand?: AdBrandCampaignSummary;
+              videos?: AdVideoRecord[];
+              banners?: AdBannerRecord[];
+            }>(res);
+            if (parsed.isJson && parsed.data) {
+              if (parsed.data.brand) savedCampaign = parsed.data.brand;
+              if (
+                Array.isArray(parsed.data.videos) &&
+                parsed.data.videos.length > 0 &&
+                updatedVideosForBrand.length === 0
+              ) {
+                updatedVideosForBrand = parsed.data.videos;
+              }
+              if (
+                Array.isArray(parsed.data.banners) &&
+                parsed.data.banners.length > 0 &&
+                updatedBannersForBrand.length === 0
+              ) {
+                updatedBannersForBrand = parsed.data.banners;
+              }
             }
           }
         }
@@ -1809,7 +1965,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             updatedBannersForBrand
           ).catch(() => {});
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         const localRes = await saveDevAdBrandCampaignToDevice({
           brandKey: bKey,
           brandName: cleanBrand,
@@ -1819,43 +1975,72 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         savedCampaign = localRes.campaign;
         updatedVideosForBrand = localRes.updatedVideos;
         updatedBannersForBrand = localRes.updatedBanners;
+        if (isFirebaseConfigured) {
+          void upsertDeveloperAdBrandSettingsInFirestore(
+            updatedVideosForBrand,
+            updatedBannersForBrand
+          ).catch(() => {});
+        }
       } else {
-        const res = await fetch('/api/dev/ads/brands', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
+        let serverSaved = false;
+        try {
+          const res = await fetch('/api/dev/ads/brands', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              brandKey: bKey,
+              brandName: cleanBrand,
+              packageMonths,
+              expiresAt,
+            }),
+          });
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          const parsed = await safeParseJsonResponse<{
+            brand?: AdBrandCampaignSummary;
+            videos?: AdVideoRecord[];
+            banners?: AdBannerRecord[];
+            error?: string;
+          }>(res);
+          if (res.ok && parsed.isJson && parsed.data) {
+            serverSaved = true;
+            if (parsed.data.brand) savedCampaign = parsed.data.brand;
+            if (Array.isArray(parsed.data.videos)) {
+              updatedVideosForBrand = parsed.data.videos;
+            }
+            if (Array.isArray(parsed.data.banners)) {
+              updatedBannersForBrand = parsed.data.banners;
+            }
+            if (developerLocalFallback) {
+              await saveDevAdBrandCampaignToDevice({
+                brandKey: bKey,
+                brandName: cleanBrand,
+                packageMonths,
+                expiresAt: savedCampaign.expiresAt,
+              }).catch(() => {});
+            }
+          } else if (!developerLocalFallback) {
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errBrandSave);
+          }
+        } catch (netErr) {
+          if (!developerLocalFallback) throw netErr;
+        }
+
+        if (!serverSaved && developerLocalFallback) {
+          const localRes = await saveDevAdBrandCampaignToDevice({
             brandKey: bKey,
             brandName: cleanBrand,
             packageMonths,
             expiresAt,
-          }),
-        });
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data?.error ? trRef.current(data.error) : copy.errBrandSave);
-        }
-        if (data?.brand) savedCampaign = data.brand as AdBrandCampaignSummary;
-        if (Array.isArray(data?.videos)) {
-          updatedVideosForBrand = data.videos as AdVideoRecord[];
-        }
-        if (Array.isArray(data?.banners)) {
-          updatedBannersForBrand = data.banners as AdBannerRecord[];
-        }
-
-        if (developerLocalFallback) {
-          await saveDevAdBrandCampaignToDevice({
-            brandKey: bKey,
-            brandName: cleanBrand,
-            packageMonths,
-            expiresAt: savedCampaign.expiresAt,
-          }).catch(() => {});
+          });
+          savedCampaign = localRes.campaign;
+          updatedVideosForBrand = localRes.updatedVideos;
+          updatedBannersForBrand = localRes.updatedBanners;
         }
         if (isFirebaseConfigured && updatedVideosForBrand && updatedBannersForBrand) {
           void upsertDeveloperAdBrandSettingsInFirestore(
@@ -1968,20 +2153,27 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             Array.from(new Set([...localBannerSlots, ...delRes.bannerSlots]))
           );
         }
-      } else if (developerLocalFallback && authToken === 'offline-dev') {
+      } else if (developerLocalFallback && isLocalOnlyAdSession(undefined, authToken)) {
         await deleteDevAdBrandCampaignFromDevice(bKey);
-      } else {
-        const res = await fetch(`/api/dev/ads/brands/${encodeURIComponent(bKey)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
-        if (res.status === 401 || res.status === 403) {
-          onUnauthorizedRef.current?.();
-          return;
+        if (isFirebaseConfigured) {
+          await deleteDeveloperAdBrandInFirestore(bKey, localVideoSlots, localBannerSlots);
         }
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data?.error ? trRef.current(data.error) : copy.errBrandDelete);
+      } else {
+        try {
+          const res = await fetch(`/api/dev/ads/brands/${encodeURIComponent(bKey)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+          if (res.status === 401 || res.status === 403) {
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          if (!res.ok && !developerLocalFallback) {
+            const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+            throw new Error(parsed.data?.error ? trRef.current(parsed.data.error) : copy.errBrandDelete);
+          }
+        } catch (err) {
+          if (!developerLocalFallback) throw err;
         }
         if (isFirebaseConfigured) {
           await deleteDeveloperAdBrandInFirestore(bKey, localVideoSlots, localBannerSlots);
@@ -2085,12 +2277,12 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                       </div>
                     ) : (
                       <video
-                        key={`${activeBrandKey}-${slot}-${item.id}-${item.updatedAt}-${item.videoUrl}`}
+                        key={`${activeBrandKey}-${slot}-${item.id}-${item.updatedAt}`}
                         src={item.videoUrl}
                         controls
                         muted
                         playsInline
-                        preload="auto"
+                        preload="metadata"
                         onError={() =>
                           setFailedPreviewKeys((prev) => ({ ...prev, [slotErrKey]: true }))
                         }

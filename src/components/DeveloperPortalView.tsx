@@ -4,7 +4,6 @@ import {
   BadgePercent,
   CheckCircle2,
   ClipboardCheck,
-  Clock,
   CreditCard,
   Download,
   Edit3,
@@ -68,6 +67,7 @@ import { authenticateDeveloperAccount, toFriendlyAuthError } from '../services/a
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   approveStoreRequestInFirestore,
+  assignStoreAdPlanInFirestore,
   createSalesAccountInFirestore,
   deleteStoreWithSubcollectionsFromFirestore,
   fetchAppVersionInfoFromFirestore,
@@ -76,13 +76,19 @@ import {
   listSalesAccountsFromFirestore,
   listStoreRequestsFromFirestore,
   listStoresFromFirestore,
+  registerStoreInFirestore,
   rejectStoreRequestInFirestore,
+  renewStoreInFirestore,
+  stopStoreSubscriptionInFirestore,
   subscribeAllStoreRequestsInFirestore,
   subscribePricingConfigInFirestore,
   subscribeSalesAccountsInFirestore,
+  subscribeStoresInFirestore,
   syncStoreCredentialVerifierToFirestore,
+  toggleStoreActiveInFirestore,
   updateSalesAccountPasswordInFirestore,
   updateSalesAccountStatusInFirestore,
+  updateStoreAdminInFirestore,
   upsertAppVersionInfoInFirestore,
   upsertDeveloperAdInFirestore,
   upsertPricingConfigInFirestore,
@@ -411,23 +417,21 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         if (token === 'offline-dev') {
           let resolvedStores = localSnap?.stores || [];
           if (isFirebaseConfigured && isOnlineNow) {
-            const fsStores = await listStoresFromFirestore().catch(() => []);
-            if (fsStores.length > 0) {
+            const fsStores = await listStoresFromFirestore().catch(() => null);
+            if (fsStores !== null) {
               resolvedStores = fsStores;
             }
             const fsDevAds = await fetchDeveloperAdsFromFirestore().catch(() => ({
               videos: [] as AdVideoRecord[],
               banners: [] as AdBannerRecord[],
             }));
-            if (fsDevAds.videos.length > 0 || fsDevAds.banners.length > 0) {
-              await syncDeveloperDataToDevice({
-                stores: resolvedStores,
-                storeBackupRows: localSnap?.storeBackupRows || [],
-                videos: fsDevAds.videos,
-                banners: fsDevAds.banners,
-                state: localSnap?.state,
-              }).catch(() => {});
-            }
+            await syncDeveloperDataToDevice({
+              stores: resolvedStores,
+              storeBackupRows: localSnap?.storeBackupRows || [],
+              videos: fsDevAds.videos.length > 0 ? fsDevAds.videos : localSnap?.videos || [],
+              banners: fsDevAds.banners.length > 0 ? fsDevAds.banners : localSnap?.banners || [],
+              state: localSnap?.state,
+            }).catch(() => {});
           }
           setStores(resolvedStores);
           setLastDeviceSyncedAt(localSnap?.lastSyncedAt || '');
@@ -457,7 +461,16 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!syncRes.backendAvailable) {
-          throw new Error('Backend server tidak tersedia.');
+          const fsStores =
+            isFirebaseConfigured && isOnlineNow
+              ? await listStoresFromFirestore().catch(() => null)
+              : null;
+          const resolvedStores = fsStores ?? localSnap?.stores ?? [];
+          setStores(resolvedStores);
+          if (localSnap?.state) {
+            setLastActivity(localSnap.state);
+          }
+          return;
         }
         if (syncRes.status === 401) {
           setDevToken(null);
@@ -704,7 +717,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       setLastActivity(localState);
 
       if (devToken && devToken !== 'offline-dev') {
-        fetch('/api/dev/activity', {
+        safeFetchJson<{ state?: DeveloperStateRecord }>('/api/dev/activity', {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -712,11 +725,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           },
           body: JSON.stringify({ lastTab: tab, lastActivityText: activityText }),
         })
-          .then(async (r) => {
-            if (r.ok) {
-              const d = await r.json();
-              if (d?.state) setLastActivity(d.state);
-            }
+          .then((res) => {
+            if (res.ok && res.data?.state) setLastActivity(res.data.state);
           })
           .catch(() => {});
       }
@@ -742,6 +752,23 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   useEffect(() => {
     if (!devToken || !isFirebaseConfigured) return;
 
+    const unsubStores = subscribeStoresInFirestore((fsStores) => {
+      setStores(fsStores);
+      void loadDeveloperDeviceSnapshot()
+        .then((localSnap) =>
+          syncDeveloperDataToDevice({
+            stores: fsStores,
+            storeBackupRows: (localSnap?.storeBackupRows || []).filter((r) =>
+              fsStores.some((fs) => fs.id === Number(r.id))
+            ),
+            videos: localSnap?.videos || [],
+            banners: localSnap?.banners || [],
+            state: localSnap?.state,
+          })
+        )
+        .catch(() => {});
+    });
+
     void fetchPricingConfigFromFirestore()
       .then((cfg) => {
         if (cfg) {
@@ -765,6 +792,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     const unsubRequests = subscribeAllStoreRequestsInFirestore(setStoreRequests);
 
     return () => {
+      unsubStores();
       unsubPricing();
       unsubSales();
       unsubRequests();
@@ -894,52 +922,77 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setRegSubmitting(true);
     setNotice(null);
     try {
-      const res = await fetch('/api/dev/stores/register', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${devToken}`,
-        },
-        body: JSON.stringify({
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      let enrichedStore: StoreAdminRecord | null = null;
+
+      if (isFirebaseConfigured) {
+        if (!isOnlineNow) {
+          throw new Error('Pendaftaran toko membutuhkan koneksi internet untuk menyimpan ke Cloud Firestore.');
+        }
+        enrichedStore = await registerStoreInFirestore({
           name: payload.storeName,
           userId: payload.staffUserId,
           staffPassword: payload.staffPassword,
           ownerUserId: payload.ownerUserId,
           ownerPassword: payload.ownerPassword,
-          planId: payload.subscriptionPlan,
-          subscriptionPriceOverride: payload.subscriptionPrice,
+          subscriptionPlan: payload.subscriptionPlan,
+          subscriptionPrice: payload.subscriptionPrice,
           adMode: payload.adMode,
           adPlan: payload.adPlan,
-          adPriceOverride: payload.adPrice,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errRegStore);
-
-      const enrichedStore: StoreAdminRecord = {
-        ...(data.store as StoreAdminRecord),
-        discountType: payload.discountType,
-        discountValue: payload.discountValue,
-        finalTotalPrice: payload.finalTotalPrice,
-        paymentNote: payload.paymentNote,
-      };
-
-      if (isFirebaseConfigured && data.store) {
-        await upsertStoreInFirestore(enrichedStore).catch(() => {});
-        await syncStoreCredentialVerifierToFirestore(
-          enrichedStore,
-          'staff',
-          payload.staffUserId,
-          payload.staffPassword
-        ).catch(() => {});
-        await syncStoreCredentialVerifierToFirestore(
-          enrichedStore,
-          'owner',
-          payload.ownerUserId,
-          payload.ownerPassword
-        ).catch(() => {});
+          adPrice: payload.adPrice,
+          discountType: payload.discountType,
+          discountValue: payload.discountValue,
+          finalTotalPrice: payload.finalTotalPrice,
+          paymentNote: payload.paymentNote,
+          extraUsedStoreIds: stores.map((s) => s.id),
+        });
       }
 
+      if (devToken !== 'offline-dev' && isOnlineNow) {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          '/api/dev/stores/register',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${devToken}`,
+            },
+            body: JSON.stringify({
+              name: payload.storeName,
+              userId: payload.staffUserId,
+              staffPassword: payload.staffPassword,
+              ownerUserId: payload.ownerUserId,
+              ownerPassword: payload.ownerPassword,
+              planId: payload.subscriptionPlan,
+              subscriptionPriceOverride: payload.subscriptionPrice,
+              adMode: payload.adMode,
+              adPlan: payload.adPlan,
+              adPriceOverride: payload.adPrice,
+            }),
+          }
+        );
+        if (!enrichedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errRegStore);
+          }
+          enrichedStore = {
+            ...apiRes.data.store,
+            discountType: payload.discountType,
+            discountValue: payload.discountValue,
+            finalTotalPrice: payload.finalTotalPrice,
+            paymentNote: payload.paymentNote,
+          };
+        }
+      }
+
+      if (!enrichedStore) {
+        throw new Error(copy.errRegStore);
+      }
+
+      setStores((prev) => [
+        ...prev.filter((s) => s.id !== enrichedStore!.id),
+        enrichedStore!,
+      ].sort((a, b) => a.id - b.id));
       setShowRegisterForm(false);
       setNotice({
         type: 'ok',
@@ -955,9 +1008,9 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         onAdsChanged?.();
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? tr(err.message) : copy.errRegStore;
+      const msg = formatFriendlyDevError(err, copy.errRegStore, copy.errFirestorePermission, tr);
       setNotice({ type: 'err', text: msg });
-      throw err;
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setRegSubmitting(false);
     }
@@ -1259,19 +1312,43 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setAdSaving(true);
     setNotice(null);
     try {
-      const res = await fetch(`/api/dev/stores/${targetStore.id}/ad-plan`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${devToken}`,
-        },
-        body: JSON.stringify({ mode, planId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errAdActivate);
-      if (isFirebaseConfigured && data.store) {
-        await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
+      const matchedAdOption =
+        mode === 'store'
+          ? buildAdPlanOptions(pricingConfig).find((p) => p.id === (planId || '3_months'))
+          : null;
+      const customAdPrice = matchedAdOption ? matchedAdOption.price : 0;
+
+      let updatedStore: StoreAdminRecord | null = null;
+      if (isFirebaseConfigured) {
+        updatedStore = await assignStoreAdPlanInFirestore(
+          targetStore.id,
+          mode,
+          mode === 'store' ? planId || '3_months' : null,
+          customAdPrice
+        );
       }
+
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          `/api/dev/stores/${targetStore.id}/ad-plan`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${devToken}`,
+            },
+            body: JSON.stringify({ mode, planId }),
+          }
+        );
+        if (!updatedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errAdActivate);
+          }
+          updatedStore = apiRes.data.store;
+        }
+      }
+
+      const resolvedStore = updatedStore || targetStore;
 
       if (origin === 'register') {
         setShowRegisterForm(false);
@@ -1294,25 +1371,25 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
             : copy.cardActiveStatus;
         setNotice({
           type: 'ok',
-          text: copy.okAdStoreActive(planLabel, data.store.name),
+          text: copy.okAdStoreActive(planLabel, resolvedStore.name),
         });
         await recordActivity(
           stayOnCurrentTab ? activeTab : 'iklan',
-          copy.actAdStoreActive(planLabel, data.store.name)
+          copy.actAdStoreActive(planLabel, resolvedStore.name)
         );
       } else {
         setNotice({
           type: 'ok',
           text: stayOnCurrentTab
-            ? copy.okAdDevActiveStay(data.store.name)
-            : copy.okAdDevActiveGo(data.store.name),
+            ? copy.okAdDevActiveStay(resolvedStore.name)
+            : copy.okAdDevActiveGo(resolvedStore.name),
         });
         if (!stayOnCurrentTab) {
           setActiveTab('iklan');
         }
         await recordActivity(
           stayOnCurrentTab ? activeTab : 'iklan',
-          copy.actAdDevActive(data.store.name)
+          copy.actAdDevActive(resolvedStore.name)
         );
       }
 
@@ -1371,52 +1448,58 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setRenewSubmitting(true);
     setNotice(null);
     try {
-      const res = await fetch(`/api/dev/stores/${renewTarget.id}/renew`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${devToken}`,
-        },
-        body: JSON.stringify({
+      const subOption = buildSubscriptionPlanOptions(pricingConfig).find((p) => p.id === planId);
+      const subPrice = subOption ? subOption.price : 0;
+      let renewedStore: StoreAdminRecord | null = null;
+
+      if (isFirebaseConfigured) {
+        await updateStoreAdminInFirestore(renewTarget.id, {
           name: renewName.trim(),
           userId: renewUserId.trim(),
-          newStaffPassword: renewPassword.trim() || undefined,
-          ownerUserId: renewOwnerUserId.trim(),
-          newOwnerPassword: renewOwnerPassword.trim() || undefined,
-          planId,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errRenewFailed);
-      if (isFirebaseConfigured && data.store) {
-        const renewedStore = data.store as StoreAdminRecord;
-        await upsertStoreInFirestore(renewedStore).catch(() => {});
-        if (renewPassword.trim()) {
-          await syncStoreCredentialVerifierToFirestore(
-            renewedStore,
-            'staff',
-            renewUserId.trim(),
-            renewPassword.trim()
-          ).catch(() => {});
-        }
-        if (renewOwnerPassword.trim()) {
-          await syncStoreCredentialVerifierToFirestore(
-            renewedStore,
-            'owner',
-            renewOwnerUserId.trim() || renewedStore.ownerUserId || '',
-            renewOwnerPassword.trim()
-          ).catch(() => {});
+          ownerUserId: renewOwnerUserId.trim() || renewTarget.ownerUserId || `owner_${renewUserId.trim()}`,
+          staffPassword: renewPassword.trim() || undefined,
+          ownerPassword: renewOwnerPassword.trim() || undefined,
+        });
+        renewedStore = await renewStoreInFirestore(renewTarget.id, planId, subPrice);
+      }
+
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          `/api/dev/stores/${renewTarget.id}/renew`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${devToken}`,
+            },
+            body: JSON.stringify({
+              name: renewName.trim(),
+              userId: renewUserId.trim(),
+              newStaffPassword: renewPassword.trim() || undefined,
+              ownerUserId: renewOwnerUserId.trim(),
+              newOwnerPassword: renewOwnerPassword.trim() || undefined,
+              planId,
+            }),
+          }
+        );
+        if (!renewedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errRenewFailed);
+          }
+          renewedStore = apiRes.data.store;
         }
       }
-      setRenewTarget(data.store);
+
+      if (!renewedStore) throw new Error(copy.errRenewFailed);
+      setRenewTarget(renewedStore);
       setRenewStep('ads_prompt');
       setNotice({
         type: 'ok',
-        text: copy.okRenewed(data.store.name),
+        text: copy.okRenewed(renewedStore.name),
       });
-      await recordActivity('berhenti', copy.actRenewed(data.store.name));
+      await recordActivity('berhenti', copy.actRenewed(renewedStore.name));
       await loadStores(devToken);
-      onStoresChanged(data.store as StorePublicInfo);
+      onStoresChanged(renewedStore as StorePublicInfo);
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errRenewShort });
     } finally {
@@ -1440,47 +1523,49 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     setEditSaving(true);
     setNotice(null);
     try {
-      const res = await fetch(`/api/dev/stores/${editTarget.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${devToken}`,
-        },
-        body: JSON.stringify({
+      let editedStore: StoreAdminRecord | null = null;
+      if (isFirebaseConfigured) {
+        editedStore = await updateStoreAdminInFirestore(editTarget.id, {
           name: editName.trim(),
           userId: editUserId.trim(),
-          newStaffPassword: editNewPassword.trim() || undefined,
-          ownerUserId: editOwnerUserId.trim(),
-          newOwnerPassword: editNewOwnerPassword.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errEditStore);
-      if (isFirebaseConfigured && data.store) {
-        const editedStore = data.store as StoreAdminRecord;
-        await upsertStoreInFirestore(editedStore).catch(() => {});
-        if (editNewPassword.trim()) {
-          await syncStoreCredentialVerifierToFirestore(
-            editedStore,
-            'staff',
-            editUserId.trim(),
-            editNewPassword.trim()
-          ).catch(() => {});
-        }
-        if (editNewOwnerPassword.trim()) {
-          await syncStoreCredentialVerifierToFirestore(
-            editedStore,
-            'owner',
-            editOwnerUserId.trim() || editedStore.ownerUserId || '',
-            editNewOwnerPassword.trim()
-          ).catch(() => {});
+          ownerUserId: editOwnerUserId.trim() || editTarget.ownerUserId || `owner_${editUserId.trim()}`,
+          staffPassword: editNewPassword.trim() || undefined,
+          ownerPassword: editNewOwnerPassword.trim() || undefined,
+        });
+      }
+
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          `/api/dev/stores/${editTarget.id}`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${devToken}`,
+            },
+            body: JSON.stringify({
+              name: editName.trim(),
+              userId: editUserId.trim(),
+              newStaffPassword: editNewPassword.trim() || undefined,
+              ownerUserId: editOwnerUserId.trim(),
+              newOwnerPassword: editNewOwnerPassword.trim() || undefined,
+            }),
+          }
+        );
+        if (!editedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errEditStore);
+          }
+          editedStore = apiRes.data.store;
         }
       }
+
+      if (!editedStore) throw new Error(copy.errEditStore);
       setEditTarget(null);
-      setNotice({ type: 'ok', text: copy.okEditStore(data.store.name) });
-      await recordActivity(activeTab, copy.actEditStore(data.store.name));
+      setNotice({ type: 'ok', text: copy.okEditStore(editedStore.name) });
+      await recordActivity(activeTab, copy.actEditStore(editedStore.name));
       await loadStores(devToken);
-      onStoresChanged(data.store as StorePublicInfo);
+      onStoresChanged(editedStore as StorePublicInfo);
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message ? tr(err.message) : copy.errEditStoreData });
     } finally {
@@ -1491,30 +1576,42 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const handleToggleActive = async (store: StoreAdminRecord) => {
     if (!devToken) return;
     try {
-      const res = await fetch(`/api/dev/stores/${store.id}/status`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${devToken}`,
-        },
-        body: JSON.stringify({ isActive: !store.isActive }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errToggleStore);
-      if (isFirebaseConfigured && data.store) {
-        await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
+      const nextActive = !store.isActive;
+      let updatedStore: StoreAdminRecord | null = null;
+      if (isFirebaseConfigured) {
+        updatedStore = await toggleStoreActiveInFirestore(store.id, nextActive);
       }
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          `/api/dev/stores/${store.id}/status`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${devToken}`,
+            },
+            body: JSON.stringify({ isActive: nextActive }),
+          }
+        );
+        if (!updatedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errToggleStore);
+          }
+          updatedStore = apiRes.data.store;
+        }
+      }
+      const resolvedStore = updatedStore || { ...store, isActive: nextActive };
       setNotice({
         type: 'ok',
-        text: data.store.isActive
-          ? copy.okStoreEnabled(data.store.name)
-          : copy.okStoreDisabled(data.store.name),
+        text: resolvedStore.isActive
+          ? copy.okStoreEnabled(resolvedStore.name)
+          : copy.okStoreDisabled(resolvedStore.name),
       });
       await recordActivity(
         'pelanggan',
-        data.store.isActive
-          ? copy.actStoreEnabled(data.store.name)
-          : copy.actStoreDisabled(data.store.name)
+        resolvedStore.isActive
+          ? copy.actStoreEnabled(resolvedStore.name)
+          : copy.actStoreDisabled(resolvedStore.name)
       );
       await loadStores(devToken);
       onStoresChanged();
@@ -1526,20 +1623,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const handleStopSubscription = async (store: StoreAdminRecord) => {
     if (!devToken) return;
     try {
-      const res = await fetch(`/api/dev/stores/${store.id}/expire`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${devToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errStopSub);
-      if (isFirebaseConfigured && data.store) {
-        await upsertStoreInFirestore(data.store as StoreAdminRecord).catch(() => {});
+      let stoppedStore: StoreAdminRecord | null = null;
+      if (isFirebaseConfigured) {
+        stoppedStore = await stopStoreSubscriptionInFirestore(store.id);
       }
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ store?: StoreAdminRecord; error?: string }>(
+          `/api/dev/stores/${store.id}/expire`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${devToken}` },
+          }
+        );
+        if (!stoppedStore) {
+          if (!apiRes.backendAvailable || !apiRes.ok || !apiRes.data?.store) {
+            throw new Error(apiRes.error || copy.errStopSub);
+          }
+          stoppedStore = apiRes.data.store;
+        }
+      }
+      const resolvedStore = stoppedStore || store;
       setNotice({
         type: 'ok',
-        text: copy.okSubStopped(data.store.name),
+        text: copy.okSubStopped(resolvedStore.name),
       });
-      await recordActivity('berlangganan', copy.actSubStopped(data.store.name));
+      await recordActivity('berlangganan', copy.actSubStopped(resolvedStore.name));
       await loadStores(devToken);
       onStoresChanged();
     } catch (err: any) {
@@ -1554,15 +1662,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     const deletedStoreId = deleteTarget.id;
     const deletedStoreName = deleteTarget.name;
     try {
-      const res = await fetch(`/api/dev/stores/${deletedStoreId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${devToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || copy.errDeleteStore);
       if (isFirebaseConfigured) {
-        await deleteStoreWithSubcollectionsFromFirestore(deletedStoreId).catch(() => {});
+        await deleteStoreWithSubcollectionsFromFirestore(deletedStoreId);
       }
+      if (devToken !== 'offline-dev') {
+        const apiRes = await safeFetchJson<{ error?: string }>(`/api/dev/stores/${deletedStoreId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${devToken}` },
+        });
+        if (!isFirebaseConfigured && (!apiRes.backendAvailable || !apiRes.ok)) {
+          throw new Error(apiRes.error || copy.errDeleteStore);
+        }
+      }
+
+      const localSnap = await loadDeveloperDeviceSnapshot().catch(() => null);
+      if (localSnap) {
+        await syncDeveloperDataToDevice({
+          stores: localSnap.stores.filter((s) => s.id !== deletedStoreId),
+          storeBackupRows: localSnap.storeBackupRows.filter((r) => Number(r.id) !== deletedStoreId),
+          videos: localSnap.videos,
+          banners: localSnap.banners,
+          state: localSnap.state,
+        }).catch(() => {});
+      }
+
+      setStores((prev) => prev.filter((s) => s.id !== deletedStoreId));
       setNotice({
         type: 'ok',
         text: copy.okStoreDeleted(deletedStoreName),
@@ -1901,11 +2025,6 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   }}
                 />
               </label>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-xs text-[#475569] font-mono">
-              <Clock className="w-3.5 h-3.5 text-[#0284C7]" />
-              <span>{formatDateTimeLocalized(lastActivity?.lastUpdatedAt || lastDeviceSyncedAt)}</span>
             </div>
           </div>
         )}

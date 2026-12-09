@@ -457,7 +457,7 @@
         },
         "mediaUrl": {
           "type": "string",
-          "maxLength": 2000
+          "maxLength": 300000
         },
         "mimeType": {
           "type": "string",
@@ -529,7 +529,7 @@
         },
         "mediaUrl": {
           "type": "string",
-          "maxLength": 2000
+          "maxLength": 300000
         },
         "mimeType": {
           "type": "string",
@@ -742,6 +742,53 @@
         "created_at",
         "updated_at"
       ]
+    },
+    "StoreActivity": {
+      "title": "StoreActivity",
+      "description": "Real-time consumer browsing, search, product view, and AI comparison analytics isolated by store_id",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "store_id": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "event_type": {
+          "type": "string",
+          "enum": ["app_session_start", "browse_category", "search_product", "product_view", "compare_ai"]
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "product_ids": {
+          "type": "array"
+        },
+        "query_text": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "category_slug": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "result_count": {
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "store_id", "session_id", "event_type", "created_at"]
     }
   },
   "firestore": {
@@ -768,6 +815,10 @@
     "/stores/{storeId}/ads/{adId}": {
       "schema": { "$ref": "#/entities/StoreAd" },
       "description": "Store-level paid video and banner ad slot metadata isolated per store_id"
+    },
+    "/stores/{storeId}/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/StoreActivity" },
+      "description": "Store-level consumer activity and search analytics isolated per store_id"
     },
     "/developer_ads/{adId}": {
       "schema": { "$ref": "#/entities/DeveloperAd" },

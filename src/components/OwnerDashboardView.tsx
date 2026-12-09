@@ -18,7 +18,14 @@ import {
 } from 'lucide-react';
 import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
 import { isFirebaseConfigured } from '../services/firebase';
-import { subscribeStoreOrdersInFirestore } from '../services/firestoreSync';
+import { safeParseJsonResponse } from '../services/apiClient';
+import {
+  isTrialStore,
+  subscribeStoreActivityInFirestore,
+  subscribeStoreOrdersInFirestore,
+  subscribeStoreProductsInFirestore,
+  subscribeStoreReviewsInFirestore,
+} from '../services/firestoreSync';
 import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import { useI18n } from '../i18n/I18nContext';
@@ -530,15 +537,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
 
     let unsubOrders: () => void = () => {};
-    if (isFirebaseConfigured && storeId !== 999901) {
-      unsubOrders = subscribeStoreOrdersInFirestore(storeId, () => {
-        setSyncNonce((n) => n + 1);
-      });
+    let unsubProducts: () => void = () => {};
+    let unsubReviews: () => void = () => {};
+    let unsubActivity: () => void = () => {};
+    if (isFirebaseConfigured && !isTrialStore({ id: storeId })) {
+      const bump = () => setSyncNonce((n) => n + 1);
+      unsubOrders = subscribeStoreOrdersInFirestore(storeId, bump);
+      unsubProducts = subscribeStoreProductsInFirestore(storeId, bump);
+      unsubReviews = subscribeStoreReviewsInFirestore(storeId, bump);
+      unsubActivity = subscribeStoreActivityInFirestore(storeId, bump);
     }
 
     return () => {
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
       unsubOrders();
+      unsubProducts();
+      unsubReviews();
+      unsubActivity();
     };
   }, [storeId]);
 
@@ -559,7 +574,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 `/api/dashboard/report?filter=${encodeURIComponent(filter)}&date=${encodeURIComponent(customDate || '')}`,
                 { headers: { Authorization: `Bearer ${staffToken}` } }
               )
-                .then(async (res) => (res.ok ? ((await res.json()) as { report?: DashboardReport }).report || null : null))
+                .then(async (res) => {
+                  if (!res.ok) return null;
+                  const parsed = await safeParseJsonResponse<{ report?: DashboardReport }>(res);
+                  return parsed.data?.report || null;
+                })
                 .catch(() => null)
             : Promise.resolve(null),
         ]);

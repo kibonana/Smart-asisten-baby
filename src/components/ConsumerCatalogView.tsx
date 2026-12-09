@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Film,
   Home,
   Info,
   PackageCheck,
@@ -15,6 +16,8 @@ import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository, extractBrandsFromProducts } from '../services/dataRepository';
+import { isFirebaseConfigured } from '../services/firebase';
+import { isTrialStore, subscribeStoreReviewsInFirestore } from '../services/firestoreSync';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import type {
   CategorySlug,
@@ -38,6 +41,8 @@ interface ConsumerCatalogViewProps {
   onClearIntent?: () => void;
   selectedProducts: ProductRecord[];
   cartCount: number;
+  hasVideoAds?: boolean;
+  aiRewardUnlocked?: boolean;
   onToggleSelectProduct: (product: ProductRecord) => void;
   onResetSelection: () => void;
   onStartAIComparison: () => void;
@@ -139,6 +144,10 @@ const CATALOG_COPY: Record<
     resetBtn: string;
     selectMin2: string;
     compareWithAi: string;
+    watchAdForAi: string;
+    useOneTimeAi: string;
+    watchAdAiHint: string;
+    oneTimeAiReadyHint: string;
   }
 > = {
   id: {
@@ -235,6 +244,10 @@ const CATALOG_COPY: Record<
     resetBtn: 'Reset',
     selectMin2: 'Pilih Min. 2 Produk',
     compareWithAi: 'BANDINGKAN DENGAN AI',
+    watchAdForAi: 'TONTON IKLAN · 1X FITUR AI',
+    useOneTimeAi: 'GUNAKAN 1X FITUR AI',
+    watchAdAiHint: 'Tonton 1 video iklan (tanpa skip) untuk membuka 1x Fitur AI',
+    oneTimeAiReadyHint: '1x Fitur AI sudah terbuka · klik tombol untuk memakai sekarang',
   },
   zh: {
     tierMeta: {
@@ -330,6 +343,10 @@ const CATALOG_COPY: Record<
     resetBtn: '重置',
     selectMin2: '请至少选 2 件',
     compareWithAi: '使用 AI 对比',
+    watchAdForAi: '看广告 · 解锁 1 次 AI',
+    useOneTimeAi: '使用 1 次 AI 功能',
+    watchAdAiHint: '完整观看 1 个不可跳过广告即可解锁 1 次 AI 功能',
+    oneTimeAiReadyHint: '1 次 AI 功能已解锁，点击按钮立即使用',
   },
   en: {
     tierMeta: {
@@ -425,6 +442,10 @@ const CATALOG_COPY: Record<
     resetBtn: 'Reset',
     selectMin2: 'Select Min. 2 Products',
     compareWithAi: 'COMPARE WITH AI',
+    watchAdForAi: 'WATCH AD · 1X AI FEATURE',
+    useOneTimeAi: 'USE 1X AI FEATURE',
+    watchAdAiHint: 'Watch 1 unskippable video ad to unlock 1x AI usage',
+    oneTimeAiReadyHint: '1x AI feature is unlocked · tap button to run now',
   },
   pt: {
     tierMeta: {
@@ -520,6 +541,10 @@ const CATALOG_COPY: Record<
     resetBtn: 'Limpar',
     selectMin2: 'Escolha Mín. 2 Produtos',
     compareWithAi: 'COMPARAR COM IA',
+    watchAdForAi: 'VER ANÚNCIO · 1X IA',
+    useOneTimeAi: 'USAR 1X RECURSO IA',
+    watchAdAiHint: 'Assista 1 anúncio em vídeo sem pular para liberar 1x IA',
+    oneTimeAiReadyHint: '1x IA liberado · toque no botão para usar agora',
   },
   ms: {
     tierMeta: {
@@ -615,6 +640,10 @@ const CATALOG_COPY: Record<
     resetBtn: 'Set Semula',
     selectMin2: 'Pilih Min. 2 Produk',
     compareWithAi: 'BANDINGKAN DENGAN AI',
+    watchAdForAi: 'TONTON IKLAN · 1X CIRI AI',
+    useOneTimeAi: 'GUNAKAN 1X CIRI AI',
+    watchAdAiHint: 'Tonton 1 iklan video tanpa langkau untuk buka 1x Ciri AI',
+    oneTimeAiReadyHint: '1x Ciri AI telah dibuka · tekan butang untuk guna sekarang',
   },
 };
 
@@ -733,6 +762,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   onClearIntent,
   selectedProducts,
   cartCount,
+  hasVideoAds = false,
+  aiRewardUnlocked = false,
   onToggleSelectProduct,
   onResetSelection,
   onStartAIComparison,
@@ -853,6 +884,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       }
     };
     loadReviews();
+    let unsubReviews: () => void = () => {};
+    if (isFirebaseConfigured && !isTrialStore(store)) {
+      unsubReviews = subscribeStoreReviewsInFirestore(store.id, () => {
+        void loadReviews();
+      });
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDetailProduct(null);
@@ -861,9 +898,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       cancelled = true;
+      unsubReviews();
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [store.id, detailProduct]);
+  }, [store.id, store.isTrial, detailProduct]);
 
   useEffect(() => {
     if (!activeCategory && !activeSearchQuery) {
@@ -1908,7 +1946,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 {copy.compareSelectedCount.replace('{{count}}', String(selectedProducts.length))}
               </p>
               <p className="text-[11px] sm:text-xs text-[#475569] truncate">
-                {selectedProducts.map((p) => p.name).join(' · ')}
+                {selectedProducts.length >= 2 && hasVideoAds
+                  ? aiRewardUnlocked
+                    ? copy.oneTimeAiReadyHint
+                    : copy.watchAdAiHint
+                  : selectedProducts.map((p) => p.name).join(' · ')}
               </p>
             </div>
 
@@ -1924,10 +1966,24 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 type="button"
                 disabled={selectedProducts.length < 2}
                 onClick={onStartAIComparison}
-                className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[44px] px-4 sm:px-6 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_6px_16px_rgba(251,191,36,0.22)] btn-pastel-spring"
+                className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-[44px] px-4 sm:px-6 py-2 rounded-full border disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
+                  selectedProducts.length >= 2 && hasVideoAds && aiRewardUnlocked
+                    ? 'bg-gradient-to-r from-[#D1FAE5] via-[#A7F3D0] to-[#FEF08A] hover:brightness-[1.03] border-[#34D399] shadow-[0_6px_18px_rgba(16,185,129,0.28)]'
+                    : 'bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border-[#FCD34D] shadow-[0_6px_16px_rgba(251,191,36,0.22)]'
+                }`}
               >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                {selectedProducts.length < 2 ? copy.selectMin2 : copy.compareWithAi}
+                {selectedProducts.length >= 2 && hasVideoAds && !aiRewardUnlocked ? (
+                  <Film className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                )}
+                {selectedProducts.length < 2
+                  ? copy.selectMin2
+                  : !hasVideoAds
+                    ? copy.compareWithAi
+                    : aiRewardUnlocked
+                      ? copy.useOneTimeAi
+                      : copy.watchAdForAi}
               </button>
             </div>
           </div>

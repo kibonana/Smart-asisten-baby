@@ -5,9 +5,11 @@ import {
   Bot,
   CheckCircle2,
   Crown,
+  Film,
   Loader2,
   RotateCcw,
   ShoppingBag,
+  Sparkles,
   Star,
   Stethoscope,
 } from 'lucide-react';
@@ -57,6 +59,13 @@ const COMPARE_COPY: Record<
     consTitle: string;
     suitabilityTitle: string;
     missingInfoTitle: string;
+    watchAdRecommendBtn: string;
+    useOneTimeAiBtn: string;
+    watchAdRetryBtn: string;
+    watchAdReRunHint: string;
+    oneTimeAiReadyHint: string;
+    needAdGateTitle: string;
+    needAdGateDesc: string;
   }
 > = {
   id: {
@@ -64,9 +73,9 @@ const COMPARE_COPY: Record<
     standardSize: 'Standar',
     offlineErr: 'Perangkat sedang offline. Periksa koneksi internet Anda lalu coba lagi.',
     minTwoErr: 'Pilih minimal 2 produk aktif dengan stok tersedia pada toko ini untuk dibandingkan oleh AI.',
-    aiHttpErr: 'Layanan Cloudflare Workers AI gagal merespons (HTTP {{status}}). Silakan coba lagi.',
+    aiHttpErr: 'Layanan AI gagal merespons (HTTP {{status}}). Silakan coba lagi.',
     aiIncompleteErr: 'Respons perbandingan AI tidak lengkap. Silakan coba lagi.',
-    aiTimeoutErr: 'Permintaan ke layanan Cloudflare Workers AI melebihi batas waktu. Silakan coba lagi.',
+    aiTimeoutErr: 'Permintaan ke layanan AI melebihi batas waktu. Silakan coba lagi.',
     aiFailErr: 'Gagal menjalankan analisis AI.',
     backToCatalog: 'Kembali ke Katalog',
     title: 'Hasil Rekomendasi & Perbandingan AI',
@@ -95,6 +104,16 @@ const COMPARE_COPY: Record<
     consTitle: 'Kekurangan / Keterbatasan',
     suitabilityTitle: 'Kecocokan Kebutuhan',
     missingInfoTitle: 'Catatan Ketersediaan Informasi',
+    watchAdRecommendBtn: 'Tonton Iklan · 1x Fitur AI',
+    useOneTimeAiBtn: 'Gunakan 1x Fitur AI →',
+    watchAdRetryBtn: 'Tonton 1 Iklan & Coba Lagi',
+    watchAdReRunHint:
+      'Setelah digunakan, fitur AI kembali ke pengaturan awal. Tonton 1 video iklan (tanpa skip) untuk mendapatkan 1x fitur AI lagi.',
+    oneTimeAiReadyHint:
+      '1x Fitur AI sudah terbuka! Klik tombol di atas untuk langsung menganalisis.',
+    needAdGateTitle: 'Tonton 1 Video Iklan untuk Menggunakan Fitur AI',
+    needAdGateDesc:
+      'Klik tombol di bawah untuk memutar 1 video iklan (tanpa skip) dan membuka akses 1x fitur AI.',
   },
   zh: {
     defaultHeadline: '产品对比结果',
@@ -132,6 +151,13 @@ const COMPARE_COPY: Record<
     consTitle: '不足 / 局限性',
     suitabilityTitle: '需求匹配度',
     missingInfoTitle: '信息完整度说明',
+    watchAdRecommendBtn: '看广告 · 解锁 1 次 AI',
+    useOneTimeAiBtn: '使用 1 次 AI 功能 →',
+    watchAdRetryBtn: '看 1 个广告并重试',
+    watchAdReRunHint: '使用后将恢复初始状态。如需再次使用，请先完整观看 1 个不可跳过广告。',
+    oneTimeAiReadyHint: '1 次 AI 功能已解锁！点击上方按钮立即分析。',
+    needAdGateTitle: '观看 1 个广告视频解锁 1 次 AI 功能',
+    needAdGateDesc: '点击下方按钮完整观看 1 个不可跳过广告，即可获取 1 次 AI 功能。',
   },
   en: {
     defaultHeadline: 'Product Comparison Results',
@@ -169,6 +195,15 @@ const COMPARE_COPY: Record<
     consTitle: 'Drawbacks / Limitations',
     suitabilityTitle: 'Needs Fit',
     missingInfoTitle: 'Information Availability Notes',
+    watchAdRecommendBtn: 'Watch Ad · 1x AI Feature',
+    useOneTimeAiBtn: 'Use 1x AI Feature →',
+    watchAdRetryBtn: 'Watch 1 Ad & Try Again',
+    watchAdReRunHint:
+      'After each use, access resets. Watch 1 unskippable video ad to unlock 1x AI usage again.',
+    oneTimeAiReadyHint: '1x AI feature is unlocked! Tap the button above to analyze now.',
+    needAdGateTitle: 'Watch 1 Video Ad to Use AI',
+    needAdGateDesc:
+      'Tap below to watch 1 unskippable video ad and unlock 1x AI usage.',
   },
   pt: {
     defaultHeadline: 'Resultado da Comparação',
@@ -206,6 +241,15 @@ const COMPARE_COPY: Record<
     consTitle: 'Desvantagens / Limitações',
     suitabilityTitle: 'Adequação às Necessidades',
     missingInfoTitle: 'Notas de Disponibilidade de Dados',
+    watchAdRecommendBtn: 'Ver Anúncio · 1x IA',
+    useOneTimeAiBtn: 'Usar 1x Recurso IA →',
+    watchAdRetryBtn: 'Ver 1 Anúncio e Tentar de Novo',
+    watchAdReRunHint:
+      'Após cada uso, o acesso reinicia. Assista 1 anúncio sem pular para liberar 1x IA novamente.',
+    oneTimeAiReadyHint: '1x recurso de IA liberado! Toque acima para analisar agora.',
+    needAdGateTitle: 'Assista 1 Anúncio em Vídeo para Usar a IA',
+    needAdGateDesc:
+      'Toque abaixo para assistir 1 vídeo completo sem pular e liberar 1x recurso de IA.',
   },
   ms: {
     defaultHeadline: 'Keputusan Perbandingan Produk',
@@ -243,6 +287,15 @@ const COMPARE_COPY: Record<
     consTitle: 'Kekurangan / Had',
     suitabilityTitle: 'Kesesuaian Keperluan',
     missingInfoTitle: 'Nota Ketersediaan Maklumat',
+    watchAdRecommendBtn: 'Tonton Iklan · 1x Ciri AI',
+    useOneTimeAiBtn: 'Gunakan 1x Ciri AI →',
+    watchAdRetryBtn: 'Tonton 1 Iklan & Cuba Lagi',
+    watchAdReRunHint:
+      'Selepas digunakan, tetapan kembali seperti asal. Tonton 1 iklan video tanpa langkau untuk buka 1x ciri AI lagi.',
+    oneTimeAiReadyHint: '1x ciri AI telah dibuka! Tekan butang di atas untuk analisis sekarang.',
+    needAdGateTitle: 'Tonton 1 Iklan Video untuk Guna Ciri AI',
+    needAdGateDesc:
+      'Tekan di bawah untuk tonton 1 iklan video tanpa langkau dan buka akses 1x ciri AI.',
   },
 };
 
@@ -251,6 +304,10 @@ interface ComparisonResultViewProps {
   sessionId: string;
   isTrialMode?: boolean;
   selectedProducts: ProductRecord[];
+  hasVideoAds?: boolean;
+  aiRewardUnlocked?: boolean;
+  aiRunGrantNonce?: number;
+  onRequestAiWithAd?: () => void;
   onBackToCatalog: () => void;
   onRemoveProduct: (product: ProductRecord) => void;
   onBuyProduct?: (product: ProductRecord) => void;
@@ -288,6 +345,10 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   sessionId,
   isTrialMode = false,
   selectedProducts,
+  hasVideoAds = false,
+  aiRewardUnlocked = false,
+  aiRunGrantNonce = 0,
+  onRequestAiWithAd,
   onBackToCatalog,
   onRemoveProduct,
   onBuyProduct,
@@ -302,6 +363,10 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [result, setResult] = useState<AIComparisonResult | null>(null);
   const hasTriggeredInitial = useRef(false);
+  const lastExecutedGrantNonceRef = useRef(0);
+  const runAIComparisonRef = useRef<
+    (prioritiesOverride?: string[], needOverride?: string) => Promise<void>
+  >(async () => {});
 
   const runAIComparison = async (prioritiesOverride?: string[], needOverride?: string) => {
     if (selectedProducts.length < 2) return;
@@ -338,12 +403,15 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           customNeed: needOverride ?? customNeed,
         }),
       });
-      const rawText = await res.text();
+      const rawText = (await res.text()).trim();
+      const looksLikeHtml = /^</.test(rawText);
       let data: any = null;
-      try {
-        data = rawText ? JSON.parse(rawText) : null;
-      } catch {
-        data = null;
+      if (rawText && !looksLikeHtml) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
       }
       if (!res.ok) {
         throw new Error(
@@ -384,13 +452,31 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
     }
   };
 
+  runAIComparisonRef.current = runAIComparison;
+
   useEffect(() => {
-    if (!hasTriggeredInitial.current && selectedProducts.length >= 2) {
-      hasTriggeredInitial.current = true;
-      runAIComparison();
+    if (selectedProducts.length < 2) return;
+    if (!hasVideoAds) {
+      if (!hasTriggeredInitial.current) {
+        hasTriggeredInitial.current = true;
+        void runAIComparisonRef.current();
+      }
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (aiRunGrantNonce > 0 && lastExecutedGrantNonceRef.current !== aiRunGrantNonce) {
+      lastExecutedGrantNonceRef.current = aiRunGrantNonce;
+      void runAIComparisonRef.current();
+    }
+  }, [aiRunGrantNonce, hasVideoAds, selectedProducts.length]);
+
+  const handleActionTriggerAI = () => {
+    if (loading || selectedProducts.length < 2) return;
+    if (hasVideoAds && onRequestAiWithAd) {
+      onRequestAiWithAd();
+      return;
+    }
+    void runAIComparison();
+  };
 
   const togglePriority = (label: string) => {
     setSelectedPriorities((prev) =>
@@ -520,13 +606,29 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
           <button
             type="button"
             disabled={loading || selectedProducts.length < 2}
-            onClick={() => runAIComparison()}
-            className="min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] disabled:opacity-60 border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
+            onClick={handleActionTriggerAI}
+            className={`min-h-[48px] px-6 py-3 rounded-full hover:brightness-[1.03] disabled:opacity-60 border text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring ${
+              hasVideoAds && aiRewardUnlocked
+                ? 'bg-gradient-to-r from-[#D1FAE5] via-[#A7F3D0] to-[#FEF08A] border-[#34D399] shadow-[0_8px_20px_rgba(16,185,129,0.25)]'
+                : hasVideoAds
+                  ? 'bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] border-[#FCD34D] shadow-[0_8px_20px_rgba(251,191,36,0.24)]'
+                  : 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-[#7DD3FC] shadow-[0_8px_20px_rgba(56,189,248,0.22)]'
+            }`}
           >
             {loading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {copy.analyzingBtn}
+              </>
+            ) : hasVideoAds && !aiRewardUnlocked ? (
+              <>
+                <Film className="w-4 h-4 shrink-0" />
+                {copy.watchAdRecommendBtn}
+              </>
+            ) : hasVideoAds && aiRewardUnlocked ? (
+              <>
+                <Sparkles className="w-4 h-4 shrink-0" />
+                {copy.useOneTimeAiBtn}
               </>
             ) : (
               <>
@@ -536,6 +638,12 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
             )}
           </button>
         </div>
+
+        {hasVideoAds && (
+          <p className="text-xs text-[#475569] font-medium pl-1">
+            {aiRewardUnlocked ? copy.oneTimeAiReadyHint : copy.watchAdReRunHint}
+          </p>
+        )}
       </section>
 
       {/* AI Output State */}
@@ -549,15 +657,57 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
         </section>
       )}
 
+      {!loading && !result && !errorMsg && hasVideoAds && aiRunGrantNonce === 0 && (
+        <section className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
+          <div className="w-14 h-14 rounded-2xl bg-[#FEF3C7] border border-[#FCD34D] flex items-center justify-center mx-auto">
+            {aiRewardUnlocked ? (
+              <Sparkles className="w-7 h-7 text-[#B45309]" />
+            ) : (
+              <Film className="w-7 h-7 text-[#B45309]" />
+            )}
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
+              {copy.needAdGateTitle}
+            </h3>
+            <p className="text-sm text-[#475569]">{copy.needAdGateDesc}</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleActionTriggerAI}
+            className="min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(251,191,36,0.24)] btn-pastel-spring"
+          >
+            {aiRewardUnlocked ? (
+              <>
+                <Sparkles className="w-4 h-4" />
+                {copy.useOneTimeAiBtn}
+              </>
+            ) : (
+              <>
+                <Film className="w-4 h-4" />
+                {copy.watchAdRecommendBtn}
+              </>
+            )}
+          </button>
+        </section>
+      )}
+
       {errorMsg && !loading && (
         <section className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-rose-800 space-y-3 shadow-xs">
           <p className="font-semibold text-sm">{errorMsg}</p>
           <button
             type="button"
-            onClick={() => runAIComparison()}
-            className="min-h-[44px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer btn-pastel-spring"
+            onClick={handleActionTriggerAI}
+            className="min-h-[44px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
           >
-            {copy.retryBtn}
+            {hasVideoAds && !aiRewardUnlocked ? (
+              <>
+                <Film className="w-4 h-4" />
+                {copy.watchAdRetryBtn}
+              </>
+            ) : (
+              copy.retryBtn
+            )}
           </button>
         </section>
       )}

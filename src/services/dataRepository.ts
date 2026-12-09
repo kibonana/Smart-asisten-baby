@@ -26,6 +26,7 @@ import {
   saveOfflineOwnerVerifier,
   saveOfflineStoreVerifier,
   searchDeviceProducts,
+  syncDeviceOrdersSnapshot,
   syncServerProductsToDevice,
   updateDeviceProductInventory,
   upsertDeviceProduct,
@@ -54,6 +55,7 @@ import {
   fetchStoreProductsFromFirestore,
   fetchStoreReviewsFromFirestore,
   isTrialStore,
+  logStoreActivityInFirestore,
   markOrderPrintedInFirestore,
   saveAppRatingInFirestore,
   saveProductReviewInFirestore,
@@ -471,6 +473,13 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       }
     }
 
+    if (canRemote) {
+      await syncServerProductsToDevice(sid, []).catch(() => {});
+      safeWriteLocalStorageJson(getProductsStorageKey(sid), []);
+      buildStoreCategories(sid, [], false);
+      return [];
+    }
+
     const idbProducts = await getAllDeviceProducts(sid, includeInactive);
     if (idbProducts.length > 0) {
       const normalized = idbProducts.map((p) => normalizeProductEntity(p, sid));
@@ -620,6 +629,18 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         query: cleanQ,
         count: finalResults.length,
       });
+      if (isStoreSyncEligible(sid, activeStore)) {
+        void logStoreActivityInFirestore(
+          sid,
+          {
+            sessionId: options.sessionId,
+            eventType: 'search_product',
+            queryText: cleanQ,
+            resultCount: finalResults.length,
+          },
+          activeStore
+        ).catch(() => {});
+      }
     }
 
     return finalResults;
@@ -1174,10 +1195,12 @@ export const dataRepository = {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.ok) {
-          const data = (await res.json()) as { orders?: SalesOrderRecord[] };
-          for (const remote of data.orders || []) {
-            mergeOrder(remote);
-            await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+          const parsed = await safeParseJsonResponse<{ orders?: SalesOrderRecord[] }>(res);
+          if (parsed.isJson && parsed.data) {
+            for (const remote of parsed.data.orders || []) {
+              mergeOrder(remote);
+              await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+            }
           }
         }
       } catch {
@@ -1191,6 +1214,14 @@ export const dataRepository = {
     return allOrders
       .filter((o) => o.status !== 'printed')
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  },
+  syncOrdersSnapshot: async (storeId: number, orders: SalesOrderRecord[]): Promise<void> => {
+    const sid = assertValidStoreId(storeId);
+    const normalized = orders
+      .filter((o) => Number(o.store_id ?? o.storeId) === sid && o.receiptNumber)
+      .map((o) => ({ ...o, storeId: sid, store_id: sid }));
+    await syncDeviceOrdersSnapshot(sid, normalized).catch(() => {});
+    safeWriteLocalStorageJson(getOrdersStorageKey(sid), normalized.slice(0, 500));
   },
   markOrderAsPrinted: async (
     storeId: number,
@@ -1279,10 +1310,10 @@ export const dataRepository = {
           }
         );
         if (res.ok) {
-          const data = (await res.json()) as { order?: SalesOrderRecord };
-          if (data?.order) {
+          const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord }>(res);
+          if (parsed.isJson && parsed.data?.order) {
             const remoteSynced = await upsertDeviceSaleOrder({
-              ...data.order,
+              ...parsed.data.order,
               storeId: sid,
               store_id: sid,
             });
@@ -1376,10 +1407,12 @@ export const dataRepository = {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.ok) {
-          const data = (await res.json()) as { orders?: SalesOrderRecord[] };
-          for (const remote of data.orders || []) {
-            mergeOrder(remote);
-            await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+          const parsed = await safeParseJsonResponse<{ orders?: SalesOrderRecord[] }>(res);
+          if (parsed.isJson && parsed.data) {
+            for (const remote of parsed.data.orders || []) {
+              mergeOrder(remote);
+              await upsertDeviceSaleOrder({ ...remote, storeId: sid, store_id: sid }).catch(() => {});
+            }
           }
         }
       } catch {
@@ -1410,13 +1443,35 @@ export const dataRepository = {
       },
     };
   },
-  logActivity: (
+  logActivity: async (
     storeId: number,
     sessionId: string,
     eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai',
     productId: number | null,
     metadata: Record<string, unknown> = {}
-  ) => logDeviceActivity(assertValidStoreId(storeId), sessionId, eventType, productId, metadata),
+  ) => {
+    const sid = assertValidStoreId(storeId);
+    await logDeviceActivity(sid, sessionId, eventType, productId, metadata);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      const productIds = Array.isArray(metadata.productIds)
+        ? (metadata.productIds as unknown[]).map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+        : undefined;
+      void logStoreActivityInFirestore(
+        sid,
+        {
+          sessionId,
+          eventType,
+          productId,
+          productIds,
+          queryText: typeof metadata.query === 'string' ? metadata.query : undefined,
+          categorySlug: typeof metadata.category === 'string' ? metadata.category : undefined,
+          resultCount: typeof metadata.count === 'number' ? metadata.count : undefined,
+        },
+        activeStore
+      ).catch(() => {});
+    }
+  },
   getStorageSummary: (storeId: number) => getDeviceStorageSummary(assertValidStoreId(storeId)),
   exportStoreBackup: (store: StorePublicInfo) => exportStoreBackupJson(normalizeStoreEntity(store)),
   importStoreBackup: async (store: StorePublicInfo, jsonText: string) => {
@@ -1524,7 +1579,28 @@ export const dataRepository = {
       },
       body: JSON.stringify({ newPassword }),
     });
-    const data = (await res.json()) as { store?: StorePublicInfo; message?: string; error?: string };
+    const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo; message?: string; error?: string }>(
+      res
+    );
+    if (!parsed.isJson) {
+      if (
+        candidateStore &&
+        isOnlineBrowser() &&
+        isStoreSyncEligible(candidateStore.id, candidateStore)
+      ) {
+        const normalized = normalizeStoreEntity(candidateStore);
+        await upsertStoreInFirestore(normalized);
+        await syncStoreCredentialVerifierToFirestore(normalized, 'staff', normalized.userId, newPassword);
+        await saveOfflineStoreVerifier(normalized, newPassword);
+        await refreshBoundStoreInfo(normalized);
+        return {
+          store: normalized,
+          message: 'Password login pegawai toko berhasil diperbarui & disinkronkan ke semua perangkat.',
+        };
+      }
+      throw new Error('Server sedang tidak tersedia. Coba lagi sebentar lagi.');
+    }
+    const data = parsed.data || {};
     if (!res.ok || !data.store) {
       throw new Error(data.error || 'Gagal memperbarui password login pegawai toko.');
     }

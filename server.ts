@@ -252,6 +252,74 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
   next();
 }
 
+function requireStaffOrFirestoreAiAuth(
+  req: StaffRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Sesi pegawai tidak ditemukan. Silakan masuk terlebih dahulu.' });
+    return;
+  }
+
+  const data = verifyToken(token);
+  if (
+    data &&
+    (data.role === 'staff' || data.role === 'owner') &&
+    Number.isInteger(data.storeId)
+  ) {
+    const store = getStoreById(Number(data.storeId));
+    if (!store || !store.isSubscriptionValid) {
+      res.status(403).json({
+        error: store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+      });
+      return;
+    }
+    req.staffStoreId = store.id;
+    next();
+    return;
+  }
+
+  const isCloudOrTrialSession =
+    token.startsWith('firestore-staff-') ||
+    token.startsWith('firestore-owner-') ||
+    token === 'offline-staff' ||
+    token === 'offline-owner' ||
+    token === 'offline-trial' ||
+    token === 'trial-token';
+
+  if (!isCloudOrTrialSession) {
+    res.status(401).json({ error: 'Sesi pegawai telah berakhir. Silakan masuk kembali.' });
+    return;
+  }
+
+  const rawStoreId = Number(req.body?.storeId ?? req.body?.store_id);
+  const resolvedStoreId =
+    Number.isInteger(rawStoreId) && rawStoreId > 0
+      ? rawStoreId
+      : token === 'offline-trial' || token === 'trial-token'
+        ? 999901
+        : 0;
+
+  if (!resolvedStoreId) {
+    res.status(400).json({ error: 'ID toko tidak valid untuk permintaan AI.' });
+    return;
+  }
+
+  const store = getStoreById(resolvedStoreId);
+  if (store && !store.isSubscriptionValid) {
+    res.status(403).json({
+      error: store.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+    });
+    return;
+  }
+
+  req.staffStoreId = resolvedStoreId;
+  next();
+}
+
 function requireOwnerAuth(req: OwnerRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) {
@@ -582,11 +650,34 @@ async function startServer() {
 
   app.post('/api/ai/compare', async (req, res) => {
     try {
-      const storeId = validateStoreForConsumer(req.body?.storeId, res);
-      if (!storeId) return;
-
       const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
       const rawProducts = Array.isArray(req.body?.products) ? req.body.products : null;
+
+      let storeId: number | null = null;
+      let storeExistsInSqlite = false;
+
+      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 10) {
+        const parsedId = Number(req.body?.storeId ?? req.body?.store_id);
+        if (!Number.isInteger(parsedId) || parsedId <= 0) {
+          res.status(400).json({ error: 'Toko belum dipilih atau ID toko tidak valid.' });
+          return;
+        }
+        const sqliteStore = getStoreById(parsedId);
+        if (sqliteStore) {
+          storeExistsInSqlite = true;
+          if (!sqliteStore.isSubscriptionValid) {
+            res.status(403).json({
+              error: sqliteStore.blockReason || 'Paket layanan toko telah habis.',
+            });
+            return;
+          }
+        }
+        storeId = parsedId;
+      } else {
+        storeId = validateStoreForConsumer(req.body?.storeId, res);
+        if (!storeId) return;
+        storeExistsInSqlite = true;
+      }
 
       const compactStr = (val: unknown, maxLen = 220): string => {
         const clean = String(val || '')
@@ -676,7 +767,7 @@ async function startServer() {
 
       const result = await compareProductsWithAI(products, priorities, customNeed);
 
-      if (sessionId && !rawProducts) {
+      if (sessionId && !rawProducts && storeExistsInSqlite) {
         logComparisonHistory(
           storeId,
           sessionId,
@@ -692,9 +783,13 @@ async function startServer() {
 
       res.json({ comparison: result });
     } catch (err: any) {
-      res.status(500).json({
-        error: err?.message || 'Gagal memproses perbandingan AI. Silakan coba lagi.',
-      });
+      const msg = String(err?.message || 'Gagal memproses perbandingan AI. Silakan coba lagi.');
+      const statusCode = /GEMINI_API_KEY/i.test(msg)
+        ? 503
+        : /429|batas|limit|sibuk/i.test(msg)
+          ? 429
+          : 500;
+      res.status(statusCode).json({ error: msg });
     }
   });
 
@@ -1262,7 +1357,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/staff-lookup', requireStaffAuth, async (req: StaffRequest, res) => {
+  app.post('/api/ai/staff-lookup', requireStaffOrFirestoreAiAuth, async (req: StaffRequest, res) => {
     try {
       const body = req.body ?? {};
       const name = String(body.name || '').trim();
@@ -1308,13 +1403,17 @@ async function startServer() {
 
       res.json({ lookup: result });
     } catch (err: any) {
-      res.status(500).json({
-        error: err?.message || 'Pencarian informasi AI gagal. Silakan coba lagi.',
-      });
+      const msg = String(err?.message || 'Pencarian informasi AI gagal. Silakan coba lagi.');
+      const statusCode = /GEMINI_API_KEY/i.test(msg)
+        ? 503
+        : /429|batas|limit|sibuk/i.test(msg)
+          ? 429
+          : 500;
+      res.status(statusCode).json({ error: msg });
     }
   });
 
-  app.post('/api/ai/classify-tier', requireStaffAuth, async (req: StaffRequest, res) => {
+  app.post('/api/ai/classify-tier', requireStaffOrFirestoreAiAuth, async (req: StaffRequest, res) => {
     try {
       const body = req.body ?? {};
       const name = String(body.name || '').trim();
@@ -1337,9 +1436,13 @@ async function startServer() {
       });
       res.json({ classification });
     } catch (err: any) {
-      res.status(500).json({
-        error: err?.message || 'Klasifikasi tier harga kompetitor AI gagal.',
-      });
+      const msg = String(err?.message || 'Klasifikasi tier harga kompetitor AI gagal.');
+      const statusCode = /GEMINI_API_KEY/i.test(msg)
+        ? 503
+        : /429|batas|limit|sibuk/i.test(msg)
+          ? 429
+          : 500;
+      res.status(statusCode).json({ error: msg });
     }
   });
 
