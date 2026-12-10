@@ -4,13 +4,9 @@ import {
   CheckCircle2,
   Clock,
   Home,
-  LayoutGrid,
   Loader2,
   Lock,
   LogOut,
-  Sparkles,
-  Star,
-  UserCog,
   WifiOff,
 } from 'lucide-react';
 import { AppUpdateModal } from './components/AppUpdateModal';
@@ -20,7 +16,7 @@ import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
-import { LandingView, type BerandaFeatureIntent } from './components/LandingView';
+import { LandingView } from './components/LandingView';
 import {
   LoginBabyFaceIcon,
   NurseryBabyAvatar,
@@ -116,10 +112,6 @@ const APP_COPY: Record<
     backHomeBtn: string;
     navAria: string;
     navHome: string;
-    navCatalog: string;
-    navAiSearch: string;
-    navRating: string;
-    navStaff: string;
     adAfterOrder: string;
     adConsumerEntry: string;
     adCheckoutEntry: string;
@@ -156,10 +148,6 @@ const APP_COPY: Record<
     backHomeBtn: 'Kembali ke Beranda',
     navAria: 'Navigasi Utama',
     navHome: 'Beranda',
-    navCatalog: 'Katalog',
-    navAiSearch: 'Pencarian AI',
-    navRating: 'Penilaian',
-    navStaff: 'Pegawai',
     adAfterOrder: 'Iklan Setelah Submit Order · Terima kasih sudah berbelanja',
     adConsumerEntry: 'Iklan Pembuka Menu Konsumen',
     adCheckoutEntry: 'Iklan Sponsor · Rincian Orderan',
@@ -195,10 +183,6 @@ const APP_COPY: Record<
     backHomeBtn: '返回首页',
     navAria: '主导航',
     navHome: '首页',
-    navCatalog: '目录',
-    navAiSearch: 'AI 搜索',
-    navRating: '评分',
-    navStaff: '店员',
     adAfterOrder: '提交订单后广告 · 感谢您的惠顾',
     adConsumerEntry: '顾客菜单开场广告',
     adCheckoutEntry: '赞助广告 · 订单详情',
@@ -235,10 +219,6 @@ const APP_COPY: Record<
     backHomeBtn: 'Back to Home',
     navAria: 'Main Navigation',
     navHome: 'Home',
-    navCatalog: 'Catalog',
-    navAiSearch: 'AI Search',
-    navRating: 'Rating',
-    navStaff: 'Staff',
     adAfterOrder: 'Post-Order Ad · Thank you for shopping with us',
     adConsumerEntry: 'Consumer Menu Opening Ad',
     adCheckoutEntry: 'Sponsored Ad · Order Summary',
@@ -276,10 +256,6 @@ const APP_COPY: Record<
     backHomeBtn: 'Voltar ao Início',
     navAria: 'Navegação Principal',
     navHome: 'Início',
-    navCatalog: 'Catálogo',
-    navAiSearch: 'Busca IA',
-    navRating: 'Avaliar',
-    navStaff: 'Equipe',
     adAfterOrder: 'Anúncio Pós-Pedido · Obrigado por comprar conosco',
     adConsumerEntry: 'Anúncio de Abertura ao Consumidor',
     adCheckoutEntry: 'Anúncio Patrocinado · Resumo do Pedido',
@@ -317,10 +293,6 @@ const APP_COPY: Record<
     backHomeBtn: 'Kembali ke Utama',
     navAria: 'Navigasi Utama',
     navHome: 'Utama',
-    navCatalog: 'Katalog',
-    navAiSearch: 'Carian AI',
-    navRating: 'Penilaian',
-    navStaff: 'Kakitangan',
     adAfterOrder: 'Iklan Selepas Pesanan · Terima kasih kerana membeli-belah',
     adConsumerEntry: 'Iklan Pembukaan Menu Pengguna',
     adCheckoutEntry: 'Iklan Tajaan · Ringkasan Pesanan',
@@ -415,7 +387,6 @@ export default function App() {
   const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(null);
   const [alreadyRated, setAlreadyRated] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
-  const [catalogIntent, setCatalogIntent] = useState<BerandaFeatureIntent | null>(null);
 
   const [isPostOrderRatingFlow, setIsPostOrderRatingFlow] = useState(false);
   const [postOrderWaitSec, setPostOrderWaitSec] = useState(5);
@@ -427,7 +398,6 @@ export default function App() {
     contextLabel: string;
     mode: 'consumer_entry' | 'checkout_entry';
     pendingTarget?: 'catalog' | 'compare';
-    pendingIntent?: BerandaFeatureIntent | null;
   } | null>(null);
   const adInterstitialRef = useRef(adInterstitial);
   adInterstitialRef.current = adInterstitial;
@@ -948,7 +918,7 @@ export default function App() {
   );
 
   const openConsumerMenuWithAd = useCallback(
-    (target: 'catalog' | 'compare', intent?: BerandaFeatureIntent | null) => {
+    (target: 'catalog' | 'compare') => {
       if (!selectedStore || !selectedStore.isSubscriptionValid) {
         setView('landing');
         return;
@@ -974,12 +944,10 @@ export default function App() {
           contextLabel: copy.adConsumerEntry,
           mode: 'consumer_entry',
           pendingTarget: target,
-          pendingIntent: intent ?? null,
         });
         return;
       }
 
-      setCatalogIntent(intent ?? null);
       setView(target);
     },
     [activeVideoAds, selectedStore, view, copy.adConsumerEntry]
@@ -992,7 +960,6 @@ export default function App() {
     setAdInterstitial(null);
 
     if (current.mode === 'consumer_entry') {
-      setCatalogIntent(current.pendingIntent ?? null);
       setView(current.pendingTarget || 'catalog');
     } else if (current.mode === 'checkout_entry') {
       setView('checkout');
@@ -1095,17 +1062,12 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [view, handleResetKioskSession]);
 
-  const handleGuardConsumerNav = (targetView: 'catalog' | 'rating', intent?: BerandaFeatureIntent | null) => {
+  const handleGuardConsumerNav = (targetView: 'catalog' | 'rating') => {
     if (!selectedStore || !selectedStore.isSubscriptionValid) {
       setView('landing');
       return;
     }
     setIsPostOrderRatingFlow(false);
-    if (targetView === 'catalog') {
-      setCatalogIntent(intent ?? null);
-      setView('catalog');
-      return;
-    }
     setView(targetView);
   };
 
@@ -1230,7 +1192,7 @@ export default function App() {
       {/* Slim Pastel Top Bar (Hidden on startup login screen and dedicated Sales portal) */}
       {view !== 'login' && view !== 'sales' && (
         <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-sky-200/70 shadow-[0_6px_22px_rgba(148,163,184,0.14)] text-[#1E293B]">
-          <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-12 sm:h-15 2xl:h-18 flex items-center justify-between gap-2 sm:gap-6">
+          <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 min-h-[48px] sm:min-h-[60px] 2xl:min-h-[72px] py-1.5 flex items-center justify-between gap-2 sm:gap-6">
             <button
               type="button"
               onClick={() => {
@@ -1242,7 +1204,7 @@ export default function App() {
             >
               <LoginBabyFaceIcon className="w-7 h-7 sm:w-9 sm:h-9 2xl:w-11 2xl:h-11 shrink-0" />
               <div className="min-w-0">
-                <span className="block font-display text-[14px] sm:text-xl 2xl:text-2xl font-extrabold tracking-tight text-[#1E293B] truncate max-w-[160px] sm:max-w-[280px] md:max-w-none leading-tight">
+                <span className="block font-display text-[13px] sm:text-xl 2xl:text-2xl font-extrabold tracking-tight text-[#1E293B] break-words leading-snug">
                   {isBarcodeConsumerMode && selectedStore?.name ? (
                     selectedStore.name
                   ) : (
@@ -1252,7 +1214,7 @@ export default function App() {
                   )}
                 </span>
                 {isBarcodeConsumerMode && selectedStore?.name && (
-                  <span className="block text-[10px] sm:text-xs font-semibold text-[#475569] truncate">
+                  <span className="block text-[10px] sm:text-xs font-semibold text-[#475569] break-words leading-snug">
                     Smart Baby Assistant
                   </span>
                 )}
@@ -1281,11 +1243,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setCatalogIntent(null);
                   if (view === 'catalog') {
                     handleGuardConsumerNav('rating');
                   } else {
-                    openConsumerMenuWithAd('catalog', null);
+                    openConsumerMenuWithAd('catalog');
                   }
                 }}
                 className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] 2xl:min-h-[46px] px-2.5 sm:px-4 2xl:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] hover:brightness-[1.03] border border-amber-300/80 shadow-[0_4px_14px_rgba(253,230,138,0.42)] text-[#1E293B] text-[11px] sm:text-sm 2xl:text-base font-extrabold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1355,7 +1316,7 @@ export default function App() {
         </div>
       )}
 
-      <div className={`relative z-10 flex-1 ${showBottomNav ? 'pb-20 sm:pb-24' : ''}`}>
+      <div className={`relative z-10 flex-1 ${showBottomNav ? 'pb-28 sm:pb-32' : 'pb-14'}`}>
         {view === 'login' && !isBarcodeConsumerMode && (
           <InitialLoginView
             isOnline={isOnline}
@@ -1452,19 +1413,8 @@ export default function App() {
             homeAds={homeAds}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
             isTrialMode={isTrialMode}
-            onSelectConsumer={(intent) => {
-              if (
-                intent === 'compare' &&
-                selectedProducts.length >= 2 &&
-                selectedStore?.isSubscriptionValid &&
-                (!hasVideoAds || aiRewardUnlocked)
-              ) {
-                setAiRewardUnlocked(false);
-                setAiRunGrantNonce((n) => n + 1);
-                openConsumerMenuWithAd('compare', null);
-                return;
-              }
-              openConsumerMenuWithAd('catalog', intent ?? null);
+            onSelectConsumer={() => {
+              openConsumerMenuWithAd('catalog');
             }}
             onSelectStaff={() => {
               if (!selectedStore || !selectedStore.isSubscriptionValid) return;
@@ -1479,8 +1429,6 @@ export default function App() {
             sessionId={sessionId}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
             isTrialMode={isTrialMode}
-            initialIntent={catalogIntent}
-            onClearIntent={() => setCatalogIntent(null)}
             selectedProducts={selectedProducts}
             cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
             hasVideoAds={hasVideoAds}
@@ -1634,7 +1582,7 @@ export default function App() {
           (view === 'catalog' || view === 'compare' || view === 'checkout' || view === 'rating') && (
             <div
               className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 2xl:px-12 mt-2 ${
-                view === 'catalog' && selectedProducts.length > 0 ? 'pb-28' : 'pb-8'
+                view === 'catalog' && selectedProducts.length > 0 ? 'pb-44 sm:pb-36' : 'pb-12'
               }`}
             >
               <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />
@@ -1745,17 +1693,13 @@ export default function App() {
         )}
       </div>
 
-      {/* Bottom Navigation Bar (Accessible across mobile, tablet, desktop & Smart TV) */}
+      {/* Bottom Navigation Bar (Proportional single Beranda tab; Katalog, Pencarian AI, Penilaian & Pegawai removed) */}
       {showBottomNav && (
         <nav
           aria-label={copy.navAria}
           className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-sky-200/80 shadow-[0_-8px_28px_rgba(148,163,184,0.16)] pb-[env(safe-area-inset-bottom)]"
         >
-          <div
-            className={`max-w-3xl mx-auto px-1.5 sm:px-4 h-[58px] sm:h-16 grid ${
-              isBarcodeConsumerMode ? 'grid-cols-4' : 'grid-cols-5'
-            } items-center gap-1`}
-          >
+          <div className="max-w-md mx-auto px-4 min-h-[60px] sm:min-h-[64px] py-1.5 flex items-center justify-center">
             <button
               type="button"
               onClick={() => {
@@ -1763,88 +1707,17 @@ export default function App() {
                 setIsPostOrderRatingFlow(false);
                 setView('landing');
               }}
-              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
+              className={`min-w-[144px] sm:min-w-[180px] min-h-[46px] px-6 py-1.5 rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
                 view === 'landing'
-                  ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs'
-                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold'
+                  ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs border border-sky-200'
+                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold border border-transparent'
               }`}
             >
               <Home className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
+              <span className="text-xs sm:text-sm leading-tight text-center">
                 {copy.navHome}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setCatalogIntent(null);
-                handleGuardConsumerNav('catalog');
-              }}
-              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                (view === 'catalog' && catalogIntent !== 'ai_search') ||
-                view === 'compare' ||
-                view === 'checkout'
-                  ? 'bg-[#D1FAE5] text-[#047857] font-extrabold shadow-xs'
-                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-emerald-50/70 font-semibold'
-              }`}
-            >
-              <LayoutGrid className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
-                {copy.navCatalog}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleGuardConsumerNav('catalog', 'ai_search')}
-              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                view === 'catalog' && catalogIntent === 'ai_search'
-                  ? 'bg-[#FEF3C7] text-[#92400E] font-extrabold shadow-xs'
-                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-amber-50/70 font-semibold'
-              }`}
-            >
-              <Sparkles className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
-                {copy.navAiSearch}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleGuardConsumerNav('rating')}
-              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                view === 'rating'
-                  ? 'bg-[#FFEDD5] text-[#C2410C] font-extrabold shadow-xs'
-                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-orange-50/70 font-semibold'
-              }`}
-            >
-              <Star className="w-5 h-5 shrink-0" />
-              <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
-                {copy.navRating}
-              </span>
-            </button>
-
-            {!isBarcodeConsumerMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  consumerEntryAdPlayedRef.current = false;
-                  setIsPostOrderRatingFlow(false);
-                  setView('staff');
-                }}
-                className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                  view === 'staff'
-                    ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs'
-                    : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold'
-                }`}
-              >
-                <UserCog className="w-5 h-5 shrink-0" />
-                <span className="text-[10px] sm:text-xs leading-none whitespace-nowrap">
-                  {copy.navStaff}
-                </span>
-              </button>
-            )}
           </div>
         </nav>
       )}

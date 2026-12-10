@@ -664,7 +664,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     filter === 'custom' && customDate ? copy.customDateTitle(customDate) : copy.filterTitles[filter];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 pb-8">
       {/* Filter Header (Harian / Mingguan / Bulanan / Tanggal Pilihan) */}
       <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
         <div>
@@ -772,7 +772,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <span className="text-xs font-semibold">{copy.kpiRevenueTitle}</span>
                   <ShoppingBag className="w-4 h-4 text-[#0284C7]" />
                 </div>
-                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0369A1] tabular-nums truncate">
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#0369A1] tabular-nums break-words">
                   {formatRupiah(report.brandSalesSummary.totalRevenue)}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{copy.kpiRevenueDesc}</p>
@@ -798,7 +798,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <span className="text-xs font-semibold">{copy.kpiTopBrandTitle}</span>
                   <Award className="w-4 h-4 text-amber-500" />
                 </div>
-                <p className="font-display text-xl sm:text-2xl font-bold text-[#1E293B] truncate">
+                <p className="font-display text-xl sm:text-2xl font-bold text-[#1E293B] leading-snug break-words">
                   {report.brandSalesSummary.topBrandName}
                 </p>
                 <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
@@ -856,7 +856,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <td className="py-3 px-4 font-semibold text-[#1E293B]">
                                 {row.brand}
                               </td>
-                              <td className="py-3 px-4 text-xs text-[#475569] max-w-xs truncate">
+                              <td className="py-3 px-4 text-xs text-[#475569] max-w-sm leading-relaxed break-words">
                                 {topSkuSummary}
                               </td>
                               <td className="py-3 px-4 text-right font-mono tabular-nums text-[#475569]">
@@ -1018,7 +1018,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="py-2.5 flex items-center justify-between gap-3 text-sm"
                       >
                         <div className="min-w-0">
-                          <p className="font-semibold text-[#1E293B] truncate">{item.name}</p>
+                          <p className="font-semibold text-[#1E293B] break-words">{item.name}</p>
                           <p className="text-xs text-slate-500">{item.brand}</p>
                         </div>
                         <span className="font-mono font-bold text-[#0369A1] tabular-nums shrink-0">
@@ -1047,7 +1047,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         key={idx}
                         className="py-2.5 flex items-center justify-between gap-3 text-sm"
                       >
-                        <span className="font-medium text-[#1E293B] truncate">
+                        <span className="font-medium text-[#1E293B] break-words">
                           &ldquo;{item.queryText}&rdquo;
                         </span>
                         <span className="font-mono text-xs text-amber-800 font-semibold tabular-nums shrink-0">

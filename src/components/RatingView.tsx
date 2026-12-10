@@ -160,7 +160,7 @@ export const RatingView: React.FC<RatingViewProps> = ({
   };
 
   return (
-    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 py-6 sm:py-12 2xl:py-16">
+    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-6 sm:pt-12 2xl:pt-16 pb-12">
       {!isPostOrderFlow && (
         <div className="mb-5 sm:mb-6 animate-pastel-enter">
           <button
@@ -205,7 +205,7 @@ export const RatingView: React.FC<RatingViewProps> = ({
           </div>
         ) : (
           <div>
-            <p className="text-sm font-bold text-[#0369A1] mb-2">
+            <p className="text-sm font-bold text-[#0369A1] mb-2 px-8">
               {copy.headerSub.replace('{{store}}', storeName)}
             </p>
             <h1

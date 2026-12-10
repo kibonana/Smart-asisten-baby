@@ -617,13 +617,15 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
               .filter((p) => {
                 if ((p.store_id ?? p.storeId) !== sid || p.isActive === false) return false;
                 const q = cleanQ.toLowerCase();
+                const catName = (CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
                 return (
                   p.name.toLowerCase().includes(q) ||
                   p.brand.toLowerCase().includes(q) ||
                   p.variant.toLowerCase().includes(q) ||
                   p.description.toLowerCase().includes(q) ||
                   p.benefits.toLowerCase().includes(q) ||
-                  p.barcode.toLowerCase().includes(q)
+                  p.barcode.toLowerCase().includes(q) ||
+                  catName.includes(q)
                 );
               })
               .map((p) => normalizeProductEntity(p, sid))

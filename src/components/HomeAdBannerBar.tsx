@@ -110,9 +110,9 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners, store
           )}
 
           {currentBanner.brandName && (
-            <div className="pointer-events-none absolute left-3 top-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/65 backdrop-blur-md text-[11px] font-bold text-white border border-white/20 max-w-[70%]">
+            <div className="pointer-events-none absolute left-3 top-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/65 backdrop-blur-md text-[11px] font-bold text-white border border-white/20 max-w-[calc(100%-1.5rem)]">
               <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
-              <span className="truncate">{currentBanner.brandName}</span>
+              <span className="break-words">{currentBanner.brandName}</span>
             </div>
           )}
 

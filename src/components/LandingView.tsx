@@ -14,35 +14,20 @@ import { buildStoreQrUrl } from '../config/appUrl';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
 import {
-  CompareScaleBadgeIcon,
-  MagicWandStarIcon,
   NurseryBabyAvatar,
   NurseryCornerDecorations,
-  PandaCharacterBadge,
   PastelBagHeartIcon,
-  StarCharacterBadge,
-  StoryBookHeartIcon,
   WavingHandHeartIcon,
 } from './MockupIcons';
 import { useI18n } from '../i18n/I18nContext';
 import { TrialInfoBadge } from './TrialInfoBadge';
-
-export type BerandaFeatureIntent = 'compare' | 'recommend' | 'info' | 'ai_search';
-
-const QUICK_FEATURES_TITLE: Record<string, string> = {
-  id: 'Asisten Pintar Konsumen',
-  zh: '顾客智能导购功能',
-  en: 'Smart Customer Tools',
-  pt: 'Ferramentas Inteligentes',
-  ms: 'Alat Pintar Pengguna',
-};
 
 interface LandingViewProps {
   selectedStore: StorePublicInfo | null;
   homeAds: HomeAdsPayload;
   isBarcodeConsumerMode?: boolean;
   isTrialMode?: boolean;
-  onSelectConsumer: (intent?: BerandaFeatureIntent) => void;
+  onSelectConsumer: () => void;
   onSelectStaff: () => void;
 }
 
@@ -54,7 +39,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSelectConsumer,
   onSelectStaff,
 }) => {
-  const { language, t, tr } = useI18n();
+  const { t, tr } = useI18n();
   const isPriorityLockedByTrial = Boolean(isTrialMode || selectedStore?.isTrial);
   const isBarcodeUnlocked = Boolean(
     !isPriorityLockedByTrial &&
@@ -154,7 +139,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
     }
   };
 
-  const handleConsumerClick = (intent?: BerandaFeatureIntent) => {
+  const handleConsumerClick = () => {
     if (!selectedStore) {
       setBlockedWarning(t('landing.blockedNotice'));
       return;
@@ -166,7 +151,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       return;
     }
     setBlockedWarning('');
-    onSelectConsumer(intent);
+    onSelectConsumer();
   };
 
   const handleStaffClick = () => {
@@ -188,7 +173,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   const replaceHeroBabyImage = false;
 
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-8 lg:py-10 2xl:py-12 space-y-6 lg:space-y-8 overflow-x-clip">
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-8 lg:pt-10 2xl:pt-12 pb-16 sm:pb-20 space-y-6 lg:space-y-8 overflow-x-clip">
       {/* MAIN HERO SECTION */}
       <section
         className={`grid grid-cols-1 gap-6 lg:gap-8 2xl:gap-10 items-stretch ${
@@ -211,7 +196,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 <div className="flex items-center gap-3.5 min-w-0">
                   <NurseryBabyAvatar className="w-14 h-14 sm:w-16 sm:h-16 shrink-0" />
                     <div className="min-w-0">
-                    <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-tight truncate">
+                    <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-snug break-words">
                       {isBarcodeConsumerMode && selectedStore?.name
                         ? selectedStore.name
                         : 'Smart Baby Assistant'}
@@ -259,7 +244,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={() => handleConsumerClick()}
+                      onClick={handleConsumerClick}
                       className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
                         selectedStore?.isSubscriptionValid
                           ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
@@ -373,7 +358,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                               {!isBarcodeUnlocked && `(${t('landing.priorityLocked')})`}
                             </span>
                             <span
-                              className={`block text-[11px] sm:text-xs leading-snug line-clamp-1 ${
+                              className={`block text-[11px] sm:text-xs leading-snug break-words ${
                                 isBarcodeUnlocked ? 'text-[#475569]' : 'text-slate-500'
                               }`}
                             >
@@ -407,98 +392,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     )}
                   </div>
                 )}
-              </div>
-
-              {/* QUICK CONSUMER AI SHORTCUTS */}
-              <div className="pt-4 border-t border-sky-100 animate-pastel-enter stagger-4">
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-2.5">
-                  {QUICK_FEATURES_TITLE[language] || QUICK_FEATURES_TITLE.id}
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                  <div className="relative h-full">
-                    <button
-                      type="button"
-                      onClick={() => handleConsumerClick('compare')}
-                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#F0F9FF] to-[#E0F2FE] hover:from-[#E0F2FE] hover:to-[#BAE6FD]/75 border border-sky-200 hover:border-sky-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
-                        <CompareScaleBadgeIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
-                        <PandaCharacterBadge className="hidden sm:block w-7 h-7 shrink-0 group-hover:rotate-6 transition-transform" />
-                      </div>
-                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
-                          {t('landing.feature1Title')}
-                        </span>
-                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
-                          {t('landing.feature1Desc')}
-                        </span>
-                      </div>
-                    </button>
-                    <TrialInfoBadge
-                      enabled={isPriorityLockedByTrial}
-                      featureKey="compare"
-                      positionClass="top-2 right-2"
-                    />
-                  </div>
-
-                  <div className="relative h-full">
-                    <button
-                      type="button"
-                      onClick={() => handleConsumerClick('recommend')}
-                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#FFFDF2] to-[#FEF3C7] hover:from-[#FEF9C3] hover:to-[#FDE68A]/85 border border-amber-200 hover:border-amber-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
-                        <MagicWandStarIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
-                        <StarCharacterBadge
-                          variant="yellow"
-                          className="hidden sm:block w-7 h-7 shrink-0 group-hover:rotate-6 transition-transform"
-                        />
-                      </div>
-                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
-                          {t('landing.feature2Title')}
-                        </span>
-                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
-                          {t('landing.feature2Desc')}
-                        </span>
-                      </div>
-                    </button>
-                    <TrialInfoBadge
-                      enabled={isPriorityLockedByTrial}
-                      featureKey="recommend"
-                      positionClass="top-2 right-2"
-                    />
-                  </div>
-
-                  <div className="relative h-full">
-                    <button
-                      type="button"
-                      onClick={() => handleConsumerClick('info')}
-                      className="btn-pastel-spring group w-full h-full min-h-[64px] sm:min-h-[104px] p-3 sm:p-3.5 rounded-2xl bg-gradient-to-br from-[#F0FDF4] to-[#D1FAE5] hover:from-[#DCFCE7] hover:to-[#A7F3D0]/80 border border-emerald-200 hover:border-emerald-300 shadow-xs flex sm:flex-col items-center sm:items-start justify-between gap-2.5 text-left cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between w-auto sm:w-full gap-2 shrink-0">
-                        <StoryBookHeartIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 group-hover:scale-105 transition-transform" />
-                        <StarCharacterBadge
-                          variant="lavender"
-                          className="hidden sm:block w-7 h-7 shrink-0 group-hover:-rotate-6 transition-transform"
-                        />
-                      </div>
-                      <div className="flex-1 sm:flex-none min-w-0 pr-5 sm:pr-0">
-                        <span className="block font-display text-sm font-extrabold text-[#1E293B] leading-snug">
-                          {t('landing.feature3Title')}
-                        </span>
-                        <span className="block text-[11px] font-medium text-[#475569] mt-0.5 leading-snug line-clamp-2">
-                          {t('landing.feature3Desc')}
-                        </span>
-                      </div>
-                    </button>
-                    <TrialInfoBadge
-                      enabled={isPriorityLockedByTrial}
-                      featureKey="info"
-                      positionClass="top-2 right-2"
-                    />
-                  </div>
-                </div>
               </div>
             </div>
           </div>

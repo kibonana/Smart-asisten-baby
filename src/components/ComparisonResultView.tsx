@@ -487,7 +487,7 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
   const recommendedProduct = selectedProducts.find((p) => p.id === result?.recommendedProductId);
 
   return (
-    <main className="w-full max-w-6xl 2xl:max-w-[1520px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-8 space-y-6">
+    <main className="w-full max-w-6xl 2xl:max-w-[1520px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-8 pb-12 space-y-6">
       {/* Header Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-enter">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 min-w-0">
@@ -537,10 +537,10 @@ export const ComparisonResultView: React.FC<ComparisonResultViewProps> = ({
               className="w-20 h-20 rounded-2xl shrink-0 border border-sky-100"
             />
             <div className="min-w-0 flex-1">
-              <p className="text-xs text-[#475569] truncate">
+              <p className="text-xs text-[#475569] break-words leading-snug">
                 {product.brand} · {product.sizeVolume}
               </p>
-              <h2 className="font-display font-bold text-[#1E293B] text-sm sm:text-base truncate">
+              <h2 className="font-display font-bold text-[#1E293B] text-sm sm:text-base leading-snug break-words mt-0.5">
                 {product.name}
               </h2>
               <p className="font-mono font-bold text-[#0369A1] text-base tabular-nums mt-0.5">

@@ -2,14 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Film,
   Home,
-  Info,
+  Package,
   PackageCheck,
   Search,
   ShoppingBag,
   Sparkles,
   Star,
+  Tag,
   X,
 } from 'lucide-react';
 import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
@@ -27,8 +30,7 @@ import type {
   StoreCategoryRecord,
   StorePublicInfo,
 } from '../types';
-import type { BerandaFeatureIntent } from './LandingView';
-import { CategoryIconBadge, CatalogCardDecorations, TierBadgeIcon } from './MockupIcons';
+import { TierBadgeIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
 import { TrialInfoBadge } from './TrialInfoBadge';
 
@@ -37,8 +39,6 @@ interface ConsumerCatalogViewProps {
   sessionId: string;
   isBarcodeConsumerMode?: boolean;
   isTrialMode?: boolean;
-  initialIntent?: BerandaFeatureIntent | null;
-  onClearIntent?: () => void;
   selectedProducts: ProductRecord[];
   cartCount: number;
   hasVideoAds?: boolean;
@@ -51,6 +51,10 @@ interface ConsumerCatalogViewProps {
   onOpenRating: () => void;
   onBackHome: () => void;
 }
+
+type CatalogMenuMode = 'home' | 'search' | 'brand' | 'product';
+
+const SKU_PER_PAGE = 6; // 3 SKUs per row x max 2 rows
 
 const CATALOG_COPY: Record<
   AppLanguage,
@@ -83,11 +87,6 @@ const CATALOG_COPY: Record<
     searchBtn: string;
     cartSummaryBtn: string;
     rateBtn: string;
-    intentCompare: string;
-    intentRecommend: string;
-    intentInfo: string;
-    intentSearch: string;
-    closeGuideAria: string;
     catListAria: string;
     noCategoryTitle: string;
     noCategoryDesc: string;
@@ -148,6 +147,29 @@ const CATALOG_COPY: Record<
     useOneTimeAi: string;
     watchAdAiHint: string;
     oneTimeAiReadyHint: string;
+    // New 3-menu & pagination copy
+    menuSearchTitle: string;
+    menuSearchSubtitle: string;
+    menuSearchInputPlaceholder: string;
+    menuBrandTitle: string;
+    menuBrandSubtitle: string;
+    menuProductTitle: string;
+    menuProductSubtitle: string;
+    backToCatalogMenu: string;
+    backToCategories: string;
+    backToBrandList: string;
+    pickCategoryForBrand: string;
+    pickCategoryForProduct: string;
+    brandCountSku: string;
+    brandStartingFrom: string;
+    allProductsInCatHeading: string;
+    allProductsInCatDesc: string;
+    skuPageInfo: string;
+    prevPageAria: string;
+    nextPageAria: string;
+    prevShort: string;
+    nextShort: string;
+    tierFilterLabel: string;
   }
 > = {
   id: {
@@ -163,48 +185,43 @@ const CATALOG_COPY: Record<
     reviewSaved: 'Ulasan Anda berhasil disimpan untuk produk ini.',
     reviewSaveFail: 'Gagal menyimpan ulasan produk.',
     otherBrand: 'Lainnya',
-    outOfStock: 'Stok Habis',
+    outOfStock: 'Habis',
     stockCount: 'Stok {{qty}}',
-    defaultDesc: 'Informasi lengkap & komposisi tersedia di detail produk.',
-    viewInfoBtn: 'Lihat Informasi & Komposisi',
-    selectedForCompare: 'Dipilih untuk Dibandingkan',
-    maxThreeProducts: 'Maksimal 3 Produk',
-    selectToCompare: 'Pilih untuk Dibandingkan',
-    buyBtn: 'Beli',
+    defaultDesc: 'Lihat detail produk untuk info bahan dan aturan pakai lengkap.',
+    viewInfoBtn: 'Detail',
+    selectedForCompare: 'Dipilih',
+    maxThreeProducts: 'Maks. 3',
+    selectToCompare: 'Bandingkan',
+    buyBtn: '+ Keranjang',
     allCategoriesBtn: 'Semua Kategori',
     homeBtn: 'Beranda',
     searchHeadingPrefix: 'Hasil Pencarian:',
-    catalogHeading: 'Katalog Produk Bayi & Ibu',
-    showingBrand: 'Menampilkan brand {{brand}}',
-    categorySubtitle: 'Pilih brand atau lihat produk dari harga ekonomis hingga premium',
-    defaultSubtitle: 'Pilih kategori produk atau cari merek favorit Anda',
-    searchPlaceholder: 'Cari susu, popok, botol, merek...',
-    searchAria: 'Cari produk bayi',
+    catalogHeading: 'Katalog Produk',
+    showingBrand: 'Brand {{brand}}',
+    categorySubtitle: 'Pilih kategori produk yang ingin Anda lihat',
+    defaultSubtitle: 'Pilih menu Pencarian, Brand, atau Produk di bawah ini',
+    searchPlaceholder: 'Cari nama produk, merek, kategori, barcode...',
+    searchAria: 'Cari nama produk, merek, kategori, atau barcode',
     searchBtn: 'Cari',
-    cartSummaryBtn: 'Rincian Belanja ({{count}})',
+    cartSummaryBtn: 'Keranjang ({{count}})',
     rateBtn: 'Beri Penilaian',
-    intentCompare: 'Mode Bandingkan Produk: Pilih kategori di bawah, lalu centang 2–3 produk untuk dibandingkan otomatis oleh AI.',
-    intentRecommend: 'Mode Rekomendasi AI: Buka kategori produk untuk melihat pilihan Gold (Ekonomis), Platinum, hingga Premium, lalu jalankan perbandingan AI.',
-    intentInfo: 'Mode Informasi Lengkap: Pilih kategori atau cari produk, lalu ketuk tombol "Informasi & Komposisi" untuk melihat detail bahan dan anjuran usia.',
-    intentSearch: 'Mode Pencarian AI: Ketik nama produk, keluhan/kebutuhan bayi, atau merek di kolom pencarian di atas untuk menemukan produk paling tepat.',
-    closeGuideAria: 'Tutup panduan',
     catListAria: 'Daftar Kategori Produk',
-    noCategoryTitle: 'Belum Ada Kategori Produk Tersedia',
+    noCategoryTitle: 'Belum Ada Produk Tersedia',
     noCategoryDesc: 'Saat ini belum ada produk dengan stok tersedia di katalog toko. Silakan kembali ke Beranda atau hubungi pegawai toko.',
     backHomeBtn: 'Kembali ke Beranda',
     catCountProducts: '{{count}} Produk',
     viewCatalog: 'Lihat Katalog',
     openCategoryBtn: 'Buka Kategori →',
-    brandListHeading: 'Daftar Brand di {{cat}}',
-    brandListDesc: 'Ketuk nama brand di bawah untuk melihat produk dari merek pilihan Anda.',
+    brandListHeading: 'Daftar Brand · {{cat}}',
+    brandListDesc: 'Klik salah satu brand di bawah untuk melihat daftar produknya.',
     brandCountSummary: '{{brands}} Brand · {{products}} Produk',
     allBrandsBtn: 'Semua Brand',
-    aiTierTitle: 'Kelompok Harga AI:',
-    aiTierDesc: 'Pengelompokan Gold, Platinum, dan Premium membantu Anda membandingkan kelas harga produk secara cepat sesuai anggaran keluarga.',
+    aiTierTitle: 'Kelompok Harga:',
+    aiTierDesc: 'Pilih Gold, Platinum, atau Premium di atas untuk menyaring produk kategori ini.',
     notFoundTitle: 'Produk tidak ditemukan',
-    notFoundDesc: 'Coba gunakan kata kunci lain atau pilih salah satu kategori produk yang tersedia.',
-    seeAllCatBtn: 'Lihat Semua Kategori',
-    noFilterMatchTitle: 'Tidak ada produk pada filter ini',
+    notFoundDesc: 'Coba ketik kata kunci lain atau kembali ke Menu Katalog.',
+    seeAllCatBtn: 'Kembali ke Menu Katalog',
+    noFilterMatchTitle: 'Tidak ada produk pada pilihan ini',
     showAllCategoryProducts: 'Tampilkan Semua Produk Kategori Ini',
     backToListAria: 'Kembali ke daftar produk',
     backShort: 'Kembali',
@@ -248,6 +265,28 @@ const CATALOG_COPY: Record<
     useOneTimeAi: 'GUNAKAN 1X FITUR AI',
     watchAdAiHint: 'Tonton 1 video iklan (tanpa skip) untuk membuka 1x Fitur AI',
     oneTimeAiReadyHint: '1x Fitur AI sudah terbuka · klik tombol untuk memakai sekarang',
+    menuSearchTitle: 'Pencarian',
+    menuSearchSubtitle: 'Ketik nama produk, merek, kategori, atau barcode',
+    menuSearchInputPlaceholder: 'Ketik nama produk, merek, kategori, atau barcode...',
+    menuBrandTitle: 'Brand',
+    menuBrandSubtitle: 'Pilih kategori lalu pilih brand favorit',
+    menuProductTitle: 'Produk',
+    menuProductSubtitle: 'Pilih kategori & filter Gold, Platinum, Premium',
+    backToCatalogMenu: 'Menu Katalog',
+    backToCategories: 'Daftar Kategori',
+    backToBrandList: 'Daftar Brand',
+    pickCategoryForBrand: 'Pilih Kategori Produk (Menu Brand)',
+    pickCategoryForProduct: 'Pilih Kategori Produk (Menu Produk)',
+    brandCountSku: '{{count}} SKU',
+    brandStartingFrom: 'Mulai {{price}}',
+    allProductsInCatHeading: 'Semua Produk · {{cat}}',
+    allProductsInCatDesc: 'Menampilkan seluruh produk {{cat}} dari semua brand',
+    skuPageInfo: 'Halaman {{page}} / {{total}} ({{count}} produk)',
+    prevPageAria: 'Halaman sebelumnya',
+    nextPageAria: 'Halaman berikutnya',
+    prevShort: 'Sebelumnya',
+    nextShort: 'Berikutnya',
+    tierFilterLabel: 'Filter Kelas Produk:',
   },
   zh: {
     tierMeta: {
@@ -262,47 +301,42 @@ const CATALOG_COPY: Record<
     reviewSaved: '您的商品评价已成功保存。',
     reviewSaveFail: '保存商品评价失败。',
     otherBrand: '其他',
-    outOfStock: '已售罄',
+    outOfStock: '售罄',
     stockCount: '库存 {{qty}}',
     defaultDesc: '完整成分与规格请查看商品详情。',
-    viewInfoBtn: '查看成分与详情',
-    selectedForCompare: '已选入对比',
-    maxThreeProducts: '最多选 3 件',
-    selectToCompare: '选择加入对比',
-    buyBtn: '购买',
+    viewInfoBtn: '详情',
+    selectedForCompare: '已选',
+    maxThreeProducts: '最多3',
+    selectToCompare: '对比',
+    buyBtn: '+ 购物袋',
     allCategoriesBtn: '全部分类',
     homeBtn: '首页',
     searchHeadingPrefix: '搜索结果：',
-    catalogHeading: '母婴商品目录',
-    showingBrand: '正在筛选品牌：{{brand}}',
-    categorySubtitle: '按品牌或从经济到高端价位挑选合适商品',
-    defaultSubtitle: '选择商品分类或搜索您喜爱的品牌',
-    searchPlaceholder: '搜索奶粉、纸尿裤、奶瓶、品牌...',
-    searchAria: '搜索母婴商品',
+    catalogHeading: '商品目录',
+    showingBrand: '品牌 {{brand}}',
+    categorySubtitle: '请选择要浏览的商品分类',
+    defaultSubtitle: '请选择下方搜索、品牌或商品分类',
+    searchPlaceholder: '输入商品名称...',
+    searchAria: '输入商品名称',
     searchBtn: '搜索',
-    cartSummaryBtn: '购物清单 ({{count}})',
+    cartSummaryBtn: '购物袋 ({{count}})',
     rateBtn: '去评分',
-    intentCompare: '商品对比模式：请先选择下方分类，再勾选 2–3 件商品让 AI 自动对比。',
-    intentRecommend: 'AI 推荐模式：打开分类查看 Gold、Platinum 至 Premium 价位后运行 AI 对比。',
-    intentInfo: '详尽信息模式：打开分类或搜索商品，点击“查看成分与详情”了解配方与适龄提示。',
-    intentSearch: 'AI 搜索模式：在上方输入商品名、宝宝症状或品牌，快速精准匹配。',
-    closeGuideAria: '关闭提示',
     catListAria: '商品分类列表',
-    noCategoryTitle: '暂无可用商品分类',
+    noCategoryTitle: '暂无可用商品',
     noCategoryDesc: '当前门店暂无现货商品。请返回首页或联系门店工作人员。',
     backHomeBtn: '返回首页',
-    catCountProducts: '{{count}} 件商品',
+    catCountProducts: '{{count}} 件',
     viewCatalog: '浏览目录',
     openCategoryBtn: '进入分类 →',
-    brandListHeading: '{{cat}} 品牌列表',
-    brandListDesc: '轻触下方品牌名称筛选对应商品。',
+    brandListHeading: '品牌列表 · {{cat}}',
+    brandListDesc: '点击下方品牌查看该品牌下的商品。',
     brandCountSummary: '{{brands}} 个品牌 · {{products}} 件商品',
     allBrandsBtn: '全部品牌',
-    aiTierTitle: 'AI 价格分档：',
-    aiTierDesc: 'Gold、Platinum 与 Premium 分档帮助您按家庭预算快速对比商品价位。',
+    aiTierTitle: '价格分档：',
+    aiTierDesc: '可在上方选择 Gold、Platinum 或 Premium 进行筛选。',
     notFoundTitle: '未找到相关商品',
-    notFoundDesc: '请尝试其他关键词或选择下方商品分类。',
-    seeAllCatBtn: '查看全部分类',
+    notFoundDesc: '请尝试其他关键词或返回目录菜单。',
+    seeAllCatBtn: '返回目录菜单',
     noFilterMatchTitle: '该筛选条件下暂无商品',
     showAllCategoryProducts: '显示本分类全部商品',
     backToListAria: '返回商品列表',
@@ -347,6 +381,28 @@ const CATALOG_COPY: Record<
     useOneTimeAi: '使用 1 次 AI 功能',
     watchAdAiHint: '完整观看 1 个不可跳过广告即可解锁 1 次 AI 功能',
     oneTimeAiReadyHint: '1 次 AI 功能已解锁，点击按钮立即使用',
+    menuSearchTitle: '搜索',
+    menuSearchSubtitle: '输入商品名称直接查找',
+    menuSearchInputPlaceholder: '输入商品名称...',
+    menuBrandTitle: '品牌',
+    menuBrandSubtitle: '先选分类再挑选心仪品牌',
+    menuProductTitle: '商品',
+    menuProductSubtitle: '按分类浏览并筛选 Gold / Platinum / Premium',
+    backToCatalogMenu: '目录菜单',
+    backToCategories: '分类列表',
+    backToBrandList: '品牌列表',
+    pickCategoryForBrand: '选择商品分类（品牌）',
+    pickCategoryForProduct: '选择商品分类（商品）',
+    brandCountSku: '{{count}} 款',
+    brandStartingFrom: '{{price}} 起',
+    allProductsInCatHeading: '全部商品 · {{cat}}',
+    allProductsInCatDesc: '展示 {{cat}} 分类下所有品牌的商品',
+    skuPageInfo: '第 {{page}} / {{total}} 页（共 {{count}} 件）',
+    prevPageAria: '上一页',
+    nextPageAria: '下一页',
+    prevShort: '上一页',
+    nextShort: '下一页',
+    tierFilterLabel: '筛选档位：',
   },
   en: {
     tierMeta: {
@@ -361,47 +417,42 @@ const CATALOG_COPY: Record<
     reviewSaved: 'Your review has been saved for this product.',
     reviewSaveFail: 'Failed to save product review.',
     otherBrand: 'Other',
-    outOfStock: 'Out of Stock',
+    outOfStock: 'Out',
     stockCount: 'Stock {{qty}}',
     defaultDesc: 'Full details & ingredients are available inside product details.',
-    viewInfoBtn: 'View Details & Ingredients',
-    selectedForCompare: 'Selected for Comparison',
-    maxThreeProducts: 'Max 3 Products',
-    selectToCompare: 'Select to Compare',
-    buyBtn: 'Buy',
+    viewInfoBtn: 'Details',
+    selectedForCompare: 'Picked',
+    maxThreeProducts: 'Max 3',
+    selectToCompare: 'Compare',
+    buyBtn: '+ Cart',
     allCategoriesBtn: 'All Categories',
     homeBtn: 'Home',
     searchHeadingPrefix: 'Search Results:',
-    catalogHeading: 'Baby & Mom Product Catalog',
-    showingBrand: 'Showing brand {{brand}}',
-    categorySubtitle: 'Choose a brand or browse from budget-friendly to premium tiers',
-    defaultSubtitle: 'Pick a product category or search your favorite brand',
-    searchPlaceholder: 'Search formula, diapers, bottles, brands...',
-    searchAria: 'Search baby products',
+    catalogHeading: 'Product Catalog',
+    showingBrand: 'Brand {{brand}}',
+    categorySubtitle: 'Choose a category to explore',
+    defaultSubtitle: 'Choose Search, Brand, or Product below',
+    searchPlaceholder: 'Type product name...',
+    searchAria: 'Type product name',
     searchBtn: 'Search',
-    cartSummaryBtn: 'Order Summary ({{count}})',
+    cartSummaryBtn: 'Cart ({{count}})',
     rateBtn: 'Rate App',
-    intentCompare: 'Compare Mode: Pick a category below, then check 2–3 products for automatic AI comparison.',
-    intentRecommend: 'AI Recommendation Mode: Open a category to explore Gold, Platinum & Premium tiers, then compare with AI.',
-    intentInfo: 'Full Info Mode: Open a category or search products, then tap "View Details & Ingredients" for specs & age tips.',
-    intentSearch: 'AI Search Mode: Type a product name, baby concern, or brand above to find the best match.',
-    closeGuideAria: 'Close guide',
     catListAria: 'Product Categories',
-    noCategoryTitle: 'No Product Categories Available Yet',
+    noCategoryTitle: 'No Products Available Yet',
     noCategoryDesc: 'There are currently no in-stock products in this store catalog. Return Home or ask store staff.',
     backHomeBtn: 'Back to Home',
-    catCountProducts: '{{count}} Products',
+    catCountProducts: '{{count}} Items',
     viewCatalog: 'View Catalog',
     openCategoryBtn: 'Open Category →',
-    brandListHeading: 'Brands in {{cat}}',
-    brandListDesc: 'Tap any brand below to filter products from your preferred maker.',
+    brandListHeading: 'Brands · {{cat}}',
+    brandListDesc: 'Tap any brand below to view its products.',
     brandCountSummary: '{{brands}} Brands · {{products}} Products',
     allBrandsBtn: 'All Brands',
-    aiTierTitle: 'AI Price Tiers:',
-    aiTierDesc: 'Gold, Platinum, and Premium tiers help you quickly compare options against your family budget.',
+    aiTierTitle: 'Price Tiers:',
+    aiTierDesc: 'Filter this category by Gold, Platinum, or Premium at the top.',
     notFoundTitle: 'No products found',
-    notFoundDesc: 'Try another keyword or choose one of the available categories.',
-    seeAllCatBtn: 'See All Categories',
+    notFoundDesc: 'Try another keyword or return to the Catalog Menu.',
+    seeAllCatBtn: 'Back to Catalog Menu',
     noFilterMatchTitle: 'No products match this filter',
     showAllCategoryProducts: 'Show All Products in This Category',
     backToListAria: 'Back to product list',
@@ -446,6 +497,28 @@ const CATALOG_COPY: Record<
     useOneTimeAi: 'USE 1X AI FEATURE',
     watchAdAiHint: 'Watch 1 unskippable video ad to unlock 1x AI usage',
     oneTimeAiReadyHint: '1x AI feature is unlocked · tap button to run now',
+    menuSearchTitle: 'Search',
+    menuSearchSubtitle: 'Type a product name to search directly',
+    menuSearchInputPlaceholder: 'Type product name...',
+    menuBrandTitle: 'Brand',
+    menuBrandSubtitle: 'Choose a category then pick a brand',
+    menuProductTitle: 'Products',
+    menuProductSubtitle: 'Choose a category & filter Gold, Platinum, Premium',
+    backToCatalogMenu: 'Catalog Menu',
+    backToCategories: 'Categories',
+    backToBrandList: 'Brand List',
+    pickCategoryForBrand: 'Select Category (Brands)',
+    pickCategoryForProduct: 'Select Category (Products)',
+    brandCountSku: '{{count}} SKUs',
+    brandStartingFrom: 'From {{price}}',
+    allProductsInCatHeading: 'All Products · {{cat}}',
+    allProductsInCatDesc: 'Showing all {{cat}} products from every brand',
+    skuPageInfo: 'Page {{page}} / {{total}} ({{count}} items)',
+    prevPageAria: 'Previous page',
+    nextPageAria: 'Next page',
+    prevShort: 'Prev',
+    nextShort: 'Next',
+    tierFilterLabel: 'Filter Tier:',
   },
   pt: {
     tierMeta: {
@@ -460,47 +533,42 @@ const CATALOG_COPY: Record<
     reviewSaved: 'Sua avaliação foi salva para este produto.',
     reviewSaveFail: 'Falha ao salvar avaliação.',
     otherBrand: 'Outros',
-    outOfStock: 'Sem Estoque',
-    stockCount: 'Estoque {{qty}}',
+    outOfStock: 'Esgotado',
+    stockCount: 'Est. {{qty}}',
     defaultDesc: 'Informações completas e composição nos detalhes do produto.',
-    viewInfoBtn: 'Ver Informações e Composição',
-    selectedForCompare: 'Selecionado para Comparar',
-    maxThreeProducts: 'Máximo 3 Produtos',
-    selectToCompare: 'Selecionar para Comparar',
-    buyBtn: 'Comprar',
+    viewInfoBtn: 'Detalhes',
+    selectedForCompare: 'Escolhido',
+    maxThreeProducts: 'Máx. 3',
+    selectToCompare: 'Comparar',
+    buyBtn: '+ Carrinho',
     allCategoriesBtn: 'Todas as Categorias',
     homeBtn: 'Início',
     searchHeadingPrefix: 'Resultados:',
-    catalogHeading: 'Catálogo Bebê & Mamãe',
-    showingBrand: 'Exibindo marca {{brand}}',
-    categorySubtitle: 'Escolha uma marca ou navegue do econômico ao premium',
-    defaultSubtitle: 'Escolha uma categoria ou pesquise sua marca favorita',
-    searchPlaceholder: 'Buscar fórmula, fraldas, mamadeiras...',
-    searchAria: 'Buscar produtos de bebê',
+    catalogHeading: 'Catálogo de Produtos',
+    showingBrand: 'Marca {{brand}}',
+    categorySubtitle: 'Escolha uma categoria para visualizar',
+    defaultSubtitle: 'Escolha Busca, Marca ou Produto abaixo',
+    searchPlaceholder: 'Digite o nome do produto...',
+    searchAria: 'Digite o nome do produto',
     searchBtn: 'Buscar',
-    cartSummaryBtn: 'Resumo ({{count}})',
+    cartSummaryBtn: 'Carrinho ({{count}})',
     rateBtn: 'Avaliar App',
-    intentCompare: 'Modo Comparação: Escolha uma categoria abaixo e marque 2–3 produtos para a IA comparar.',
-    intentRecommend: 'Modo Recomendação IA: Abra uma categoria para ver Gold, Platinum e Premium e comparar com IA.',
-    intentInfo: 'Modo Info Completa: Abra um produto e toque em "Ver Informações e Composição".',
-    intentSearch: 'Modo Busca IA: Digite o produto, necessidade do bebê ou marca acima.',
-    closeGuideAria: 'Fechar guia',
     catListAria: 'Lista de Categorias',
-    noCategoryTitle: 'Nenhuma Categoria Disponível',
+    noCategoryTitle: 'Nenhum Produto Disponível',
     noCategoryDesc: 'Ainda não há produtos em estoque nesta loja. Volte ao Início ou fale com a equipe.',
     backHomeBtn: 'Voltar ao Início',
-    catCountProducts: '{{count}} Produtos',
+    catCountProducts: '{{count}} Itens',
     viewCatalog: 'Ver Catálogo',
     openCategoryBtn: 'Abrir Categoria →',
-    brandListHeading: 'Marcas em {{cat}}',
-    brandListDesc: 'Toque em uma marca abaixo para filtrar os produtos.',
+    brandListHeading: 'Marcas · {{cat}}',
+    brandListDesc: 'Toque em uma marca abaixo para ver os produtos.',
     brandCountSummary: '{{brands}} Marcas · {{products}} Produtos',
     allBrandsBtn: 'Todas as Marcas',
-    aiTierTitle: 'Faixas de Preço IA:',
-    aiTierDesc: 'As faixas Gold, Platinum e Premium ajudam a comparar rapidamente conforme seu orçamento.',
+    aiTierTitle: 'Faixas de Preço:',
+    aiTierDesc: 'Filtre por Gold, Platinum ou Premium no topo.',
     notFoundTitle: 'Produto não encontrado',
-    notFoundDesc: 'Tente outra palavra-chave ou escolha uma das categorias disponíveis.',
-    seeAllCatBtn: 'Ver Todas as Categorias',
+    notFoundDesc: 'Tente outra palavra-chave ou volte ao Menu do Catálogo.',
+    seeAllCatBtn: 'Voltar ao Menu do Catálogo',
     noFilterMatchTitle: 'Nenhum produto neste filtro',
     showAllCategoryProducts: 'Mostrar Todos desta Categoria',
     backToListAria: 'Voltar à lista',
@@ -545,6 +613,28 @@ const CATALOG_COPY: Record<
     useOneTimeAi: 'USAR 1X RECURSO IA',
     watchAdAiHint: 'Assista 1 anúncio em vídeo sem pular para liberar 1x IA',
     oneTimeAiReadyHint: '1x IA liberado · toque no botão para usar agora',
+    menuSearchTitle: 'Busca',
+    menuSearchSubtitle: 'Digite o nome do produto para buscar',
+    menuSearchInputPlaceholder: 'Digite o nome do produto...',
+    menuBrandTitle: 'Marca',
+    menuBrandSubtitle: 'Escolha a categoria e depois a marca',
+    menuProductTitle: 'Produtos',
+    menuProductSubtitle: 'Escolha a categoria e filtre Gold, Platinum, Premium',
+    backToCatalogMenu: 'Menu Catálogo',
+    backToCategories: 'Categorias',
+    backToBrandList: 'Lista de Marcas',
+    pickCategoryForBrand: 'Escolher Categoria (Marcas)',
+    pickCategoryForProduct: 'Escolher Categoria (Produtos)',
+    brandCountSku: '{{count}} SKUs',
+    brandStartingFrom: 'A partir {{price}}',
+    allProductsInCatHeading: 'Todos Produtos · {{cat}}',
+    allProductsInCatDesc: 'Mostrando todos os produtos de {{cat}} de todas as marcas',
+    skuPageInfo: 'Página {{page}} / {{total}} ({{count}} itens)',
+    prevPageAria: 'Página anterior',
+    nextPageAria: 'Próxima página',
+    prevShort: 'Anterior',
+    nextShort: 'Próxima',
+    tierFilterLabel: 'Filtrar Faixa:',
   },
   ms: {
     tierMeta: {
@@ -559,47 +649,42 @@ const CATALOG_COPY: Record<
     reviewSaved: 'Ulasan anda berjaya disimpan untuk produk ini.',
     reviewSaveFail: 'Gagal menyimpan ulasan produk.',
     otherBrand: 'Lain-lain',
-    outOfStock: 'Stok Habis',
+    outOfStock: 'Habis',
     stockCount: 'Stok {{qty}}',
     defaultDesc: 'Maklumat lengkap & komposisi tersedia di butiran produk.',
-    viewInfoBtn: 'Lihat Maklumat & Komposisi',
-    selectedForCompare: 'Dipilih untuk Dibandingkan',
-    maxThreeProducts: 'Maksimum 3 Produk',
-    selectToCompare: 'Pilih untuk Dibandingkan',
-    buyBtn: 'Beli',
+    viewInfoBtn: 'Butiran',
+    selectedForCompare: 'Dipilih',
+    maxThreeProducts: 'Maks. 3',
+    selectToCompare: 'Bandingkan',
+    buyBtn: '+ Troli',
     allCategoriesBtn: 'Semua Kategori',
     homeBtn: 'Utama',
     searchHeadingPrefix: 'Hasil Carian:',
-    catalogHeading: 'Katalog Produk Bayi & Ibu',
-    showingBrand: 'Memaparkan jenama {{brand}}',
-    categorySubtitle: 'Pilih jenama atau lihat produk daripada harga jimat hingga premium',
-    defaultSubtitle: 'Pilih kategori produk atau cari jenama kegemaran anda',
-    searchPlaceholder: 'Cari susu, lampin, botol, jenama...',
-    searchAria: 'Cari produk bayi',
+    catalogHeading: 'Katalog Produk',
+    showingBrand: 'Jenama {{brand}}',
+    categorySubtitle: 'Pilih kategori produk untuk dilihat',
+    defaultSubtitle: 'Pilih menu Carian, Jenama, atau Produk di bawah',
+    searchPlaceholder: 'Taip nama produk...',
+    searchAria: 'Taip nama produk',
     searchBtn: 'Cari',
-    cartSummaryBtn: 'Ringkasan Belian ({{count}})',
+    cartSummaryBtn: 'Troli ({{count}})',
     rateBtn: 'Beri Penilaian',
-    intentCompare: 'Mod Bandingkan Produk: Pilih kategori di bawah, kemudian tanda 2–3 produk untuk dibandingkan oleh AI.',
-    intentRecommend: 'Mod Cadangan AI: Buka kategori untuk melihat pilihan Gold, Platinum hingga Premium dan bandingkan dengan AI.',
-    intentInfo: 'Mod Maklumat Lengkap: Buka kategori atau cari produk, kemudian ketuk "Lihat Maklumat & Komposisi".',
-    intentSearch: 'Mod Carian AI: Taip nama produk, keperluan bayi, atau jenama di atas untuk carian pantas.',
-    closeGuideAria: 'Tutup panduan',
     catListAria: 'Senarai Kategori Produk',
-    noCategoryTitle: 'Belum Ada Kategori Produk Tersedia',
+    noCategoryTitle: 'Belum Ada Produk Tersedia',
     noCategoryDesc: 'Buat masa ini tiada produk berstok di katalog kedai. Sila kembali ke Utama atau hubungi kakitangan.',
     backHomeBtn: 'Kembali ke Utama',
-    catCountProducts: '{{count}} Produk',
+    catCountProducts: '{{count}} Item',
     viewCatalog: 'Lihat Katalog',
     openCategoryBtn: 'Buka Kategori →',
-    brandListHeading: 'Senarai Jenama di {{cat}}',
-    brandListDesc: 'Ketuk nama jenama di bawah untuk melihat produk pilihan anda.',
+    brandListHeading: 'Senarai Jenama · {{cat}}',
+    brandListDesc: 'Ketuk nama jenama di bawah untuk melihat produk.',
     brandCountSummary: '{{brands}} Jenama · {{products}} Produk',
     allBrandsBtn: 'Semua Jenama',
-    aiTierTitle: 'Kumpulan Harga AI:',
-    aiTierDesc: 'Pengelompokan Gold, Platinum dan Premium membantu anda membandingkan kelas harga mengikut bajet keluarga.',
+    aiTierTitle: 'Kumpulan Harga:',
+    aiTierDesc: 'Pilih Gold, Platinum, atau Premium di bahagian atas untuk menapis.',
     notFoundTitle: 'Produk tidak ditemui',
-    notFoundDesc: 'Cuba kata kunci lain atau pilih salah satu kategori produk yang tersedia.',
-    seeAllCatBtn: 'Lihat Semua Kategori',
+    notFoundDesc: 'Cuba kata kunci lain atau kembali ke Menu Katalog.',
+    seeAllCatBtn: 'Kembali ke Menu Katalog',
     noFilterMatchTitle: 'Tiada produk pada penapis ini',
     showAllCategoryProducts: 'Papar Semua Produk Kategori Ini',
     backToListAria: 'Kembali ke senarai produk',
@@ -644,6 +729,28 @@ const CATALOG_COPY: Record<
     useOneTimeAi: 'GUNAKAN 1X CIRI AI',
     watchAdAiHint: 'Tonton 1 iklan video tanpa langkau untuk buka 1x Ciri AI',
     oneTimeAiReadyHint: '1x Ciri AI telah dibuka · tekan butang untuk guna sekarang',
+    menuSearchTitle: 'Carian',
+    menuSearchSubtitle: 'Taip nama produk untuk cari terus',
+    menuSearchInputPlaceholder: 'Taip nama produk...',
+    menuBrandTitle: 'Jenama',
+    menuBrandSubtitle: 'Pilih kategori kemudian pilih jenama',
+    menuProductTitle: 'Produk',
+    menuProductSubtitle: 'Pilih kategori & tapis Gold, Platinum, Premium',
+    backToCatalogMenu: 'Menu Katalog',
+    backToCategories: 'Senarai Kategori',
+    backToBrandList: 'Senarai Jenama',
+    pickCategoryForBrand: 'Pilih Kategori Produk (Jenama)',
+    pickCategoryForProduct: 'Pilih Kategori Produk (Produk)',
+    brandCountSku: '{{count}} SKU',
+    brandStartingFrom: 'Dari {{price}}',
+    allProductsInCatHeading: 'Semua Produk · {{cat}}',
+    allProductsInCatDesc: 'Memaparkan semua produk {{cat}} daripada semua jenama',
+    skuPageInfo: 'Halaman {{page}} / {{total}} ({{count}} produk)',
+    prevPageAria: 'Halaman sebelumnya',
+    nextPageAria: 'Halaman berikutnya',
+    prevShort: 'Sebelumnya',
+    nextShort: 'Berikutnya',
+    tierFilterLabel: 'Tapis Kelas Produk:',
   },
 };
 
@@ -664,102 +771,56 @@ function formatDiscountSummary(
 const PASTEL_CARD_THEMES = [
   {
     border: 'border-sky-200 hover:border-sky-300',
-    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
-    badgeBorder: 'border-sky-200',
+    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
   },
   {
     border: 'border-amber-200 hover:border-amber-300',
-    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
-    badgeBorder: 'border-amber-200',
+    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
   },
   {
     border: 'border-emerald-200 hover:border-emerald-300',
-    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
-    badgeBorder: 'border-emerald-200',
+    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
   },
   {
     border: 'border-orange-200 hover:border-orange-300',
-    shadow: 'shadow-[0_12px_32px_rgba(148,163,184,0.16)]',
-    badgeBorder: 'border-orange-200',
+    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
   },
 ];
 
-interface RotatingCategoryVisualProps {
-  categorySlug: CategorySlug;
-  fallbackUrl: string;
-  photos: string[];
-  alt: string;
+function withFallbackTiers(list: ProductRecord[]): ProductRecord[] {
+  if (list.length === 0) return [];
+  const sorted = [...list].sort((a, b) => a.storePrice - b.storePrice || a.id - b.id);
+  const min = sorted[0].storePrice;
+  const max = sorted[sorted.length - 1].storePrice;
+  const span = max - min;
+
+  const tierMap = new Map<number, PriceTier>();
+  sorted.forEach((item, idx) => {
+    let tier = item.aiPriceTier ?? item.priceTier;
+    if (!tier) {
+      if (span <= 0) {
+        tier = 'PLATINUM';
+      } else {
+        const ratio = idx / Math.max(1, sorted.length - 1);
+        if (ratio <= 0.34) tier = 'GOLD';
+        else if (ratio <= 0.67) tier = 'PLATINUM';
+        else tier = 'PREMIUM';
+      }
+    }
+    tierMap.set(item.id, tier);
+  });
+
+  return list.map((item) => ({
+    ...item,
+    priceTier: item.priceTier ?? tierMap.get(item.id),
+  }));
 }
-
-const RotatingCategoryVisual: React.FC<RotatingCategoryVisualProps> = ({
-  categorySlug,
-  fallbackUrl,
-  photos,
-  alt,
-}) => {
-  const [activeIndex, setActiveIndex] = useState(0);
-
-  useEffect(() => {
-    setActiveIndex(0);
-    if (photos.length <= 1) return;
-    const timer = window.setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % photos.length);
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [photos]);
-
-  if (photos.length === 0) {
-    return (
-      <ProductVisual
-        categorySlug={categorySlug}
-        photoUrl={fallbackUrl}
-        alt={alt}
-        className="w-full h-full"
-      />
-    );
-  }
-
-  if (photos.length === 1) {
-    return (
-      <div className="relative w-full h-full overflow-hidden bg-[#F4F8FD]">
-        <img
-          src={photos[0]}
-          alt={alt}
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="relative w-full h-full overflow-hidden bg-[#F4F8FD]">
-      {photos.map((photoUrl, idx) => {
-        const isActive = idx === activeIndex % photos.length;
-        return (
-          <img
-            key={`${categorySlug}-slide-${idx}`}
-            src={photoUrl}
-            alt={isActive ? alt : ''}
-            aria-hidden={!isActive}
-            referrerPolicy="no-referrer"
-            className={`absolute inset-0 w-full h-full object-cover transition-[opacity,transform] duration-700 ease-out will-change-transform ${
-              isActive ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.04]'
-            }`}
-          />
-        );
-      })}
-    </div>
-  );
-};
 
 export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   store,
   sessionId,
   isBarcodeConsumerMode = false,
   isTrialMode = false,
-  initialIntent = null,
-  onClearIntent,
   selectedProducts,
   cartCount,
   hasVideoAds = false,
@@ -772,23 +833,26 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   onOpenRating,
   onBackHome,
 }) => {
-  const { language, getCategoryName, getCategorySubtitle, tr } = useI18n();
+  const { language, getCategoryName, tr } = useI18n();
   const copy = CATALOG_COPY[language] || CATALOG_COPY.id;
   const trialBadgeEnabled = Boolean(isTrialMode || store.isTrial);
+
+  // 3-Menu Catalog Navigation: 'home' | 'search' | 'brand' | 'product'
+  const [menuMode, setMenuMode] = useState<CatalogMenuMode>('home');
   const [activeCategory, setActiveCategory] = useState<CategorySlug | null>(null);
   const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
   const [searchInput, setSearchInput] = useState('');
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
+  const [tierFilter, setTierFilter] = useState<'ALL' | PriceTier>('ALL');
+  const [skuPage, setSkuPage] = useState<number>(1);
+
+  const [allShowcaseProducts, setAllShowcaseProducts] = useState<ProductRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [visibleCategories, setVisibleCategories] = useState<StoreCategoryRecord[]>([]);
-  const [categoryPhotosMap, setCategoryPhotosMap] = useState<Map<CategorySlug, string[]>>(
-    () => new Map()
-  );
   const [showcaseLoading, setShowcaseLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [detailProduct, setDetailProduct] = useState<ProductRecord | null>(null);
-  const [tierFilter, setTierFilter] = useState<'ALL' | PriceTier>('ALL');
 
   // Product reviews bound strictly to store_id + product_id (zero AI calls)
   const [productReviews, setProductReviews] = useState<ProductReviewRecord[]>([]);
@@ -805,17 +869,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (initialIntent === 'ai_search') {
-      setActiveCategory(null);
-      setActiveSearchQuery('');
-      const timer = window.setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 160);
-      return () => window.clearTimeout(timer);
-    }
-  }, [initialIntent]);
-
-  useEffect(() => {
     const onSync = (ev: Event) => {
       const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
       if (!detail || detail.storeId !== store.id) return;
@@ -827,24 +880,35 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return () => window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
   }, [store.id]);
 
+  // Reset pagination whenever filters/views change
+  useEffect(() => {
+    setSkuPage(1);
+  }, [menuMode, activeCategory, selectedBrand, tierFilter, activeSearchQuery, searchInput]);
+
   const selectedIds = new Set(selectedProducts.map((p) => p.id));
 
-  // Load consumer-visible categories (strictly categories with active product & stock > 0 on store_id)
+  // Load store categories and in-stock storefront products immediately on mount
   useEffect(() => {
     let cancelled = false;
     const loadCatalogShowcase = async () => {
       setShowcaseLoading(true);
+      setErrorMsg('');
       try {
         const catalogPayload = await dataRepository.listCategoriesForConsumer(store.id, {
           preferServer: true,
         });
         if (!cancelled) {
           setVisibleCategories(catalogPayload.categories);
-          setCategoryPhotosMap(catalogPayload.photosMap);
+          const inStock = catalogPayload.products.filter(
+            (p) => p.isActive !== false && p.stockQty > 0
+          );
+          setAllShowcaseProducts(withFallbackTiers(inStock));
         }
-      } catch {
+      } catch (err: any) {
         if (!cancelled) {
           setVisibleCategories([]);
+          setAllShowcaseProducts([]);
+          setErrorMsg(err?.message ? tr(err.message) : copy.loadFail);
         }
       } finally {
         if (!cancelled) {
@@ -853,13 +917,11 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       }
     };
 
-    if (!activeCategory && !activeSearchQuery) {
-      loadCatalogShowcase();
-    }
+    void loadCatalogShowcase();
     return () => {
       cancelled = true;
     };
-  }, [store.id, isBarcodeConsumerMode, activeCategory, activeSearchQuery, syncNonce]);
+  }, [store.id, isBarcodeConsumerMode, syncNonce, tr, copy.loadFail]);
 
   // Load reviews for the opened product detail modal purely from dataRepository
   useEffect(() => {
@@ -905,7 +967,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
   useEffect(() => {
     if (!activeCategory && !activeSearchQuery) {
-      setProducts([]);
+      setProducts(allShowcaseProducts);
+      setLoading(false);
       return;
     }
 
@@ -920,7 +983,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             sessionId,
           });
           if (!cancelled) {
-            setProducts(results);
+            setProducts(withFallbackTiers(results.filter((p) => p.isActive !== false && p.stockQty > 0)));
           }
         } else if (activeCategory) {
           const list = await dataRepository.listProductsByCategory(store.id, activeCategory, {
@@ -928,7 +991,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             sessionId,
           });
           if (!cancelled) {
-            setProducts(list);
+            setProducts(withFallbackTiers(list.filter((p) => p.isActive !== false && p.stockQty > 0)));
           }
         }
       } catch (err: any) {
@@ -942,11 +1005,21 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       }
     };
 
-    loadProducts();
+    void loadProducts();
     return () => {
       cancelled = true;
     };
-  }, [store.id, activeCategory, activeSearchQuery, sessionId, isBarcodeConsumerMode, syncNonce]);
+  }, [store.id, activeCategory, activeSearchQuery, sessionId, isBarcodeConsumerMode, syncNonce, allShowcaseProducts, tr, copy.loadFail]);
+
+  const handleOpenMenu = (mode: CatalogMenuMode) => {
+    setMenuMode(mode);
+    setActiveCategory(null);
+    setSelectedBrand('ALL');
+    setTierFilter('ALL');
+    setActiveSearchQuery('');
+    setSearchInput('');
+    setSkuPage(1);
+  };
 
   const handleSelectCategory = (slug: CategorySlug) => {
     setActiveSearchQuery('');
@@ -954,16 +1027,34 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     setSelectedBrand('ALL');
     setTierFilter('ALL');
     setActiveCategory(slug);
+    setSkuPage(1);
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchInput.trim();
-    if (!q) return;
+    if (!q) {
+      setActiveSearchQuery('');
+      if (menuMode === 'search') {
+        setMenuMode('home');
+      }
+      return;
+    }
+    setMenuMode('search');
     setActiveCategory(null);
     setSelectedBrand('ALL');
     setTierFilter('ALL');
     setActiveSearchQuery(q);
+    setSkuPage(1);
+  };
+
+  const handleClearSearch = () => {
+    setSearchInput('');
+    setActiveSearchQuery('');
+    if (menuMode === 'search') {
+      setMenuMode('home');
+    }
+    setSkuPage(1);
   };
 
   const handleOpenDetail = (product: ProductRecord) => {
@@ -1009,24 +1100,124 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     }
   };
 
-  const handleBackToCategories = () => {
+  const handleResetToHomeMenu = () => {
+    setMenuMode('home');
     setActiveCategory(null);
     setSelectedBrand('ALL');
     setActiveSearchQuery('');
     setSearchInput('');
     setTierFilter('ALL');
+    setSkuPage(1);
   };
 
-  const brandsInCategory = useMemo(() => extractBrandsFromProducts(products), [products]);
+  const hasSearchTerm = Boolean(searchInput.trim() || activeSearchQuery);
+  const isHomeMenuView = menuMode === 'home' && !hasSearchTerm;
 
-  const filteredCategoryProducts = useMemo(() => {
-    if (selectedBrand === 'ALL') return products;
-    const target = selectedBrand.toLowerCase();
-    return products.filter(
-      (p) => ((p.brand || '').trim() || copy.otherBrand).toLowerCase() === target
-    );
-  }, [products, selectedBrand, copy.otherBrand]);
+  // Map category slug -> representative product photo (used when static category image isn't defined)
+  const categoryPhotoMap = useMemo(() => {
+    const map = new Map<CategorySlug, string>();
+    for (const item of allShowcaseProducts) {
+      if (!map.has(item.categorySlug) && item.primaryPhotoUrl?.trim()) {
+        map.set(item.categorySlug, item.primaryPhotoUrl.trim());
+      }
+    }
+    return map;
+  }, [allShowcaseProducts]);
 
+  // Base products for active view (search results or selected category)
+  const baseShowcaseProducts = useMemo(() => {
+    if (hasSearchTerm) {
+      const source = activeSearchQuery ? products : allShowcaseProducts;
+      const q = (activeSearchQuery || searchInput).trim().toLowerCase();
+      if (!q) return source;
+      return source.filter((p) => {
+        const catName = getCategoryName(p.categorySlug, CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.brand.toLowerCase().includes(q) ||
+          (p.variant || '').toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q) ||
+          (p.barcode || '').toLowerCase().includes(q) ||
+          catName.includes(q)
+        );
+      });
+    }
+    if (activeCategory) {
+      return products.filter((p) => p.categorySlug === activeCategory);
+    }
+    return allShowcaseProducts;
+  }, [hasSearchTerm, activeSearchQuery, searchInput, activeCategory, products, allShowcaseProducts, getCategoryName]);
+
+  // Enriched brand cards for the selected category in Brand flow
+  const brandCardsInCategory = useMemo(() => {
+    if (!activeCategory) return [];
+    const brands = extractBrandsFromProducts(baseShowcaseProducts);
+    return brands.map((b) => {
+      const matching = baseShowcaseProducts.filter(
+        (p) => ((p.brand || '').trim() || copy.otherBrand).toLowerCase() === b.key
+      );
+      const samplePhoto = matching.find((p) => p.primaryPhotoUrl?.trim())?.primaryPhotoUrl?.trim();
+      const minPrice = matching.reduce(
+        (minVal, p) => (p.storePrice < minVal ? p.storePrice : minVal),
+        matching[0]?.storePrice ?? 0
+      );
+      return {
+        ...b,
+        samplePhotoUrl: samplePhoto,
+        minPrice,
+      };
+    });
+  }, [activeCategory, baseShowcaseProducts, copy.otherBrand]);
+
+  // Tier thumbnails & counts for the active category in Product flow
+  const tierFilterOptions = useMemo(() => {
+    const tiers: Array<{ key: 'ALL' | PriceTier; label: string }> = [
+      { key: 'ALL', label: copy.tierNames.ALL },
+      { key: 'GOLD', label: copy.tierNames.GOLD },
+      { key: 'PLATINUM', label: copy.tierNames.PLATINUM },
+      { key: 'PREMIUM', label: copy.tierNames.PREMIUM },
+    ];
+    return tiers.map((t) => {
+      const matching =
+        t.key === 'ALL'
+          ? baseShowcaseProducts
+          : baseShowcaseProducts.filter((p) => (p.aiPriceTier ?? p.priceTier) === t.key);
+      const photoUrl =
+        matching.find((p) => p.primaryPhotoUrl?.trim())?.primaryPhotoUrl?.trim() ||
+        (activeCategory ? categoryPhotoMap.get(activeCategory) : undefined);
+      return {
+        key: t.key,
+        label: t.label,
+        count: matching.length,
+        photoUrl,
+      };
+    });
+  }, [baseShowcaseProducts, activeCategory, categoryPhotoMap, copy.tierNames]);
+
+  // Final filtered SKUs for display
+  const displayedProducts = useMemo(() => {
+    return baseShowcaseProducts.filter((p) => {
+      if (!hasSearchTerm && menuMode === 'brand' && selectedBrand !== 'ALL') {
+        const brandKey = ((p.brand || '').trim() || copy.otherBrand).toLowerCase();
+        if (brandKey !== selectedBrand.toLowerCase()) return false;
+      }
+      if (!hasSearchTerm && menuMode === 'product' && tierFilter !== 'ALL') {
+        const t = p.aiPriceTier ?? p.priceTier;
+        if (t !== tierFilter) return false;
+      }
+      return true;
+    });
+  }, [baseShowcaseProducts, hasSearchTerm, menuMode, selectedBrand, tierFilter, copy.otherBrand]);
+
+  // 3 SKUs per row, maximum 2 rows = 6 SKUs per page
+  const totalSkuPages = Math.max(1, Math.ceil(displayedProducts.length / SKU_PER_PAGE));
+  const safeSkuPage = Math.min(skuPage, totalSkuPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safeSkuPage - 1) * SKU_PER_PAGE;
+    return displayedProducts.slice(start, start + SKU_PER_PAGE);
+  }, [displayedProducts, safeSkuPage]);
+
+  // Compact 3-column SKU card (zero truncation, zero overlaps, clean thumbnails)
   const renderProductCard = (product: ProductRecord, cardIdx = 0) => {
     const isSelected = selectedIds.has(product.id);
     const maxReached = !isSelected && selectedProducts.length >= 3;
@@ -1036,305 +1227,507 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     const theme = PASTEL_CARD_THEMES[cardIdx % PASTEL_CARD_THEMES.length];
 
     return (
-      <div key={product.id} className={`relative animate-pastel-enter stagger-${(cardIdx % 6) + 1}`}>
-        <CatalogCardDecorations variant={cardIdx} />
-
-        <article
-          className={`relative z-10 h-full flex flex-col justify-between bg-white rounded-3xl border transition-all duration-200 overflow-hidden ${
-            isSelected
-              ? 'border-[#FCD34D] ring-4 ring-[#BAE6FD]/70 shadow-[0_18px_40px_rgba(56,189,248,0.22)]'
-              : `${theme.border} ${theme.shadow}`
-          }`}
-        >
-        <TrialInfoBadge
-          enabled={trialBadgeEnabled}
-          featureKey="catalog_detail"
-          positionClass="top-3 right-3"
-        />
-        <div>
-          <div className="p-2.5 sm:p-3 pb-0">
-            <div className="relative rounded-2xl overflow-hidden border border-sky-100 bg-[#F0F9FF]">
+      <article
+        key={product.id}
+        className={`relative h-full flex flex-col justify-between bg-white rounded-2xl sm:rounded-3xl border transition-all duration-200 overflow-hidden animate-pastel-enter ${
+          isSelected
+            ? 'border-[#FCD34D] ring-2 sm:ring-4 ring-[#BAE6FD]/70 shadow-[0_14px_30px_rgba(56,189,248,0.22)]'
+            : `${theme.border} ${theme.shadow}`
+        }`}
+      >
+        <div className="flex-1 flex flex-col">
+          {/* Small clear SKU image */}
+          <div className="p-1.5 sm:p-2.5 pb-0">
+            <div className="relative rounded-xl sm:rounded-2xl overflow-hidden border border-sky-100 bg-[#F8FAFC]">
               <ProductVisual
                 categorySlug={product.categorySlug}
                 photoUrl={product.primaryPhotoUrl}
                 alt={`${product.brand} ${product.name}`}
-                className="w-full aspect-[4/3]"
+                fit="contain"
+                className="w-full h-20 sm:h-32 lg:h-36"
               />
-              <span
-                className={`absolute top-2.5 left-2.5 z-10 w-10 h-10 rounded-full bg-white/95 border ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
-              >
-                <CategoryIconBadge slug={product.categorySlug} className="w-5 h-5" />
-              </span>
             </div>
           </div>
 
-          <div className="px-5 pt-4 pb-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#475569] truncate">
-                <span>{product.brand}</span>
-                {product.sizeVolume ? (
-                  <>
-                    <span className="mx-1.5" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>{product.sizeVolume}</span>
-                  </>
-                ) : null}
+          {/* Unclipped SKU typography */}
+          <div className="px-2 sm:px-4 pt-2 sm:pt-3 pb-2 space-y-1 sm:space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <p className="text-[10px] sm:text-xs font-semibold text-[#0284C7] break-words leading-snug">
+                {product.brand}
+                {product.sizeVolume ? ` · ${product.sizeVolume}` : ''}
               </p>
               {effectiveTier && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0369A1] shrink-0">
-                  <TierBadgeIcon tier={effectiveTier} className="w-3.5 h-3.5" />
-                  {effectiveTier}
+                <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold text-[#0369A1] shrink-0">
+                  <TierBadgeIcon tier={effectiveTier} className="w-3 h-3 shrink-0" />
+                  <span>{effectiveTier}</span>
                 </span>
               )}
             </div>
 
-            <div>
-              <h3 className="font-display text-lg sm:text-xl 2xl:text-[22px] font-extrabold text-[#1E293B] leading-snug">
-                {product.name}
-              </h3>
-              {(product.variant || product.ageRecommendation) && (
-                <p className="text-xs text-[#475569] mt-0.5 truncate">
-                  {[product.variant, product.ageRecommendation].filter(Boolean).join(' · ')}
-                </p>
-              )}
-            </div>
+            <h3 className="font-display text-[11px] sm:text-sm lg:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+              {product.name}
+            </h3>
 
-            <div className="pt-1 flex items-end justify-between gap-2">
-              <div>
+            {product.variant && (
+              <p className="text-[10px] sm:text-xs text-[#475569] break-words leading-snug">
+                {product.variant}
+              </p>
+            )}
+
+            <div className="pt-0.5 flex flex-wrap items-end justify-between gap-1">
+              <div className="min-w-0">
                 {discountLabel && product.originalPrice && (
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                    <span className="font-mono text-[10px] sm:text-xs text-slate-400 line-through tabular-nums">
                       {formatRupiah(product.originalPrice)}
                     </span>
-                    <span className="text-[11px] font-bold text-rose-600">{discountLabel}</span>
+                    <span className="text-[10px] font-bold text-rose-600">{discountLabel}</span>
                   </div>
                 )}
-                <p className="font-mono text-xl 2xl:text-2xl font-bold text-[#0369A1] tabular-nums leading-none">
+                <p className="font-mono text-xs sm:text-base lg:text-lg font-extrabold text-[#0369A1] tabular-nums leading-tight break-words">
                   {formatRupiah(product.storePrice)}
                 </p>
               </div>
               <span
-                className={`text-xs font-bold shrink-0 ${
+                className={`text-[10px] sm:text-xs font-bold shrink-0 ${
                   outOfStock ? 'text-rose-600' : 'text-emerald-700'
                 }`}
               >
                 {outOfStock ? copy.outOfStock : copy.stockCount.replace('{{qty}}', String(product.stockQty))}
               </span>
             </div>
-
-            <p className="text-sm text-[#475569] line-clamp-2 leading-relaxed pt-1">
-              {product.description || product.benefits || copy.defaultDesc}
-            </p>
           </div>
         </div>
 
-        <div className="px-4 sm:px-5 pb-5 pt-3 flex flex-col gap-2.5 border-t border-sky-100 bg-[#F8FAFC]">
-          <button
-            type="button"
-            onClick={() => handleOpenDetail(product)}
-            className="w-full min-h-[44px] px-3 sm:px-4 py-2 rounded-full bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-xs sm:text-sm leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
-          >
-            {copy.viewInfoBtn}
-          </button>
-
-          <button
-            type="button"
-            disabled={maxReached || outOfStock}
-            onClick={() => onToggleSelectProduct(product)}
-            className={`w-full min-h-[44px] px-3 sm:px-4 py-2 rounded-full font-bold text-xs sm:text-sm leading-tight text-center flex items-center justify-center gap-1.5 transition-all cursor-pointer btn-pastel-spring ${
-              isSelected
-                ? 'bg-[#FEF3C7] text-[#78350F] border border-[#FCD34D] hover:bg-[#FDE68A]'
-                : outOfStock || maxReached
-                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                  : 'bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD] hover:bg-[#BAE6FD]/60'
-            }`}
-          >
-            {isSelected ? (
-              <>
-                <Check className="w-4 h-4 shrink-0" />
-                <span>{copy.selectedForCompare}</span>
-              </>
-            ) : outOfStock ? (
-              copy.outOfStock
-            ) : maxReached ? (
-              copy.maxThreeProducts
-            ) : (
-              copy.selectToCompare
-            )}
-          </button>
-
+        {/* Clean Action Footer sized safely for 3 columns on mobile & desktop */}
+        <div className="px-2 sm:px-3.5 pb-2 sm:pb-3.5 pt-2 flex flex-col gap-1.5 border-t border-sky-100 bg-[#F8FAFC]">
           <button
             type="button"
             disabled={outOfStock}
             onClick={() => onBuyProduct(product)}
-            className="w-full min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 border border-[#7DD3FC] disabled:border-slate-200 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_8px_20px_rgba(56,189,248,0.22)] disabled:shadow-none btn-pastel-spring"
+            className="w-full min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 border border-[#38BDF8] disabled:border-slate-200 text-[#0F172A] font-display font-extrabold text-[11px] sm:text-xs lg:text-sm inline-flex items-center justify-center gap-1 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_4px_12px_rgba(56,189,248,0.18)] disabled:shadow-none btn-pastel-spring"
           >
-            <ShoppingBag className="w-4 h-4 shrink-0" />
+            <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>{outOfStock ? copy.outOfStock : copy.buyBtn}</span>
           </button>
+
+          <div className="flex flex-col sm:grid sm:grid-cols-2 gap-1 sm:gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleOpenDetail(product)}
+              className="w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-[10px] sm:text-xs leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
+            >
+              {copy.viewInfoBtn}
+            </button>
+
+            <button
+              type="button"
+              disabled={maxReached || outOfStock}
+              onClick={() => onToggleSelectProduct(product)}
+              className={`w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl font-bold text-[10px] sm:text-xs leading-tight text-center flex items-center justify-center gap-1 transition-all cursor-pointer btn-pastel-spring ${
+                isSelected
+                  ? 'bg-[#FEF3C7] text-[#78350F] border border-[#FCD34D] hover:bg-[#FDE68A]'
+                  : outOfStock || maxReached
+                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                    : 'bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD] hover:bg-[#BAE6FD]/60'
+              }`}
+            >
+              {isSelected ? (
+                <>
+                  <Check className="w-3 h-3 shrink-0" />
+                  <span>{copy.selectedForCompare}</span>
+                </>
+              ) : outOfStock ? (
+                copy.outOfStock
+              ) : maxReached ? (
+                copy.maxThreeProducts
+              ) : (
+                copy.selectToCompare
+              )}
+            </button>
+          </div>
         </div>
-        </article>
+      </article>
+    );
+  };
+
+  // Renders 3-column × 2-row (max 6 SKU) paginated grid with arrow navigation
+  const renderPaginatedSkuGrid = () => {
+    if (isLoadingView) {
+      return (
+        <div className="grid grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
+          {[1, 2, 3, 4, 5, 6].map((n) => (
+            <div
+              key={n}
+              className="bg-white/90 rounded-2xl sm:rounded-3xl border border-sky-200 h-56 sm:h-72 animate-pulse"
+            />
+          ))}
+        </div>
+      );
+    }
+
+    if (errorMsg) {
+      return (
+        <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-rose-800 text-sm">
+          {errorMsg}
+        </div>
+      );
+    }
+
+    if (displayedProducts.length === 0) {
+      return (
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 sm:p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-4">
+          <p className="font-display text-lg font-extrabold text-[#1E293B]">
+            {hasSearchTerm ? copy.notFoundTitle : copy.noFilterMatchTitle}
+          </p>
+          <p className="text-sm text-[#475569] max-w-md mx-auto">{copy.notFoundDesc}</p>
+          {menuMode === 'product' && activeCategory && tierFilter !== 'ALL' ? (
+            <button
+              type="button"
+              onClick={() => setTierFilter('ALL')}
+              className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+            >
+              {copy.showAllCategoryProducts}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleResetToHomeMenu}
+              className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+            >
+              {copy.seeAllCatBtn}
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4">
+        {/* Strict 3 SKUs per row, max 2 rows (6 SKUs per page) */}
+        <div className="grid grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
+          {paginatedProducts.map((product, idx) => renderProductCard(product, idx))}
+        </div>
+
+        {/* Arrow Page Navigation when more than 6 SKUs */}
+        {displayedProducts.length > SKU_PER_PAGE && (
+          <nav
+            aria-label="Navigasi Halaman Produk"
+            className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 shadow-[0_8px_22px_rgba(148,163,184,0.14)]"
+          >
+            <button
+              type="button"
+              disabled={safeSkuPage <= 1}
+              onClick={() => setSkuPage((p) => Math.max(1, p - 1))}
+              aria-label={copy.prevPageAria}
+              className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed btn-pastel-spring"
+            >
+              <ChevronLeft className="w-4 h-4 shrink-0" />
+              <span>{copy.prevShort}</span>
+            </button>
+
+            <span className="text-xs sm:text-sm font-bold text-[#1E293B] text-center tabular-nums">
+              {copy.skuPageInfo
+                .replace('{{page}}', String(safeSkuPage))
+                .replace('{{total}}', String(totalSkuPages))
+                .replace('{{count}}', String(displayedProducts.length))}
+            </span>
+
+            <button
+              type="button"
+              disabled={safeSkuPage >= totalSkuPages}
+              onClick={() => setSkuPage((p) => Math.min(totalSkuPages, p + 1))}
+              aria-label={copy.nextPageAria}
+              className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed btn-pastel-spring"
+            >
+              <span>{copy.nextShort}</span>
+              <ChevronRight className="w-4 h-4 shrink-0" />
+            </button>
+          </nav>
+        )}
       </div>
     );
   };
 
-  const groupedByTier: Array<{ tier: PriceTier; items: ProductRecord[] }> = (
-    ['GOLD', 'PLATINUM', 'PREMIUM'] as PriceTier[]
-  )
-    .filter((tier) => tierFilter === 'ALL' || tierFilter === tier)
-    .map((tier) => ({
-      tier,
-      items: filteredCategoryProducts.filter((p) => (p.aiPriceTier ?? p.priceTier) === tier),
-    }))
-    .filter((group) => group.items.length > 0);
+  // Renders 4 categories per row (used by both Brand and Produk menus)
+  const renderCategoryGrid4Cols = (modeLabel: string) => {
+    if (showcaseLoading && visibleCategories.length === 0) {
+      return (
+        <div className="grid grid-cols-4 gap-2 sm:gap-4">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+            <div
+              key={n}
+              className="bg-white/90 rounded-2xl border border-sky-200 h-32 sm:h-40 animate-pulse"
+            />
+          ))}
+        </div>
+      );
+    }
+
+    if (visibleCategories.length === 0) {
+      return (
+        <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 sm:p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-3">
+          <p className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
+            {copy.noCategoryTitle}
+          </p>
+          <p className="text-sm text-[#475569] max-w-md mx-auto">{copy.noCategoryDesc}</p>
+          <button
+            type="button"
+            onClick={handleResetToHomeMenu}
+            className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+          >
+            {copy.backToCatalogMenu}
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <section aria-label={copy.catListAria} className="space-y-3">
+        <div className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 px-4 py-3 shadow-[0_8px_22px_rgba(148,163,184,0.12)]">
+          <h2 className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B] leading-snug">
+            {modeLabel}
+          </h2>
+        </div>
+
+        {/* Strict 4 categories per row */}
+        <div className="grid grid-cols-4 gap-2 sm:gap-4">
+          {visibleCategories.map((cat, idx) => {
+            const theme = PASTEL_CARD_THEMES[idx % PASTEL_CARD_THEMES.length];
+            const fallbackPhoto = categoryPhotoMap.get(cat.slug);
+            return (
+              <button
+                key={cat.slug}
+                type="button"
+                onClick={() => handleSelectCategory(cat.slug)}
+                className={`group flex flex-col items-center justify-between bg-white rounded-2xl sm:rounded-3xl border p-2 sm:p-3.5 text-center transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring ${theme.border} ${theme.shadow}`}
+              >
+                <div className="w-full aspect-square sm:aspect-[4/3] rounded-xl sm:rounded-2xl overflow-hidden border border-sky-100 bg-[#F8FAFC] mb-2">
+                  <ProductVisual
+                    categorySlug={cat.slug}
+                    photoUrl={fallbackPhoto}
+                    alt={getCategoryName(cat.slug, cat.name)}
+                    fit={CATEGORY_MAP[cat.slug]?.imageUrl ? 'cover' : 'contain'}
+                    className="w-full h-full"
+                  />
+                </div>
+                <div className="space-y-0.5 w-full">
+                  <p className="font-display text-[11px] sm:text-sm font-extrabold text-[#1E293B] leading-tight break-words">
+                    {getCategoryName(cat.slug, cat.name)}
+                  </p>
+                  <p className="text-[10px] sm:text-xs font-semibold text-[#0284C7] tabular-nums">
+                    {copy.catCountProducts.replace('{{count}}', String(cat.availableCount))}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+
+  const isLoadingView = showcaseLoading && allShowcaseProducts.length === 0 ? true : loading;
+
+  const currentHeading = hasSearchTerm
+    ? `${copy.searchHeadingPrefix} "${activeSearchQuery || searchInput.trim()}"`
+    : activeCategory && menuMode === 'brand' && selectedBrand !== 'ALL'
+      ? `${getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)} · ${selectedBrand}`
+      : activeCategory
+        ? getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+        : menuMode === 'brand'
+          ? copy.menuBrandTitle
+          : menuMode === 'product'
+            ? copy.menuProductTitle
+            : copy.catalogHeading;
 
   return (
     <main
-      className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-8 space-y-6 overflow-x-clip ${
-        selectedProducts.length > 0 ? 'pb-44 sm:pb-36' : 'pb-10'
+      className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 pt-4 sm:pt-6 space-y-4 sm:space-y-5 overflow-x-clip ${
+        selectedProducts.length > 0 ? 'pb-60 sm:pb-48' : 'pb-24 sm:pb-28'
       }`}
     >
-      {/* Soft Baby Pastel Header & Search Bar */}
-      <div className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
+      {/* Compact Catalog Top Header */}
+      <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-11 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
         <TrialInfoBadge
           enabled={trialBadgeEnabled}
           featureKey="catalog_search"
           positionClass="top-2.5 right-2.5"
         />
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={activeCategory || activeSearchQuery ? handleBackToCategories : onBackHome}
-            aria-label={activeCategory || activeSearchQuery ? copy.allCategoriesBtn : copy.homeBtn}
-            className="min-h-[44px] sm:min-h-[46px] px-3.5 sm:px-4 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring"
-          >
-            {activeCategory || activeSearchQuery ? (
-              <>
-                <ArrowLeft className="w-4 h-4" />
-                {copy.allCategoriesBtn}
-              </>
-            ) : (
-              <>
-                <Home className="w-4 h-4" />
-                {copy.homeBtn}
-              </>
-            )}
-          </button>
 
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {activeCategory && (
-              <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#E0F2FE] border border-[#BAE6FD] flex items-center justify-center shrink-0">
-                <CategoryIconBadge slug={activeCategory} className="w-5 h-5" />
-              </span>
-            )}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBackHome}
+              aria-label={copy.homeBtn}
+              className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring"
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span>{copy.homeBtn}</span>
+            </button>
+
             <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B] truncate">
-                {activeSearchQuery
-                  ? `${copy.searchHeadingPrefix} "${activeSearchQuery}"`
+              <h1 className="font-display text-lg sm:text-2xl font-extrabold text-[#1E293B] leading-snug break-words">
+                {currentHeading}
+              </h1>
+              <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                {store.name} ·{' '}
+                {isHomeMenuView
+                  ? copy.defaultSubtitle
                   : activeCategory
                     ? getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
-                    : copy.catalogHeading}
-              </h1>
-              <p className="text-xs sm:text-sm text-[#475569] truncate">
-                {store.name} ·{' '}
-                {activeCategory
-                  ? selectedBrand !== 'ALL'
-                    ? copy.showingBrand.replace('{{brand}}', selectedBrand)
-                    : copy.categorySubtitle
-                  : copy.defaultSubtitle}
+                    : copy.categorySubtitle}
               </p>
             </div>
           </div>
-        </div>
 
-        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 shrink-0 min-w-0">
-          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 flex-1 w-full sm:w-72 xl:w-80 2xl:w-96 min-w-0">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={copy.searchPlaceholder}
-                aria-label={copy.searchAria}
-                className="w-full min-h-[46px] pl-10 pr-3 sm:pr-4 py-2 rounded-full bg-[#F8FAFC] border border-sky-200 text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="min-h-[46px] px-4 sm:px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#7DD3FC] text-[#1E293B] text-sm font-display font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(56,189,248,0.22)] btn-pastel-spring"
-            >
-              {copy.searchBtn}
-            </button>
-          </form>
-
-          {cartCount > 0 && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenCheckout}
-              className="min-h-[46px] px-4 py-2 rounded-full bg-gradient-to-r from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border border-[#6EE7B7] text-[#064E3B] text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs btn-pastel-spring"
+              onClick={() => {
+                if (cartCount > 0) onOpenCheckout();
+              }}
+              disabled={cartCount === 0}
+              className={`min-h-[44px] px-4 sm:px-5 py-2 rounded-full border text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0 btn-pastel-spring ${
+                cartCount > 0
+                  ? 'bg-gradient-to-r from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border-[#34D399] text-[#064E3B] cursor-pointer shadow-sm'
+                  : 'bg-[#F8FAFC] border-sky-200 text-slate-500 cursor-not-allowed'
+              }`}
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              {copy.cartSummaryBtn.replace('{{count}}', String(cartCount))}
+              <span>{copy.cartSummaryBtn.replace('{{count}}', String(cartCount))}</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={onOpenRating}
-            className="min-h-[46px] px-5 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-sm font-display font-extrabold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(251,191,36,0.22)] btn-pastel-spring"
-          >
-            <Star className="w-4 h-4 text-[#B45309] fill-[#F59E0B]" />
-            {copy.rateBtn}
-          </button>
-        </div>
-      </div>
-
-      {/* Contextual helper strip when opened via Beranda or Bottom Nav */}
-      {initialIntent && (
-        <div
-          className={`rounded-3xl border px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm shadow-xs animate-pastel-enter ${
-            initialIntent === 'compare'
-              ? 'bg-[#E0F2FE]/90 border-[#BAE6FD] text-[#0C4A6E]'
-              : initialIntent === 'recommend' || initialIntent === 'ai_search'
-                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#78350F]'
-                : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
-          }`}
-        >
-          <p className="font-semibold leading-snug">
-            {initialIntent === 'compare' && copy.intentCompare}
-            {initialIntent === 'recommend' && copy.intentRecommend}
-            {initialIntent === 'info' && copy.intentInfo}
-            {initialIntent === 'ai_search' && copy.intentSearch}
-          </p>
-          {onClearIntent && (
             <button
               type="button"
-              onClick={onClearIntent}
-              aria-label={copy.closeGuideAria}
-              className="w-9 h-9 rounded-full hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
+              onClick={onOpenRating}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(251,191,36,0.22)] btn-pastel-spring"
             >
-              <X className="w-4 h-4" />
+              <Star className="w-4 h-4 text-[#B45309] fill-[#F59E0B] shrink-0" />
+              <span>{copy.rateBtn}</span>
             </button>
-          )}
+          </div>
         </div>
-      )}
 
-      {/* B.1 STRUCTURED CATEGORY GRID WITH SOFT PASTEL CARDS & SMOOTH 2-SECOND ROTATION */}
-      {!activeCategory && !activeSearchQuery && (
-        <section aria-label={copy.catListAria} className="space-y-4">
-          {showcaseLoading && visibleCategories.length === 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 sm:gap-7">
-              {[1, 2, 3, 4].map((n) => (
-                <div
-                  key={n}
-                  className="bg-white/90 rounded-3xl border border-sky-200 h-[340px] animate-pulse"
-                />
-              ))}
+        {/* Sub-navigation bar only when inside a menu or searching */}
+        {!isHomeMenuView && (
+          <div className="mt-3.5 pt-3.5 border-t border-sky-100 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetToHomeMenu}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-[#F8FAFC] hover:bg-sky-50 border border-sky-200 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>{copy.backToCatalogMenu}</span>
+              </button>
+
+              {!hasSearchTerm && activeCategory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCategory(null);
+                    setSelectedBrand('ALL');
+                    setTierFilter('ALL');
+                    setSkuPage(1);
+                  }}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>{copy.backToCategories}</span>
+                </button>
+              )}
+
+              {!hasSearchTerm && menuMode === 'brand' && activeCategory && selectedBrand !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedBrand('ALL');
+                    setSkuPage(1);
+                  }}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#92400E] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>{copy.backToBrandList}</span>
+                </button>
+              )}
             </div>
-          ) : visibleCategories.length === 0 ? (
+
+            <div className="flex flex-wrap items-center gap-2">
+              <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+                <div className="relative min-w-[170px] sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSearchInput(val);
+                      if (!val.trim() && activeSearchQuery) {
+                        setActiveSearchQuery('');
+                      }
+                    }}
+                    placeholder={copy.searchPlaceholder}
+                    aria-label={copy.searchAria}
+                    className="w-full min-h-[40px] pl-9 pr-8 py-1.5 rounded-full bg-[#F8FAFC] border border-sky-200 text-xs sm:text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
+                  />
+                  {(searchInput || activeSearchQuery) && (
+                    <button
+                      type="button"
+                      onClick={handleClearSearch}
+                      aria-label="Reset"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-sky-100 text-slate-400 hover:text-[#1E293B] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-[#BAE6FD] hover:bg-[#7DD3FC] border border-[#38BDF8] text-[#0F172A] text-xs font-extrabold cursor-pointer shrink-0"
+                >
+                  {copy.searchBtn}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => handleOpenMenu('brand')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                  !hasSearchTerm && menuMode === 'brand'
+                    ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5 shrink-0" />
+                <span>{copy.menuBrandTitle}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenMenu('product')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                  !hasSearchTerm && menuMode === 'product'
+                    ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5 shrink-0" />
+                <span>{copy.menuProductTitle}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* VIEW 1: TAMPILAN AWAL KATALOG — HANYA 3 MENU UTAMA                    */}
+      {/* 1. Pencarian | 2. Brand | 3. Produk                                   */}
+      {/* ===================================================================== */}
+      {isHomeMenuView && (
+        <section aria-label={copy.catalogHeading} className="space-y-4">
+          {allShowcaseProducts.length === 0 && !showcaseLoading ? (
             <div className="bg-white/95 rounded-3xl border border-sky-200 p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-3 animate-pastel-enter">
               <p className="font-display text-xl font-extrabold text-[#1E293B]">
                 {copy.noCategoryTitle}
@@ -1349,267 +1742,324 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 sm:gap-7">
-              {visibleCategories.map((cat, idx) => {
-                const catPhotos = categoryPhotosMap.get(cat.slug) || [];
-                const catCount = cat.availableCount;
-                const theme = PASTEL_CARD_THEMES[idx % PASTEL_CARD_THEMES.length];
-                const localizedCatName = getCategoryName(cat.slug, cat.name);
-                const localizedCatSub = getCategorySubtitle(cat.slug, cat.subtitle);
-
-                return (
-                  <div key={cat.slug} className={`relative animate-pastel-enter stagger-${(idx % 6) + 1}`}>
-                    <CatalogCardDecorations variant={idx} />
-                    <TrialInfoBadge
-                      enabled={trialBadgeEnabled}
-                      featureKey="catalog_categories"
-                      positionClass="top-3 right-3"
-                    />
-
-                    <button
-                      type="button"
-                      onClick={() => handleSelectCategory(cat.slug)}
-                      className={`group relative z-10 w-full h-full text-left bg-white rounded-3xl border ${theme.border} ${theme.shadow} overflow-hidden transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col`}
-                    >
-                      <div className="p-2.5 sm:p-3 pb-0 w-full">
-                        <div className="relative w-full aspect-[4/3] rounded-2xl bg-[#F0F9FF] border border-sky-100 overflow-hidden">
-                          <RotatingCategoryVisual
-                            categorySlug={cat.slug}
-                            fallbackUrl={cat.imageUrl || ''}
-                            photos={catPhotos}
-                            alt={localizedCatName}
-                          />
-                          <span
-                            className={`absolute top-3 left-3 z-10 w-11 h-11 rounded-full bg-white/95 border ${theme.badgeBorder} shadow-xs flex items-center justify-center`}
-                          >
-                            <CategoryIconBadge slug={cat.slug} className="w-5 h-5" />
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="px-5 pt-4 pb-5 flex-1 flex flex-col justify-between gap-4 w-full">
-                        <div>
-                          <h2 className="font-display text-xl sm:text-[22px] font-extrabold text-[#1E293B] group-hover:text-[#0369A1] transition-colors leading-tight">
-                            {localizedCatName}
-                          </h2>
-                          <p className="text-sm text-[#475569] mt-1 leading-snug">
-                            {localizedCatSub}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-3 border-t border-sky-100">
-                          <span className="text-sm font-bold text-[#0369A1] tabular-nums">
-                            {catCount > 0
-                              ? copy.catCountProducts.replace('{{count}}', String(catCount))
-                              : copy.viewCatalog}
-                          </span>
-                          <span className="min-h-[42px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-[#7DD3FC] group-hover:brightness-[1.03] text-[#1E293B] font-display font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-xs group-hover:translate-x-0.5 transition-all whitespace-nowrap shrink-0">
-                            {copy.openCategoryBtn}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
+            <div className="space-y-4">
+              {/* Menu 1: Pencarian (Input ketik nama produk) */}
+              <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-6 shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-3 animate-pastel-enter">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-[#E0F2FE] border border-[#BAE6FD] flex items-center justify-center text-[#0284C7] shrink-0">
+                    <Search className="w-5 h-5" />
                   </div>
-                );
-              })}
+                  <div className="min-w-0">
+                    <h2 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug">
+                      1. {copy.menuSearchTitle}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                      {copy.menuSearchSubtitle}
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder={copy.menuSearchInputPlaceholder}
+                      aria-label={copy.searchAria}
+                      className="w-full min-h-[48px] pl-11 pr-10 py-2.5 rounded-2xl bg-[#F8FAFC] border border-sky-200 text-sm sm:text-base text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="min-h-[48px] px-6 py-2.5 rounded-2xl bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#38BDF8] text-[#0F172A] text-sm font-display font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_16px_rgba(56,189,248,0.22)] btn-pastel-spring"
+                  >
+                    {copy.searchBtn}
+                  </button>
+                </form>
+              </div>
+
+              {/* Menu 2 (Brand) & Menu 3 (Produk) — Simetris 2 Kolom */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Menu 2: Brand */}
+                <button
+                  type="button"
+                  onClick={() => handleOpenMenu('brand')}
+                  className="text-left bg-white/95 hover:bg-[#FFFBEB]/60 rounded-3xl border border-amber-200 hover:border-amber-300 p-5 sm:p-6 shadow-[0_14px_36px_rgba(148,163,184,0.16)] flex items-center gap-4 transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring animate-pastel-enter"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-[#FEF3C7] border border-[#FCD34D] flex items-center justify-center text-[#B45309] shrink-0">
+                    <Tag className="w-7 h-7" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B] leading-snug">
+                      2. {copy.menuBrandTitle}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                      {copy.menuBrandSubtitle}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Menu 3: Produk */}
+                <button
+                  type="button"
+                  onClick={() => handleOpenMenu('product')}
+                  className="text-left bg-white/95 hover:bg-[#ECFDF5]/60 rounded-3xl border border-emerald-200 hover:border-emerald-300 p-5 sm:p-6 shadow-[0_14px_36px_rgba(148,163,184,0.16)] flex items-center gap-4 transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring animate-pastel-enter"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-[#D1FAE5] border border-[#6EE7B7] flex items-center justify-center text-[#047857] shrink-0">
+                    <Package className="w-7 h-7" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B] leading-snug">
+                      3. {copy.menuProductTitle}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                      {copy.menuProductSubtitle}
+                    </p>
+                  </div>
+                </button>
+              </div>
             </div>
           )}
         </section>
       )}
 
-      {/* B.2 PRODUCT LISTING (CATEGORY WITH BRAND LISTING OR SEARCH) */}
-      {(activeCategory || activeSearchQuery) && (
-        <section className="space-y-6">
-          {/* Brand Listing for the opened Category */}
-          {activeCategory && products.length > 0 && (
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3 shadow-[0_12px_32px_rgba(148,163,184,0.16)] animate-pastel-enter">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+      {/* ===================================================================== */}
+      {/* VIEW 2: HASIL PENCARIAN (3 SKU/baris, maks 2 baris = 6 SKU + panah)   */}
+      {/* ===================================================================== */}
+      {hasSearchTerm && (
+        <section aria-label={copy.menuSearchTitle} className="space-y-4">
+          {renderPaginatedSkuGrid()}
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 3: MENU BRAND                                                    */}
+      {/* Step 1: Kategori (4 per baris) -> Step 2: Daftar Brand -> Step 3: SKU */}
+      {/* ===================================================================== */}
+      {!hasSearchTerm && menuMode === 'brand' && (
+        <section aria-label={copy.menuBrandTitle} className="space-y-4">
+          {!activeCategory ? (
+            renderCategoryGrid4Cols(copy.pickCategoryForBrand)
+          ) : selectedBrand === 'ALL' ? (
+            <div className="space-y-4">
+              {/* Category Header for Brand List */}
+              <div className="bg-white/95 rounded-3xl border border-amber-200 p-4 sm:p-5 shadow-[0_12px_30px_rgba(148,163,184,0.14)] flex flex-wrap items-center gap-3.5">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl overflow-hidden border border-amber-200 bg-[#FFFBEB] shrink-0">
+                  <ProductVisual
+                    categorySlug={activeCategory}
+                    photoUrl={categoryPhotoMap.get(activeCategory)}
+                    alt={getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
+                    fit={CATEGORY_MAP[activeCategory]?.imageUrl ? 'cover' : 'contain'}
+                    className="w-full h-full"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
                     {copy.brandListHeading.replace(
                       '{{cat}}',
                       getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
                     )}
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#475569]">{copy.brandListDesc}</p>
+                  <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                    {copy.brandCountSummary
+                      .replace('{{brands}}', String(brandCardsInCategory.length))
+                      .replace('{{products}}', String(baseShowcaseProducts.length))}{' '}
+                    · {copy.brandListDesc}
+                  </p>
                 </div>
-                <span className="text-xs font-bold text-[#0369A1] shrink-0 tabular-nums">
-                  {copy.brandCountSummary
-                    .replace('{{brands}}', String(brandsInCategory.length))
-                    .replace('{{products}}', String(products.length))}
-                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedBrand('ALL')}
-                  className={`min-h-[44px] px-4 py-2 rounded-full border font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
-                    selectedBrand === 'ALL'
-                      ? 'bg-[#BAE6FD] border-[#38BDF8] text-[#1E293B] shadow-xs'
-                      : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B] hover:border-[#38BDF8]'
-                  }`}
-                >
-                  <span>{copy.allBrandsBtn}</span>
-                  <span className="text-xs opacity-80 font-sans tabular-nums">
-                    ({products.length})
-                  </span>
-                </button>
-
-                {brandsInCategory.map((b) => {
-                  const isActive = selectedBrand.toLowerCase() === b.key;
-                  return (
-                    <button
-                      key={b.key}
-                      type="button"
-                      onClick={() => setSelectedBrand(isActive ? 'ALL' : b.label)}
-                      className={`min-h-[44px] px-4 py-2 rounded-full border font-display font-bold text-sm inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
-                        isActive
-                          ? 'bg-[#BAE6FD] border-[#38BDF8] text-[#1E293B] shadow-xs'
-                          : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50 hover:border-[#38BDF8]'
-                      }`}
-                    >
-                      <span>{b.label}</span>
-                      <span className="text-xs opacity-80 font-sans tabular-nums">
-                        ({b.count})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Tier Filter Bar & Competitor Price Grouping Info */}
-          {activeCategory && products.length > 0 && (
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white/95 rounded-3xl border border-sky-200 p-4 shadow-[0_12px_32px_rgba(148,163,184,0.14)] animate-pastel-enter">
-              <div className="flex items-start gap-2.5 text-sm text-[#475569]">
-                <Info className="w-5 h-5 text-[#0284C7] shrink-0 mt-0.5" />
-                <p>
-                  <strong className="font-bold text-[#1E293B]">{copy.aiTierTitle}</strong>{' '}
-                  {copy.aiTierDesc}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#F0F9FF] rounded-2xl sm:rounded-full border border-sky-200 max-w-full self-start lg:self-auto">
-                {(
-                  [
-                    { key: 'ALL', label: copy.tierNames.ALL },
-                    { key: 'GOLD', label: copy.tierNames.GOLD },
-                    { key: 'PLATINUM', label: copy.tierNames.PLATINUM },
-                    { key: 'PREMIUM', label: copy.tierNames.PREMIUM },
-                  ] as const
-                ).map((tab) => (
+              {isLoadingView ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div
+                      key={n}
+                      className="bg-white/90 rounded-2xl border border-amber-200 h-28 animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : brandCardsInCategory.length === 0 ? (
+                <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center space-y-3">
+                  <p className="font-display text-base font-extrabold text-[#1E293B]">
+                    {copy.notFoundTitle}
+                  </p>
                   <button
-                    key={tab.key}
                     type="button"
-                    onClick={() => setTierFilter(tab.key)}
-                    className={`min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                      tierFilter === tab.key
-                        ? 'bg-white border border-sky-300 text-[#1E293B] shadow-xs'
-                        : 'text-[#475569] hover:text-[#1E293B]'
-                    }`}
+                    onClick={() => setActiveCategory(null)}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-xs sm:text-sm cursor-pointer"
                   >
-                    {tab.key !== 'ALL' && (
-                      <TierBadgeIcon tier={tab.key} className="w-3.5 h-3.5" />
-                    )}
-                    {tab.label}
+                    {copy.backToCategories}
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-6">
-              {[1, 2, 3].map((n) => (
-                <div
-                  key={n}
-                  className="bg-white/90 rounded-3xl border border-sky-200 h-[420px] animate-pulse"
-                />
-              ))}
-            </div>
-          ) : errorMsg ? (
-            <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-rose-800 text-sm">
-              {errorMsg}
-            </div>
-          ) : products.length === 0 ? (
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-              <p className="font-display text-xl font-extrabold text-[#1E293B] mb-2">
-                {copy.notFoundTitle}
-              </p>
-              <p className="text-sm text-[#475569] mb-6">{copy.notFoundDesc}</p>
-              <button
-                type="button"
-                onClick={handleBackToCategories}
-                className="min-h-[48px] px-6 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer shadow-[0_8px_20px_rgba(56,189,248,0.22)] btn-pastel-spring"
-              >
-                {copy.seeAllCatBtn}
-              </button>
-            </div>
-          ) : activeSearchQuery ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-6 sm:gap-7">
-              {products.map((product, idx) => renderProductCard(product, idx))}
-            </div>
-          ) : groupedByTier.length === 0 ? (
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-4">
-              <p className="font-display text-lg font-extrabold text-[#1E293B]">
-                {copy.noFilterMatchTitle}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedBrand('ALL');
-                  setTierFilter('ALL');
-                }}
-                className="min-h-[44px] px-5 py-2 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-sm cursor-pointer btn-pastel-spring"
-              >
-                {copy.showAllCategoryProducts}
-              </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {brandCardsInCategory.map((brandItem, idx) => {
+                    const theme = PASTEL_CARD_THEMES[idx % PASTEL_CARD_THEMES.length];
+                    return (
+                      <button
+                        key={brandItem.key}
+                        type="button"
+                        onClick={() => {
+                          setSelectedBrand(brandItem.label);
+                          setSkuPage(1);
+                        }}
+                        className={`bg-white rounded-2xl sm:rounded-3xl border p-3 sm:p-4 text-left flex items-center gap-3 transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring ${theme.border} ${theme.shadow}`}
+                      >
+                        <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden border border-sky-100 bg-[#F8FAFC] shrink-0">
+                          <ProductVisual
+                            categorySlug={activeCategory}
+                            photoUrl={brandItem.samplePhotoUrl}
+                            alt={brandItem.label}
+                            fit="contain"
+                            className="w-full h-full"
+                          />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-display text-xs sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                            {brandItem.label}
+                          </p>
+                          <p className="text-[11px] sm:text-xs font-semibold text-[#0284C7]">
+                            {copy.brandCountSku.replace('{{count}}', String(brandItem.count))}
+                          </p>
+                          <p className="font-mono text-[10px] sm:text-xs font-bold text-[#475569] tabular-nums">
+                            {copy.brandStartingFrom.replace(
+                              '{{price}}',
+                              formatRupiah(brandItem.minPrice)
+                            )}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : (
-            <div className="space-y-8">
-              {groupedByTier.map(({ tier, items }) => {
-                const styleMeta =
-                  tier === 'GOLD'
-                    ? {
-                        headerBg: 'bg-gradient-to-r from-[#FEF3C7] via-[#FFFBEB] to-white',
-                        border: 'border-[#FDE68A]',
-                        accentText: 'text-[#78350F]',
+            <div className="space-y-4">
+              {/* Selected Brand Summary Header */}
+              <div className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-[0_8px_22px_rgba(148,163,184,0.12)]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-xl overflow-hidden border border-sky-100 bg-[#F8FAFC] shrink-0">
+                    <ProductVisual
+                      categorySlug={activeCategory}
+                      photoUrl={
+                        displayedProducts.find((p) => p.primaryPhotoUrl?.trim())?.primaryPhotoUrl ||
+                        categoryPhotoMap.get(activeCategory)
                       }
-                    : tier === 'PLATINUM'
-                      ? {
-                          headerBg: 'bg-gradient-to-r from-[#E0F2FE] via-[#F0F9FF] to-white',
-                          border: 'border-[#BAE6FD]',
-                          accentText: 'text-[#0C4A6E]',
-                        }
-                      : {
-                          headerBg: 'bg-gradient-to-r from-[#D1FAE5] via-[#ECFDF5] to-white',
-                          border: 'border-[#A7F3D0]',
-                          accentText: 'text-[#065F46]',
-                        };
-                const tierCopy = copy.tierMeta[tier];
-                return (
-                  <div key={tier} className="space-y-5">
-                    <div
-                      className={`rounded-3xl border ${styleMeta.border} ${styleMeta.headerBg} px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-[0_10px_28px_rgba(148,163,184,0.14)]`}
-                    >
-                      <h2
-                        className={`font-display text-base sm:text-lg font-extrabold flex items-center gap-2 ${styleMeta.accentText}`}
-                      >
-                        <TierBadgeIcon tier={tier} className="w-5 h-5" />
-                        {tierCopy.shortLabel}
-                      </h2>
-                      <span className="text-xs sm:text-sm text-[#475569] font-medium">
-                        {tierCopy.subtitle}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-6 sm:gap-7">
-                      {items.map((product, idx) => renderProductCard(product, idx))}
-                    </div>
+                      alt={selectedBrand}
+                      fit="contain"
+                      className="w-full h-full"
+                    />
                   </div>
-                );
-              })}
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B] leading-snug break-words">
+                      {selectedBrand} · {getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
+                    </h2>
+                    <p className="text-xs text-[#475569]">
+                      {copy.catCountProducts.replace('{{count}}', String(displayedProducts.length))}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {renderPaginatedSkuGrid()}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 4: MENU PRODUK                                                   */}
+      {/* Step 1: Kategori (4 per baris) -> Step 2: Filter Gold/Platinum/Premium*/}
+      {/* + Gambar Produk Kategori + Grid 3x2 (6 SKU/layar) & Navigasi Panah    */}
+      {/* ===================================================================== */}
+      {!hasSearchTerm && menuMode === 'product' && (
+        <section aria-label={copy.menuProductTitle} className="space-y-4">
+          {!activeCategory ? (
+            renderCategoryGrid4Cols(copy.pickCategoryForProduct)
+          ) : (
+            <div className="space-y-4">
+              {/* Top Category Visual + Gold / Platinum / Premium Filter Bar */}
+              <div className="bg-white/95 rounded-3xl border border-emerald-200 p-4 sm:p-5 shadow-[0_12px_30px_rgba(148,163,184,0.14)] space-y-3.5">
+                <div className="flex flex-wrap items-center gap-3.5">
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-emerald-200 bg-[#F0FDF4] shrink-0">
+                    <ProductVisual
+                      categorySlug={activeCategory}
+                      photoUrl={categoryPhotoMap.get(activeCategory)}
+                      alt={getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
+                      fit={CATEGORY_MAP[activeCategory]?.imageUrl ? 'cover' : 'contain'}
+                      className="w-full h-full"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
+                      {copy.allProductsInCatHeading.replace(
+                        '{{cat}}',
+                        getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                      )}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
+                      {copy.allProductsInCatDesc.replace(
+                        '{{cat}}',
+                        getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Top Tier Filter Bar: Semua + Gold + Platinum + Premium + Category Product Image */}
+                <div className="pt-3 border-t border-emerald-100 space-y-2">
+                  <p className="text-xs font-bold text-[#047857]">{copy.tierFilterLabel}</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+                    {tierFilterOptions.map((opt) => {
+                      const isActive = tierFilter === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => {
+                            setTierFilter(opt.key);
+                            setSkuPage(1);
+                          }}
+                          className={`flex items-center gap-2.5 p-2 sm:p-2.5 rounded-2xl border text-left transition-all cursor-pointer btn-pastel-spring ${
+                            isActive
+                              ? 'bg-[#ECFDF5] border-[#10B981] ring-2 ring-[#A7F3D0] text-[#064E3B] shadow-xs'
+                              : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                          }`}
+                        >
+                          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl overflow-hidden border border-sky-100 bg-white shrink-0">
+                            <ProductVisual
+                              categorySlug={activeCategory}
+                              photoUrl={opt.photoUrl}
+                              alt={`${getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)} ${opt.label}`}
+                              fit="contain"
+                              className="w-full h-full"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1">
+                              {opt.key !== 'ALL' && (
+                                <TierBadgeIcon tier={opt.key} className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span className="font-display text-xs sm:text-sm font-extrabold leading-tight break-words">
+                                {opt.label}
+                              </span>
+                            </div>
+                            <p className="text-[10px] sm:text-xs font-semibold text-[#475569] tabular-nums">
+                              {copy.catCountProducts.replace('{{count}}', String(opt.count))}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {renderPaginatedSkuGrid()}
             </div>
           )}
         </section>
@@ -1641,7 +2091,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   <span>{copy.backShort}</span>
                 </button>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#475569] truncate">
+                  <p className="text-xs font-semibold text-[#475569] break-words leading-snug">
                     {detailProduct.brand} ·{' '}
                     {getCategoryName(
                       detailProduct.categorySlug,
@@ -1650,7 +2100,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   </p>
                   <h2
                     id="detail-modal-title"
-                    className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] truncate"
+                    className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words"
                   >
                     {detailProduct.name}
                   </h2>
@@ -1934,7 +2384,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
       {/* B.3 STICKY BOTTOM COMPARISON BAR (Docked cleanly above Bottom Navigation Bar) */}
       {selectedProducts.length > 0 && (
-        <div className="fixed inset-x-0 bottom-[calc(58px+env(safe-area-inset-bottom))] sm:bottom-16 z-30 bg-white/95 backdrop-blur-md border-t border-sky-200 text-[#1E293B] shadow-[0_-8px_24px_rgba(148,163,184,0.16)]">
+        <div className="fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom))] sm:bottom-[68px] z-30 bg-white/95 backdrop-blur-md border-t border-sky-200 text-[#1E293B] shadow-[0_-8px_24px_rgba(148,163,184,0.16)]">
           <div className="relative max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-3 pr-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
             <TrialInfoBadge
               enabled={trialBadgeEnabled}
@@ -1942,10 +2392,10 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               positionClass="top-2 right-2"
             />
             <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+              <p className="text-xs sm:text-sm font-extrabold text-[#1E293B] break-words leading-snug">
                 {copy.compareSelectedCount.replace('{{count}}', String(selectedProducts.length))}
               </p>
-              <p className="text-[11px] sm:text-xs text-[#475569] truncate">
+              <p className="text-[11px] sm:text-xs text-[#475569] break-words leading-snug">
                 {selectedProducts.length >= 2 && hasVideoAds
                   ? aiRewardUnlocked
                     ? copy.oneTimeAiReadyHint

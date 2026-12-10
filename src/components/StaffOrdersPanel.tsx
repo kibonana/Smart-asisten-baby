@@ -1049,7 +1049,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                   <span className="text-xs text-slate-400" aria-hidden="true">
                     ·
                   </span>
-                  <span className="text-xs font-semibold text-[#0369A1] truncate max-w-[240px]">
+                  <span className="text-xs font-semibold text-[#0369A1] break-words">
                     {copy.deviceLabel}: {printerStatus.deviceName}
                   </span>
                 </>
@@ -1212,7 +1212,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               {mode === 'incoming' ? copy.reviewOrderSub : copy.historyDetailSub} ·{' '}
               {storeName}
             </p>
-            <h3 className="font-display text-lg font-extrabold text-[#1E293B] truncate">
+            <h3 className="font-display text-lg font-extrabold text-[#1E293B] leading-snug break-words">
               {order.customerName || copy.defaultCustomer} ({order.receiptNumber})
             </h3>
           </div>
@@ -1319,7 +1319,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#0284C7]">{item.brand}</p>
-                    <p className="text-sm font-bold text-[#1E293B] truncate">
+                    <p className="text-sm font-bold text-[#1E293B] leading-snug break-words">
                       {item.productName}
                       {item.variant ? ` (${item.variant})` : ''}
                     </p>
@@ -1476,7 +1476,7 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
             <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
               {copy.fallbackTitle}
             </h3>
-            <p className="text-xs text-[#475569] truncate">
+            <p className="text-xs text-[#475569] leading-snug break-words">
               {storeName} · {copy.fallbackOrderPrefix} {order.receiptNumber}
             </p>
           </div>
@@ -1886,7 +1886,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   </div>
 
                   {order.note && (
-                    <p className="text-xs text-[#475569] line-clamp-1">
+                    <p className="text-xs text-[#475569] leading-relaxed break-words">
                       {copy.notePrefix}: {order.note}
                     </p>
                   )}
@@ -2143,7 +2143,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] truncate">
+                    <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] break-words">
                       {order.customerName || copy.defaultCustomer}
                     </span>
                     <span

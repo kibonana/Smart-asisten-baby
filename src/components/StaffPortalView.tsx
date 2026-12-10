@@ -27,6 +27,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -114,46 +115,100 @@ const STAFF_GROUP_LABELS: Record<
   string,
   {
     catalog: string;
+    catalogSub: (count: number) => string;
     orders: string;
-    appearance: string;
-    owner: string;
-    toolsBtn: string;
+    ordersSub: (count: number) => string;
+    pricing: string;
+    pricingSub: string;
+    ads: string;
+    adsSub: string;
+    backup: string;
+    backupSub: string;
+    logout: string;
+    logoutSub: string;
+    ownerBtn: string;
+    adInactiveLabel: string;
   }
 > = {
   id: {
-    catalog: 'Katalog & Stok',
-    orders: 'Orderan & Kasir',
-    appearance: 'Iklan & Tampilan',
-    owner: 'Owner & Laporan',
-    toolsBtn: 'Printer & Backup',
+    catalog: 'Katalog',
+    catalogSub: (count) => `${count} barang`,
+    orders: 'Orderan',
+    ordersSub: (count) => (count > 0 ? `${count} masuk` : 'Cek orderan'),
+    pricing: 'Harga & Diskon',
+    pricingSub: 'Harga, promo & stok',
+    ads: 'Iklan Toko',
+    adsSub: 'Video, banner & latar',
+    backup: 'Printer & Backup',
+    backupSub: 'Cetak & cadangkan',
+    logout: 'Keluar',
+    logoutSub: 'Tutup menu toko',
+    ownerBtn: 'Menu Owner',
+    adInactiveLabel: 'Iklan toko nonaktif',
   },
   zh: {
-    catalog: '目录与库存',
-    orders: '订单与收银',
-    appearance: '广告与外观',
-    owner: '店主与报表',
-    toolsBtn: '打印机与备份',
+    catalog: '商品目录',
+    catalogSub: (count) => `${count} 件商品`,
+    orders: '订单',
+    ordersSub: (count) => (count > 0 ? `${count} 笔新单` : '查看订单'),
+    pricing: '价格与折扣',
+    pricingSub: '调价、促销与库存',
+    ads: '门店广告',
+    adsSub: '视频、横幅与背景',
+    backup: '打印与备份',
+    backupSub: '小票机与数据备份',
+    logout: '退出',
+    logoutSub: '返回首页',
+    ownerBtn: '店主菜单',
+    adInactiveLabel: '门店广告未启用',
   },
   en: {
-    catalog: 'Catalog & Stock',
-    orders: 'Orders & POS',
-    appearance: 'Ads & Theme',
-    owner: 'Owner & Reports',
-    toolsBtn: 'Printer & Backup',
+    catalog: 'Catalog',
+    catalogSub: (count) => `${count} items`,
+    orders: 'Orders',
+    ordersSub: (count) => (count > 0 ? `${count} incoming` : 'View orders'),
+    pricing: 'Price & Discount',
+    pricingSub: 'Prices, promos & stock',
+    ads: 'Store Ads',
+    adsSub: 'Videos, banners & theme',
+    backup: 'Printer & Backup',
+    backupSub: 'Print & data backup',
+    logout: 'Log Out',
+    logoutSub: 'Exit store menu',
+    ownerBtn: 'Owner Menu',
+    adInactiveLabel: 'Store ads inactive',
   },
   pt: {
-    catalog: 'Catálogo e Estoque',
-    orders: 'Pedidos e Caixa',
-    appearance: 'Anúncios e Tema',
-    owner: 'Dono e Relatórios',
-    toolsBtn: 'Impressora e Backup',
+    catalog: 'Catálogo',
+    catalogSub: (count) => `${count} itens`,
+    orders: 'Pedidos',
+    ordersSub: (count) => (count > 0 ? `${count} novos` : 'Ver pedidos'),
+    pricing: 'Preço e Desconto',
+    pricingSub: 'Preços, ofertas e estoque',
+    ads: 'Anúncios da Loja',
+    adsSub: 'Vídeos, banners e fundo',
+    backup: 'Impressora e Backup',
+    backupSub: 'Imprimir e salvar',
+    logout: 'Sair',
+    logoutSub: 'Sair do menu',
+    ownerBtn: 'Menu do Dono',
+    adInactiveLabel: 'Anúncios inativos',
   },
   ms: {
-    catalog: 'Katalog & Stok',
-    orders: 'Pesanan & Juruwang',
-    appearance: 'Iklan & Tema',
-    owner: 'Pemilik & Laporan',
-    toolsBtn: 'Pencetak & Sandaran',
+    catalog: 'Katalog',
+    catalogSub: (count) => `${count} produk`,
+    orders: 'Pesanan',
+    ordersSub: (count) => (count > 0 ? `${count} masuk` : 'Semak pesanan'),
+    pricing: 'Harga & Diskaun',
+    pricingSub: 'Harga, promo & stok',
+    ads: 'Iklan Kedai',
+    adsSub: 'Video, sepanduk & latar',
+    backup: 'Pencetak & Sandaran',
+    backupSub: 'Cetak & simpan data',
+    logout: 'Keluar',
+    logoutSub: 'Tutup menu kedai',
+    ownerBtn: 'Menu Pemilik',
+    adInactiveLabel: 'Iklan kedai tidak aktif',
   },
 };
 
@@ -1642,7 +1697,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   // --- AUTH GATE SCREEN ---
   if (!staffToken) {
     return (
-      <main className="max-w-lg mx-auto px-4 sm:px-6 py-6 sm:py-10">
+      <main className="max-w-lg mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-12">
         <div className="mb-4">
           <button
             type="button"
@@ -1949,212 +2004,258 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   // --- AUTHENTICATED WORKSPACE ---
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-5 sm:py-7 space-y-5">
-      {/* Staff Top Toolbar (Grouped Categories + Clean Sub-Pills) */}
-      <div className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3.5 shadow-[0_14px_36px_rgba(148,163,184,0.18)]">
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-7 pb-12 space-y-5">
+      {/* Unified Top Store Summary Card + Symmetric 2-Column 6-Button Main Menu */}
+      <section className="bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.18)]">
         {loggedInStore && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-sky-100 text-xs sm:text-sm">
-            <p className="font-bold text-[#1E293B]">
-              {loggedInStore.name}{' '}
-              <span className="font-mono text-[#475569] font-normal">
-                ({copy.staffPrefix} {loggedInStore.userId}
-                {loggedInStore.ownerUserId ? ` · ${copy.ownerPrefix} ${loggedInStore.ownerUserId}` : ''})
-              </span>
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <p className="text-emerald-700 font-semibold">
-                {copy.planActiveUntil(formatDateLocalized(loggedInStore.subscriptionEndAt))}
-              </p>
-              {canManageStoreAds && (
-                <span className="text-xs font-bold text-[#0369A1] bg-[#E0F2FE] border border-sky-200 px-3 py-0.5 rounded-full">
-                  {copy.storeAdActiveUntil(formatDateLocalized(loggedInStore.adEndAt))}
+          <div className="rounded-2xl bg-gradient-to-br from-[#F0F9FF] via-[#F8FAFC] to-[#ECFDF5] border border-sky-200/80 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
+                  {loggedInStore.name}
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-[#475569]">
+                <span className="font-semibold text-[#1E293B]">
+                  {copy.staffPrefix}{' '}
+                  <span className="font-mono font-bold text-[#0369A1]">{loggedInStore.userId}</span>
                 </span>
-              )}
+                {loggedInStore.ownerUserId && (
+                  <>
+                    <span className="text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>
+                      {copy.ownerPrefix}{' '}
+                      <span className="font-mono font-semibold text-[#334155]">
+                        {loggedInStore.ownerUserId}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span className="inline-flex items-center px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                  {copy.planActiveUntil(formatDateLocalized(loggedInStore.subscriptionEndAt))}
+                </span>
+                {canManageStoreAds ? (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold">
+                    {copy.storeAdActiveUntil(formatDateLocalized(loggedInStore.adEndAt))}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold">
+                    {groupLabels.adInactiveLabel}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        )}
 
-        {/* Level 1: 4 Grouped Main Categories + Tools & Logout */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (activeMenuGroup !== 'catalog') setActiveTab('products');
-              }}
-              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-                activeMenuGroup === 'catalog'
-                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
-                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-              }`}
-            >
-              <Package className="w-4 h-4 shrink-0" />
-              <span className="truncate">{groupLabels.catalog}</span>
-              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-white/80 text-[#0369A1]">
-                {products.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (activeMenuGroup !== 'orders') setActiveTab('incoming');
-              }}
-              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-                activeMenuGroup === 'orders'
-                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
-                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-              }`}
-            >
-              <Inbox className="w-4 h-4 shrink-0" />
-              <span className="truncate">{groupLabels.orders}</span>
-              <span
-                className={`font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full ${
-                  totalIncomingBadge > 0
-                    ? 'bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]'
-                    : 'bg-white/80 text-[#475569]'
-                }`}
-              >
-                {totalIncomingBadge}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (activeMenuGroup !== 'appearance') {
-                  setActiveTab(canManageStoreAds ? 'ads' : 'background');
-                }
-              }}
-              className={`min-h-[44px] px-4 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
-                activeMenuGroup === 'appearance'
-                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
-                  : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-              }`}
-            >
-              <Film className="w-4 h-4 shrink-0" />
-              <span className="truncate">{groupLabels.appearance}</span>
-            </button>
-
-            <div className="relative">
+            <div className="relative self-start sm:self-center shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('dashboard')}
-                className={`w-full min-h-[44px] pl-4 pr-7 py-2 rounded-2xl sm:rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center justify-center sm:justify-start gap-2 cursor-pointer whitespace-nowrap transition-all btn-pastel-spring ${
+                className={`min-h-[44px] pl-4 pr-8 py-2 rounded-2xl border text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-all btn-pastel-spring ${
                   activeMenuGroup === 'owner'
-                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
-                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
+                    ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-xs'
+                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
                 {ownerToken ? (
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#0284C7]" />
                 ) : (
-                  <Lock className="w-4 h-4 shrink-0" />
+                  <Lock className="w-4 h-4 shrink-0 text-[#0284C7]" />
                 )}
-                <span className="truncate">{groupLabels.owner}</span>
+                <span>{groupLabels.ownerBtn}</span>
               </button>
               <TrialInfoBadge
                 enabled={trialBadgeEnabled}
                 featureKey="staff_owner"
-                positionClass="-top-1.5 -right-1.5"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowDeviceTools((prev) => !prev)}
-              aria-expanded={showDeviceTools}
-              className={`min-h-[44px] px-3.5 py-2 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap btn-pastel-spring ${
-                showDeviceTools
-                  ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
-                  : 'bg-white border-sky-200 text-[#475569] hover:bg-[#F0F9FF]'
-              }`}
-            >
-              <HardDrive className="w-4 h-4 shrink-0 text-[#0284C7]" />
-              <span>{groupLabels.toolsBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setStaffToken(null);
-                setOwnerToken(null);
-                setLoggedInStore(null);
-                setIncomingOrders([]);
-                setUserIdInput('');
-                setPasswordInput('');
-                onClearInitialOwnerAuth?.();
-                onBackHome();
-              }}
-              className="min-h-[44px] px-4 py-2 rounded-full border border-sky-200 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap btn-pastel-spring"
-            >
-              <LogOut className="w-4 h-4 text-[#0284C7]" />
-              {copy.logoutToHome}
-            </button>
-          </div>
-        </div>
-
-        {/* Level 2: Compact Sub-Menu Strip for the Active Category */}
-        {activeMenuGroup === 'catalog' && (
-          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setActiveTab('products')}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
-                  activeTab === 'products'
-                    ? 'bg-[#0284C7] text-white shadow-xs'
-                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-                }`}
-              >
-                <Package className="w-3.5 h-3.5" />
-                {copy.tabProducts(products.length)}
-              </button>
-              <TrialInfoBadge
-                enabled={trialBadgeEnabled}
-                featureKey="staff_products"
-                positionClass="-top-1.5 -right-1.5"
-              />
-            </div>
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setActiveTab('inventory')}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
-                  activeTab === 'inventory'
-                    ? 'bg-[#0284C7] text-white shadow-xs'
-                    : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
-                }`}
-              >
-                <Wallet className="w-3.5 h-3.5" />
-                {copy.tabInventory}
-              </button>
-              <TrialInfoBadge
-                enabled={trialBadgeEnabled}
-                featureKey="staff_inventory"
-                positionClass="-top-1.5 -right-1.5"
+                positionClass="top-1.5 right-1.5"
               />
             </div>
           </div>
         )}
 
+        {/* Symmetric 2-Column Main Menu Grid (6 Equal-Size Clear Buttons) */}
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('products')}
+            className={`w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring ${
+              activeTab === 'products'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-[#F0F9FF]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white/90 border border-sky-200/80 text-[#0284C7] flex items-center justify-center shrink-0">
+                <Package className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                  {groupLabels.catalog}
+                </span>
+                <span className="block text-[11px] sm:text-xs font-semibold text-[#475569] leading-snug">
+                  {groupLabels.catalogSub(products.length)}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeMenuGroup !== 'orders') setActiveTab('incoming');
+            }}
+            className={`w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring ${
+              activeMenuGroup === 'orders'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-[#F0F9FF]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white/90 border border-sky-200/80 text-[#0284C7] flex items-center justify-center shrink-0">
+                <Inbox className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                  {groupLabels.orders}
+                </span>
+                <span
+                  className={`inline-block text-[11px] sm:text-xs font-bold leading-snug ${
+                    totalIncomingBadge > 0 ? 'text-[#92400E]' : 'text-[#475569]'
+                  }`}
+                >
+                  {groupLabels.ordersSub(totalIncomingBadge)}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('inventory')}
+            className={`w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring ${
+              activeTab === 'inventory'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-[#F0F9FF]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white/90 border border-sky-200/80 text-[#0284C7] flex items-center justify-center shrink-0">
+                <Tag className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                  {groupLabels.pricing}
+                </span>
+                <span className="block text-[11px] sm:text-xs font-semibold text-[#475569] leading-snug">
+                  {groupLabels.pricingSub}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeMenuGroup !== 'appearance') {
+                setActiveTab(canManageStoreAds ? 'ads' : 'background');
+              }
+            }}
+            className={`w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring ${
+              activeMenuGroup === 'appearance'
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border-sky-300 text-[#1E293B] shadow-[0_6px_16px_rgba(125,211,252,0.3)]'
+                : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-[#F0F9FF]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white/90 border border-sky-200/80 text-[#0284C7] flex items-center justify-center shrink-0">
+                <Film className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                  {groupLabels.ads}
+                </span>
+                <span className="block text-[11px] sm:text-xs font-semibold text-[#475569] leading-snug">
+                  {groupLabels.adsSub}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDeviceTools((prev) => !prev)}
+            aria-expanded={showDeviceTools}
+            className={`w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring ${
+              showDeviceTools
+                ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1] shadow-xs'
+                : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-[#F0F9FF]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white/90 border border-sky-200/80 text-[#0284C7] flex items-center justify-center shrink-0">
+                <HardDrive className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                  {groupLabels.backup}
+                </span>
+                <span className="block text-[11px] sm:text-xs font-semibold text-[#475569] leading-snug">
+                  {groupLabels.backupSub}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStaffToken(null);
+              setOwnerToken(null);
+              setLoggedInStore(null);
+              setIncomingOrders([]);
+              setUserIdInput('');
+              setPasswordInput('');
+              onClearInitialOwnerAuth?.();
+              onBackHome();
+            }}
+            className="w-full h-full min-h-[76px] sm:min-h-[84px] p-3.5 sm:p-4 rounded-2xl border border-rose-200 bg-rose-50/75 hover:bg-rose-100/80 text-[#1E293B] text-left flex items-center justify-between gap-2.5 cursor-pointer transition-all btn-pastel-spring"
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-white border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display text-sm sm:text-base font-extrabold text-rose-800 leading-snug break-words">
+                  {groupLabels.logout}
+                </span>
+                <span className="block text-[11px] sm:text-xs font-semibold text-rose-700/80 leading-snug">
+                  {groupLabels.logoutSub}
+                </span>
+              </div>
+            </div>
+          </button>
+        </div>
+
+        {/* Sub-menu Strip (Only shown for Orderan & Iklan Toko tabs, cleanly wrapped) */}
         {activeMenuGroup === 'orders' && (
-          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-sky-100">
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setActiveTab('incoming')}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                className={`min-h-[40px] pl-3.5 pr-8 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
                   activeTab === 'incoming'
                     ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Inbox className="w-3.5 h-3.5" />
-                {copy.tabOrders(regularIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}
+                <Inbox className="w-3.5 h-3.5 shrink-0" />
+                <span>{copy.tabOrders(regularIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}</span>
                 <span className="font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full bg-white/85 text-[#0369A1]">
                   {regularIncomingOrders.length}
                 </span>
@@ -2162,7 +2263,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <TrialInfoBadge
                 enabled={trialBadgeEnabled}
                 featureKey="staff_incoming_orders"
-                positionClass="-top-1.5 -right-1.5"
+                positionClass="top-1 right-1"
               />
             </div>
 
@@ -2180,7 +2281,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   }
                   setActiveTab('priority');
                 }}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
+                className={`min-h-[40px] pl-3.5 pr-8 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all ${
                   trialBadgeEnabled
                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
                     : activeTab === 'priority'
@@ -2193,7 +2294,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
-                {copy.tabPriority(priorityIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}
+                <span>{copy.tabPriority(priorityIncomingOrders.length).replace(/\s*\([^)]*\)\s*$/, '')}</span>
                 {!trialBadgeEnabled && (
                   <span className="font-mono text-[11px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full bg-white/85 text-[#92400E]">
                     {priorityIncomingOrders.length}
@@ -2203,7 +2304,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <TrialInfoBadge
                 enabled={trialBadgeEnabled}
                 featureKey="staff_priority_orders"
-                positionClass="-top-1.5 -right-1.5"
+                positionClass="top-1 right-1"
               />
             </div>
 
@@ -2211,44 +2312,44 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('history')}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                className={`min-h-[40px] pl-3.5 pr-8 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
                   activeTab === 'history'
                     ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <History className="w-3.5 h-3.5" />
-                {copy.tabHistory(0).replace(/\s*\([^)]*\)\s*$/, '')}
+                <History className="w-3.5 h-3.5 shrink-0" />
+                <span>{copy.tabHistory(0).replace(/\s*\([^)]*\)\s*$/, '')}</span>
               </button>
               <TrialInfoBadge
                 enabled={trialBadgeEnabled}
                 featureKey="staff_order_history"
-                positionClass="-top-1.5 -right-1.5"
+                positionClass="top-1 right-1"
               />
             </div>
           </div>
         )}
 
         {activeMenuGroup === 'appearance' && (
-          <div className="flex items-center gap-2 pt-2.5 border-t border-sky-100 overflow-x-auto pb-0.5">
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-sky-100">
             {canManageStoreAds && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setActiveTab('ads')}
-                  className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                  className={`min-h-[40px] pl-3.5 pr-8 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
                     activeTab === 'ads'
                       ? 'bg-[#0284C7] text-white shadow-xs'
                       : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" />
-                  {copy.tabAds}
+                  <Film className="w-3.5 h-3.5 shrink-0" />
+                  <span>{copy.tabAds}</span>
                 </button>
                 <TrialInfoBadge
                   enabled={trialBadgeEnabled}
                   featureKey="staff_ads"
-                  positionClass="-top-1.5 -right-1.5"
+                  positionClass="top-1 right-1"
                 />
               </div>
             )}
@@ -2257,30 +2358,71 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('background')}
-                className={`min-h-[40px] pl-3.5 pr-7 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-all ${
+                className={`min-h-[40px] pl-3.5 pr-8 py-1.5 rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
                   activeTab === 'background'
                     ? 'bg-[#0284C7] text-white shadow-xs'
                     : 'bg-[#F0F9FF] border border-sky-200 text-[#1E293B] hover:bg-[#E0F2FE]'
                 }`}
               >
-                <Paintbrush className="w-3.5 h-3.5" />
-                {copy.tabBackground}
+                <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+                <span>{copy.tabBackground}</span>
               </button>
               <TrialInfoBadge
                 enabled={trialBadgeEnabled}
                 featureKey="staff_background"
-                positionClass="-top-1.5 -right-1.5"
+                positionClass="top-1 right-1"
               />
             </div>
           </div>
         )}
-      </div>
+      </section>
+
+      {/* Search Product / Barcode & Quick Add Product Bar right under the 2-column Menu Grid */}
+      <section className="bg-white/95 rounded-3xl border border-sky-200 p-3.5 sm:p-4 shadow-[0_10px_28px_rgba(148,163,184,0.14)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-4 h-4 text-[#0284C7] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchFilter}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSearchFilter(val);
+              if (val.trim() && activeTab !== 'products' && activeTab !== 'inventory') {
+                setActiveTab('products');
+              }
+            }}
+            placeholder={copy.searchProductsPlaceholder}
+            className="w-full min-h-[48px] pl-11 pr-10 py-2.5 rounded-full bg-[#F8FAFC] border border-sky-200 focus:border-[#38BDF8] focus:bg-white focus:outline-none text-[#1E293B] text-sm"
+          />
+          {searchFilter && (
+            <button
+              type="button"
+              onClick={() => setSearchFilter('')}
+              aria-label="Reset"
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full hover:bg-sky-100 text-slate-400 hover:text-[#1E293B] flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (activeTab !== 'products') setActiveTab('products');
+            openAddModal();
+          }}
+          className="min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer text-center leading-snug shrink-0 shadow-[0_8px_20px_rgba(125,211,252,0.34)] btn-pastel-spring"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          <span>{copy.addProductBtn}</span>
+        </button>
+      </section>
 
       {orderAlertToast && (
         <div
           role="status"
           aria-live="polite"
-          className={`p-4 rounded-3xl border shadow-[0_14px_34px_rgba(14,165,233,0.18)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-pop ${
+          className={`p-4 rounded-3xl border shadow-[0_14px_34px_rgba(148,163,184,0.18)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-pop ${
             orderAlertToast.kind === 'paid_online'
               ? 'bg-gradient-to-r from-[#ECFDF5] to-[#D1FAE5] border-emerald-300 text-emerald-950'
               : 'bg-gradient-to-r from-[#FEF3C7] to-[#E0F2FE] border-amber-300 text-[#1E293B]'
@@ -2302,7 +2444,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   ? (ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).paidOnlineTitle
                   : (ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).cashOrderTitle}
               </p>
-              <p className="text-xs sm:text-sm opacity-90 truncate">
+              <p className="text-xs sm:text-sm opacity-90 break-words leading-snug">
                 {orderAlertToast.customerName} ·{' '}
                 <span className="font-mono font-bold">{orderAlertToast.receiptNumber}</span> ·{' '}
                 <span className="font-mono font-extrabold">
@@ -2422,26 +2564,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       {/* TAB 1: KELOLA PRODUK */}
       {activeTab === 'products' && (
         <section className="space-y-4">
-
-          {/* Action Bar: Search & Add New */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <input
-              type="text"
-              value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder={copy.searchProductsPlaceholder}
-              className="w-full sm:w-80 lg:w-96 min-h-[48px] px-5 py-2.5 rounded-full bg-white/95 border border-sky-200 focus:border-[#38BDF8] focus:outline-none text-[#1E293B] text-sm shadow-[0_8px_20px_rgba(148,163,184,0.14)]"
-            />
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="min-h-[48px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer text-center leading-tight shrink-0 shadow-[0_8px_20px_rgba(125,211,252,0.34)] btn-pastel-spring"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>{copy.addProductBtn}</span>
-            </button>
-          </div>
-
           {renderBrandCategoryFilterPanel()}
 
           {loadingProducts ? (
@@ -2478,8 +2600,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl shrink-0 border border-sky-100"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-xs text-[#475569] truncate">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <p className="text-xs text-[#475569] break-words leading-snug">
                             {p.brand} · {getCategoryName(p.categorySlug)}
                           </p>
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E293B] shrink-0">
@@ -2487,10 +2609,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             {getTierLabel(tier).label}
                           </span>
                         </div>
-                        <h3 className="font-display font-bold text-[#1E293B] text-base leading-snug">
+                        <h3 className="font-display font-bold text-[#1E293B] text-base leading-snug break-words">
                           {p.name}
                         </h3>
-                        <p className="text-xs text-[#475569] truncate">
+                        <p className="text-xs text-[#475569] break-words leading-snug">
                           {[p.variant || copy.standardVariant, p.sizeVolume, p.ageRecommendation]
                             .filter(Boolean)
                             .join(' · ')}

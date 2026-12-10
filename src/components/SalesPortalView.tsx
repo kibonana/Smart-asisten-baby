@@ -537,7 +537,7 @@ export const SalesPortalView: React.FC<SalesPortalViewProps> = ({
   };
 
   return (
-    <main className="w-full max-w-6xl 2xl:max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-6 sm:py-9 space-y-6 animate-pastel-enter">
+    <main className="w-full max-w-6xl 2xl:max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-6 sm:pt-9 pb-20 sm:pb-24 space-y-6 animate-pastel-enter">
       {/* Header Sales Portal */}
       <header className="rounded-3xl bg-gradient-to-br from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border border-sky-200 p-5 sm:p-7 text-[#1E293B] shadow-[0_14px_36px_rgba(148,163,184,0.18)] space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

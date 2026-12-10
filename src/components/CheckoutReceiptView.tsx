@@ -1031,7 +1031,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   // POST-SUBMIT CASH CONFIRMATION (Waiting for Cash Payment at Cashier — NOT LUNAS)
   if (cashSubmittedOrder) {
     return (
-      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 py-8 sm:py-14">
+      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 pt-8 sm:pt-14 pb-12">
         <section className="animate-pastel-pop rounded-3xl bg-white/95 border border-amber-200 p-6 sm:p-10 shadow-[0_20px_50px_rgba(148,163,184,0.2)] text-center space-y-5">
           <div className="w-16 h-16 rounded-full bg-gradient-to-b from-[#FEF3C7] to-[#FDE68A] border border-amber-300 flex items-center justify-center mx-auto">
             <Banknote className="w-8 h-8 text-[#92400E]" />
@@ -1090,7 +1090,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     const countdownSecs = String(remainingSec % 60).padStart(2, '0');
 
     return (
-      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 py-6 sm:py-12">
+      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 pt-6 sm:pt-12 pb-12">
         <section className="animate-pastel-pop rounded-3xl bg-white/95 border border-sky-200 overflow-hidden shadow-[0_22px_54px_rgba(148,163,184,0.22)]">
           <div
             className={`px-6 py-5 border-b flex flex-wrap items-center justify-between gap-3 ${
@@ -1314,7 +1314,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                             {paymentSettings.ewalletProvider || 'E-Wallet'} ·{' '}
                             {paymentSettings.ewalletAccountName || store.name}
                           </p>
-                          <p className="font-mono text-base sm:text-lg font-extrabold text-[#0369A1] truncate">
+                          <p className="font-mono text-base sm:text-lg font-extrabold text-[#0369A1] break-all">
                             {paymentSettings.ewalletAccountNumber}
                           </p>
                         </div>
@@ -1383,7 +1383,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   // STEP 1: Consumer Biodata Form (Nama Konsumen + Nomor WhatsApp + Catatan Opsional)
   if (editingBiodata || !customerInfo) {
     return (
-      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 py-5 sm:py-10 space-y-6">
+      <main className="max-w-2xl 2xl:max-w-3xl mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-12 space-y-6">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 animate-pastel-enter">
           <button
             type="button"
@@ -1561,7 +1561,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
   // STEP 2: Rincian Total Belanja -> Submit Order to Store
   return (
-    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 py-5 sm:py-10 space-y-6">
+    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-12 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-enter">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
           <button
@@ -1669,7 +1669,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                         className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border border-sky-100 shrink-0"
                       />
                       <div className="min-w-0">
-                        <p className="text-xs font-medium text-[#475569] truncate">
+                        <p className="text-xs font-medium text-[#475569] break-words leading-snug">
                           {product.brand}
                           {product.sizeVolume ? ` · ${product.sizeVolume}` : ''}
                         </p>

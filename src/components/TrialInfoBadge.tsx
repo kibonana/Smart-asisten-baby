@@ -376,7 +376,7 @@ export const TrialInfoBadge: React.FC<TrialInfoBadgeProps> = ({
                   </p>
                   <h3
                     id={`trial-guide-title-${featureKey}`}
-                    className="font-display text-base font-extrabold text-[#1E293B] truncate"
+                    className="font-display text-base font-extrabold text-[#1E293B] leading-snug break-words"
                   >
                     {displayTitle}
                   </h3>

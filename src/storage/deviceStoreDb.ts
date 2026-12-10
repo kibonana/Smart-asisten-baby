@@ -1,3 +1,4 @@
+import { CATEGORY_MAP } from '../constants/categories';
 import { safeParseJsonResponse } from '../services/apiClient';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
@@ -723,15 +724,18 @@ export async function searchDeviceProducts(
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const all = await getAllDeviceProducts(storeId, false);
-  const matched = all.filter(
-    (p) =>
+  const matched = all.filter((p) => {
+    const catName = (CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
+    return (
       p.name.toLowerCase().includes(q) ||
       p.brand.toLowerCase().includes(q) ||
       p.variant.toLowerCase().includes(q) ||
       p.description.toLowerCase().includes(q) ||
       p.benefits.toLowerCase().includes(q) ||
-      p.barcode.toLowerCase().includes(q)
-  );
+      p.barcode.toLowerCase().includes(q) ||
+      catName.includes(q)
+    );
+  });
   return assignTierLabels(matched);
 }
 
