@@ -14,13 +14,16 @@ import {
   type DiscountType,
   type HomeAdsPayload,
   type OrderHistoryPeriod,
+  type OrderPaymentStatus,
   type OrderStatus,
+  type PaymentMethodId,
   type PriceTier,
   type ProductRecord,
   type ReportDateFilter,
   type SalesOrderItemRecord,
   type SalesOrderRecord,
   type StoreAdminRecord,
+  type StorePaymentSettings,
   type StorePublicInfo,
   type SubscriptionPlanId,
 } from '../src/types.ts';
@@ -284,7 +287,7 @@ export function initDatabase(): void {
     db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;`);
   }
 
-  // Safe incremental column upgrades on sales_orders & sales_order_items for Orderan Masuk / History Orderan
+  // Safe incremental column upgrades on sales_orders & sales_order_items for Orderan Masuk / History Orderan & Pembayaran
   if (tableExists('sales_orders')) {
     if (!hasColumn('sales_orders', 'note')) {
       db.exec(`ALTER TABLE sales_orders ADD COLUMN note TEXT NOT NULL DEFAULT '';`);
@@ -298,13 +301,94 @@ export function initDatabase(): void {
     if (!hasColumn('sales_orders', 'printer_name')) {
       db.exec(`ALTER TABLE sales_orders ADD COLUMN printer_name TEXT NOT NULL DEFAULT '';`);
     }
+    if (!hasColumn('sales_orders', 'payment_method')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'cash';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_status')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'waiting_cash';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_channel')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_channel TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_reference')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_reference TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_target_summary')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_target_summary TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'qris_payload')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN qris_payload TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_verified_source')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_verified_source TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_commit_hash')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_commit_hash TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'payment_verification_proof')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_verification_proof TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_orders', 'paid_at')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN paid_at TEXT;`);
+    }
+    if (!hasColumn('sales_orders', 'payment_updated_at')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_updated_at TEXT;`);
+    }
+    if (!hasColumn('sales_orders', 'payment_expires_at')) {
+      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_expires_at TEXT;`);
+    }
     db.exec(
       `CREATE INDEX IF NOT EXISTS idx_sales_orders_store_status ON sales_orders(store_id, status, created_at);`
+    );
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_sales_orders_payment_ref ON sales_orders(payment_reference);`
     );
   }
   if (tableExists('sales_order_items') && !hasColumn('sales_order_items', 'variant')) {
     db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
   }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS store_payment_settings (
+      store_id INTEGER PRIMARY KEY,
+      cash_enabled INTEGER NOT NULL DEFAULT 1,
+      bank_transfer_enabled INTEGER NOT NULL DEFAULT 0,
+      ewallet_qris_enabled INTEGER NOT NULL DEFAULT 0,
+      bank_name TEXT NOT NULL DEFAULT '',
+      bank_account_number TEXT NOT NULL DEFAULT '',
+      bank_account_holder TEXT NOT NULL DEFAULT '',
+      ewallet_provider TEXT NOT NULL DEFAULT '',
+      ewallet_account_number TEXT NOT NULL DEFAULT '',
+      ewallet_account_name TEXT NOT NULL DEFAULT '',
+      qris_merchant_name TEXT NOT NULL DEFAULT '',
+      qris_payload TEXT NOT NULL DEFAULT '',
+      qris_image_url TEXT NOT NULL DEFAULT '',
+      payment_instructions TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payment_intents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      receipt_number TEXT NOT NULL,
+      payment_method TEXT NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'pending_online',
+      payment_channel TEXT NOT NULL DEFAULT '',
+      payment_reference TEXT NOT NULL,
+      payment_target_summary TEXT NOT NULL DEFAULT '',
+      qris_payload TEXT NOT NULL DEFAULT '',
+      payment_commit_hash TEXT NOT NULL,
+      payment_reveal_token TEXT NOT NULL,
+      total_amount INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      verified_source TEXT NOT NULL DEFAULT '',
+      paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(store_id, receipt_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_ref ON payment_intents(payment_reference);
+  `);
 
   purgeExpiredAds();
 
@@ -487,6 +571,18 @@ function createMultiStoreTables(): void {
       status TEXT NOT NULL DEFAULT 'incoming',
       printed_at TEXT,
       printer_name TEXT NOT NULL DEFAULT '',
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      payment_status TEXT NOT NULL DEFAULT 'waiting_cash',
+      payment_channel TEXT NOT NULL DEFAULT '',
+      payment_reference TEXT NOT NULL DEFAULT '',
+      payment_target_summary TEXT NOT NULL DEFAULT '',
+      qris_payload TEXT NOT NULL DEFAULT '',
+      payment_verified_source TEXT NOT NULL DEFAULT '',
+      payment_commit_hash TEXT NOT NULL DEFAULT '',
+      payment_verification_proof TEXT NOT NULL DEFAULT '',
+      paid_at TEXT,
+      payment_updated_at TEXT,
+      payment_expires_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       UNIQUE(store_id, receipt_number),
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
@@ -3411,7 +3507,43 @@ interface RawSalesOrderRow {
   status: string;
   printed_at: string | null;
   printer_name: string;
+  payment_method?: string;
+  payment_status?: string;
+  payment_channel?: string;
+  payment_reference?: string;
+  payment_target_summary?: string;
+  qris_payload?: string;
+  payment_verified_source?: string;
+  payment_commit_hash?: string;
+  payment_verification_proof?: string;
+  paid_at?: string | null;
+  payment_updated_at?: string | null;
+  payment_expires_at?: string | null;
   created_at: string;
+}
+
+const SALES_ORDER_SELECT_COLS = `id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+  subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+  printer_name, payment_method, payment_status, payment_channel, payment_reference,
+  payment_target_summary, qris_payload, payment_verified_source, payment_commit_hash,
+  payment_verification_proof, paid_at, payment_updated_at, payment_expires_at, created_at`;
+
+function normalizePaymentMethod(raw: unknown): PaymentMethodId {
+  if (raw === 'bank_transfer' || raw === 'ewallet_qris') return raw;
+  return 'cash';
+}
+
+function normalizePaymentStatus(raw: unknown, method: PaymentMethodId): OrderPaymentStatus {
+  if (
+    raw === 'waiting_cash' ||
+    raw === 'pending_online' ||
+    raw === 'paid' ||
+    raw === 'failed' ||
+    raw === 'expired'
+  ) {
+    return raw;
+  }
+  return method === 'cash' ? 'waiting_cash' : 'pending_online';
 }
 
 function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
@@ -3451,6 +3583,9 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
       ? row.created_at
       : row.created_at.replace(' ', 'T');
 
+    const paymentMethod = normalizePaymentMethod(row.payment_method);
+    const paymentStatus = normalizePaymentStatus(row.payment_status, paymentMethod);
+
     return {
       id: row.id,
       storeId: row.store_id,
@@ -3467,6 +3602,18 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
       status: row.status === 'printed' ? 'printed' : 'incoming',
       printedAt: row.printed_at || null,
       printerName: row.printer_name || '',
+      paymentMethod,
+      paymentStatus,
+      paymentChannel: row.payment_channel || '',
+      paymentReference: row.payment_reference || '',
+      paymentTargetSummary: row.payment_target_summary || '',
+      qrisPayload: row.qris_payload || '',
+      paymentVerifiedSource: row.payment_verified_source || '',
+      paymentCommitHash: row.payment_commit_hash || '',
+      paymentVerificationProof: row.payment_verification_proof || '',
+      paidAt: row.paid_at || null,
+      paymentUpdatedAt: row.payment_updated_at || null,
+      paymentExpiresAt: row.payment_expires_at || null,
       items,
       createdAt: isoCreated,
     };
@@ -3487,6 +3634,18 @@ export function recordStoreSale(input: {
   status?: OrderStatus;
   printedAt?: string | null;
   printerName?: string;
+  paymentMethod?: PaymentMethodId;
+  paymentStatus?: OrderPaymentStatus;
+  paymentChannel?: string;
+  paymentReference?: string;
+  paymentTargetSummary?: string;
+  qrisPayload?: string;
+  paymentVerifiedSource?: string;
+  paymentCommitHash?: string;
+  paymentVerificationProof?: string;
+  paidAt?: string | null;
+  paymentUpdatedAt?: string | null;
+  paymentExpiresAt?: string | null;
   createdAt?: string;
   items: SalesOrderItemRecord[];
 }): { saved: boolean; duplicate: boolean; order: SalesOrderRecord | null } {
@@ -3497,9 +3656,7 @@ export function recordStoreSale(input: {
 
   const existing = db
     .prepare(
-      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-              printer_name, created_at
+      `SELECT ${SALES_ORDER_SELECT_COLS}
        FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
     )
     .get(input.storeId, receiptNumber) as RawSalesOrderRow | undefined;
@@ -3526,6 +3683,66 @@ export function recordStoreSale(input: {
       : null;
   const printerName = status === 'printed' ? String(input.printerName || '').trim().slice(0, 120) : '';
 
+  const paymentMethod = normalizePaymentMethod(input.paymentMethod);
+  let paymentStatus = normalizePaymentStatus(input.paymentStatus, paymentMethod);
+  // Check if an already-paid intent exists in SQLite for this receipt
+  const existingIntent =
+    paymentMethod !== 'cash'
+      ? (db
+          .prepare(
+            `SELECT payment_status, payment_channel, payment_reference, payment_target_summary,
+                    qris_payload, payment_commit_hash, verified_source, paid_at, expires_at, updated_at
+             FROM payment_intents WHERE store_id = ? AND receipt_number = ?`
+          )
+          .get(input.storeId, receiptNumber) as any)
+      : undefined;
+
+  if (existingIntent?.payment_status === 'paid') {
+    paymentStatus = 'paid';
+  } else if (paymentMethod !== 'cash' && paymentStatus === 'paid') {
+    // Prevent unverified client create payloads from forcing online payment as paid
+    paymentStatus = 'pending_online';
+  }
+
+  const paymentChannel = String(
+    existingIntent?.payment_channel || input.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : '')
+  )
+    .trim()
+    .slice(0, 80);
+  const paymentReference = String(existingIntent?.payment_reference || input.paymentReference || '')
+    .trim()
+    .slice(0, 80);
+  const paymentTargetSummary = String(
+    existingIntent?.payment_target_summary || input.paymentTargetSummary || ''
+  )
+    .trim()
+    .slice(0, 240);
+  const qrisPayload = String(existingIntent?.qris_payload || input.qrisPayload || '')
+    .trim()
+    .slice(0, 1024);
+  const paymentCommitHash = String(existingIntent?.payment_commit_hash || input.paymentCommitHash || '')
+    .trim()
+    .slice(0, 128);
+  const paymentVerifiedSource = String(
+    existingIntent?.verified_source || input.paymentVerifiedSource || ''
+  )
+    .trim()
+    .slice(0, 80);
+  const paymentVerificationProof = String(input.paymentVerificationProof || '')
+    .trim()
+    .slice(0, 128);
+  const paidAt =
+    existingIntent?.paid_at ||
+    (paymentStatus === 'paid' && input.paidAt ? String(input.paidAt).slice(0, 64) : null);
+  const paymentUpdatedAt =
+    existingIntent?.updated_at ||
+    (typeof input.paymentUpdatedAt === 'string' ? input.paymentUpdatedAt.slice(0, 64) : normalizedCreatedAt);
+  const paymentExpiresAt =
+    existingIntent?.expires_at ||
+    (typeof input.paymentExpiresAt === 'string' && input.paymentExpiresAt.trim()
+      ? input.paymentExpiresAt.trim().slice(0, 64)
+      : null);
+
   let createdOrderId = 0;
   const tx = db.transaction(() => {
     const info = db
@@ -3533,8 +3750,12 @@ export function recordStoreSale(input: {
         `INSERT INTO sales_orders (
            store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
            subtotal_amount, priority_fee, total_amount, is_priority_order,
-           status, printed_at, printer_name, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           status, printed_at, printer_name,
+           payment_method, payment_status, payment_channel, payment_reference,
+           payment_target_summary, qris_payload, payment_verified_source,
+           payment_commit_hash, payment_verification_proof, paid_at, payment_updated_at,
+           payment_expires_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.storeId,
@@ -3550,6 +3771,18 @@ export function recordStoreSale(input: {
         status,
         printedAt,
         printerName,
+        paymentMethod,
+        paymentStatus,
+        paymentChannel,
+        paymentReference,
+        paymentTargetSummary,
+        qrisPayload,
+        paymentVerifiedSource,
+        paymentCommitHash,
+        paymentVerificationProof,
+        paidAt,
+        paymentUpdatedAt,
+        paymentExpiresAt,
         normalizedCreatedAt
       );
 
@@ -3587,6 +3820,7 @@ export function recordStoreSale(input: {
         receiptNumber,
         totalAmount: input.totalAmount,
         totalUnits,
+        paymentMethod,
       });
     }
   });
@@ -3594,9 +3828,7 @@ export function recordStoreSale(input: {
   tx();
   const inserted = db
     .prepare(
-      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-              printer_name, created_at
+      `SELECT ${SALES_ORDER_SELECT_COLS}
        FROM sales_orders WHERE id = ? AND store_id = ?`
     )
     .get(createdOrderId, input.storeId) as RawSalesOrderRow | undefined;
@@ -3616,9 +3848,7 @@ export function getStoreSalesOrdersForPeriod(
   const { clause, params } = getDateFilterSql(filter, customDate);
   const orderRows = db
     .prepare(
-      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-              printer_name, created_at
+      `SELECT ${SALES_ORDER_SELECT_COLS}
        FROM sales_orders
        WHERE store_id = ? AND ${clause}
        ORDER BY created_at DESC, id DESC`
@@ -3642,9 +3872,7 @@ export function listStoreOrdersByStatus(
     statusFilter === 'incoming' || statusFilter === 'printed'
       ? db
           .prepare(
-            `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-                    subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-                    printer_name, created_at
+            `SELECT ${SALES_ORDER_SELECT_COLS}
              FROM sales_orders
              WHERE store_id = ? AND status = ?
              ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
@@ -3652,9 +3880,7 @@ export function listStoreOrdersByStatus(
           .all(storeId, statusFilter)
       : db
           .prepare(
-            `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-                    subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-                    printer_name, created_at
+            `SELECT ${SALES_ORDER_SELECT_COLS}
              FROM sales_orders
              WHERE store_id = ?
              ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
@@ -3710,15 +3936,29 @@ export function markStoreOrderPrinted(
 
   const existing = db
     .prepare(
-      `SELECT id, status, printed_at, printer_name
+      `SELECT id, status, printed_at, printer_name, payment_method, payment_status, paid_at
        FROM sales_orders
        WHERE store_id = ? AND receipt_number = ?`
     )
     .get(storeId, cleanReceipt) as
-    | { id: number; status: string; printed_at: string | null; printer_name: string }
+    | {
+        id: number;
+        status: string;
+        printed_at: string | null;
+        printer_name: string;
+        payment_method?: string;
+        payment_status?: string;
+        paid_at?: string | null;
+      }
     | undefined;
 
   if (!existing) return null;
+
+  const paymentMethod = normalizePaymentMethod(existing.payment_method);
+  const paymentStatus = normalizePaymentStatus(existing.payment_status, paymentMethod);
+  if (paymentMethod !== 'cash' && paymentStatus !== 'paid') {
+    throw new Error('Pembayaran online untuk order ini belum terverifikasi LUNAS.');
+  }
 
   const cleanPrinter = (printerName || '').trim().slice(0, 120) || 'Struk Digital / Browser Print';
   const resolvedPrintedAt = (() => {
@@ -3731,19 +3971,31 @@ export function markStoreOrderPrinted(
     return new Date().toISOString();
   })();
 
-  db.prepare(
-    `UPDATE sales_orders
-     SET status = 'printed',
-         printed_at = ?,
-         printer_name = ?
-     WHERE id = ? AND store_id = ?`
-  ).run(resolvedPrintedAt, cleanPrinter, existing.id, storeId);
+  if (paymentMethod === 'cash') {
+    db.prepare(
+      `UPDATE sales_orders
+       SET status = 'printed',
+           printed_at = ?,
+           printer_name = ?,
+           payment_status = 'paid',
+           paid_at = COALESCE(paid_at, ?),
+           payment_verified_source = CASE WHEN payment_verified_source = '' THEN 'cashier_cash' ELSE payment_verified_source END,
+           payment_updated_at = ?
+       WHERE id = ? AND store_id = ?`
+    ).run(resolvedPrintedAt, cleanPrinter, resolvedPrintedAt, resolvedPrintedAt, existing.id, storeId);
+  } else {
+    db.prepare(
+      `UPDATE sales_orders
+       SET status = 'printed',
+           printed_at = ?,
+           printer_name = ?
+       WHERE id = ? AND store_id = ?`
+    ).run(resolvedPrintedAt, cleanPrinter, existing.id, storeId);
+  }
 
   const updated = db
     .prepare(
-      `SELECT id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-              subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
-              printer_name, created_at
+      `SELECT ${SALES_ORDER_SELECT_COLS}
        FROM sales_orders
        WHERE id = ? AND store_id = ?`
     )
@@ -4111,4 +4363,360 @@ export function getOrCreateSessionSecret(): string {
   ).run(secret);
   return secret;
 }
+
+// --- OWNER PAYMENT SETTINGS & SERVER-SIDE ONLINE PAYMENT VERIFICATION ---
+
+export function defaultStorePaymentSettings(storeId: number): StorePaymentSettings {
+  return {
+    store_id: storeId,
+    cashEnabled: true,
+    bankTransferEnabled: false,
+    ewalletQrisEnabled: false,
+    bankName: '',
+    bankAccountNumber: '',
+    bankAccountHolder: '',
+    ewalletProvider: '',
+    ewalletAccountNumber: '',
+    ewalletAccountName: '',
+    qrisMerchantName: '',
+    qrisPayload: '',
+    qrisImageUrl: '',
+    paymentInstructions: '',
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+export function getStorePaymentSettings(storeId: number): StorePaymentSettings {
+  const row = db
+    .prepare(
+      `SELECT store_id, cash_enabled, bank_transfer_enabled, ewallet_qris_enabled,
+              bank_name, bank_account_number, bank_account_holder,
+              ewallet_provider, ewallet_account_number, ewallet_account_name,
+              qris_merchant_name, qris_payload, qris_image_url,
+              payment_instructions, updated_at
+       FROM store_payment_settings
+       WHERE store_id = ?`
+    )
+    .get(storeId) as any;
+
+  if (!row) {
+    return defaultStorePaymentSettings(storeId);
+  }
+
+  return {
+    store_id: Number(row.store_id) || storeId,
+    cashEnabled: Boolean(row.cash_enabled),
+    bankTransferEnabled: Boolean(row.bank_transfer_enabled),
+    ewalletQrisEnabled: Boolean(row.ewallet_qris_enabled),
+    bankName: String(row.bank_name || ''),
+    bankAccountNumber: String(row.bank_account_number || ''),
+    bankAccountHolder: String(row.bank_account_holder || ''),
+    ewalletProvider: String(row.ewallet_provider || ''),
+    ewalletAccountNumber: String(row.ewallet_account_number || ''),
+    ewalletAccountName: String(row.ewallet_account_name || ''),
+    qrisMerchantName: String(row.qris_merchant_name || ''),
+    qrisPayload: String(row.qris_payload || ''),
+    qrisImageUrl: String(row.qris_image_url || ''),
+    paymentInstructions: String(row.payment_instructions || ''),
+    updatedAt: String(row.updated_at || new Date().toISOString()),
+  };
+}
+
+export function upsertStorePaymentSettings(
+  storeId: number,
+  input: Partial<StorePaymentSettings>
+): StorePaymentSettings {
+  const current = getStorePaymentSettings(storeId);
+  const nowIso = new Date().toISOString();
+
+  const next: StorePaymentSettings = {
+    store_id: storeId,
+    cashEnabled: typeof input.cashEnabled === 'boolean' ? input.cashEnabled : current.cashEnabled,
+    bankTransferEnabled:
+      typeof input.bankTransferEnabled === 'boolean'
+        ? input.bankTransferEnabled
+        : current.bankTransferEnabled,
+    ewalletQrisEnabled:
+      typeof input.ewalletQrisEnabled === 'boolean'
+        ? input.ewalletQrisEnabled
+        : current.ewalletQrisEnabled,
+    bankName:
+      typeof input.bankName === 'string' ? input.bankName.trim().slice(0, 80) : current.bankName,
+    bankAccountNumber:
+      typeof input.bankAccountNumber === 'string'
+        ? input.bankAccountNumber.trim().slice(0, 64)
+        : current.bankAccountNumber,
+    bankAccountHolder:
+      typeof input.bankAccountHolder === 'string'
+        ? input.bankAccountHolder.trim().slice(0, 120)
+        : current.bankAccountHolder,
+    ewalletProvider:
+      typeof input.ewalletProvider === 'string'
+        ? input.ewalletProvider.trim().slice(0, 80)
+        : current.ewalletProvider,
+    ewalletAccountNumber:
+      typeof input.ewalletAccountNumber === 'string'
+        ? input.ewalletAccountNumber.trim().slice(0, 64)
+        : current.ewalletAccountNumber,
+    ewalletAccountName:
+      typeof input.ewalletAccountName === 'string'
+        ? input.ewalletAccountName.trim().slice(0, 120)
+        : current.ewalletAccountName,
+    qrisMerchantName:
+      typeof input.qrisMerchantName === 'string'
+        ? input.qrisMerchantName.trim().slice(0, 120)
+        : current.qrisMerchantName,
+    qrisPayload:
+      typeof input.qrisPayload === 'string'
+        ? input.qrisPayload.trim().slice(0, 1024)
+        : current.qrisPayload,
+    qrisImageUrl:
+      typeof input.qrisImageUrl === 'string'
+        ? input.qrisImageUrl.trim().slice(0, 300000)
+        : current.qrisImageUrl,
+    paymentInstructions:
+      typeof input.paymentInstructions === 'string'
+        ? input.paymentInstructions.trim().slice(0, 400)
+        : current.paymentInstructions,
+    updatedAt:
+      typeof input.updatedAt === 'string' && input.updatedAt.trim()
+        ? input.updatedAt.trim().slice(0, 64)
+        : nowIso,
+  };
+
+  db.prepare(
+    `INSERT INTO store_payment_settings (
+       store_id, cash_enabled, bank_transfer_enabled, ewallet_qris_enabled,
+       bank_name, bank_account_number, bank_account_holder,
+       ewallet_provider, ewallet_account_number, ewallet_account_name,
+       qris_merchant_name, qris_payload, qris_image_url,
+       payment_instructions, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(store_id) DO UPDATE SET
+       cash_enabled = excluded.cash_enabled,
+       bank_transfer_enabled = excluded.bank_transfer_enabled,
+       ewallet_qris_enabled = excluded.ewallet_qris_enabled,
+       bank_name = excluded.bank_name,
+       bank_account_number = excluded.bank_account_number,
+       bank_account_holder = excluded.bank_account_holder,
+       ewallet_provider = excluded.ewallet_provider,
+       ewallet_account_number = excluded.ewallet_account_number,
+       ewallet_account_name = excluded.ewallet_account_name,
+       qris_merchant_name = excluded.qris_merchant_name,
+       qris_payload = excluded.qris_payload,
+       qris_image_url = excluded.qris_image_url,
+       payment_instructions = excluded.payment_instructions,
+       updated_at = excluded.updated_at`
+  ).run(
+    next.store_id,
+    next.cashEnabled ? 1 : 0,
+    next.bankTransferEnabled ? 1 : 0,
+    next.ewalletQrisEnabled ? 1 : 0,
+    next.bankName,
+    next.bankAccountNumber,
+    next.bankAccountHolder,
+    next.ewalletProvider,
+    next.ewalletAccountNumber,
+    next.ewalletAccountName,
+    next.qrisMerchantName,
+    next.qrisPayload,
+    next.qrisImageUrl,
+    next.paymentInstructions,
+    next.updatedAt
+  );
+
+  return next;
+}
+
+export interface PaymentIntentSecretRecord {
+  storeId: number;
+  receiptNumber: string;
+  paymentMethod: Extract<PaymentMethodId, 'bank_transfer' | 'ewallet_qris'>;
+  paymentStatus: OrderPaymentStatus;
+  paymentChannel: string;
+  paymentReference: string;
+  paymentTargetSummary: string;
+  qrisPayload: string;
+  paymentCommitHash: string;
+  paymentRevealToken: string;
+  totalAmount: number;
+  expiresAt: string;
+  verifiedSource: string;
+  paidAt: string | null;
+  updatedAt: string;
+}
+
+function mapRawPaymentIntent(row: any): PaymentIntentSecretRecord {
+  return {
+    storeId: Number(row.store_id),
+    receiptNumber: String(row.receipt_number),
+    paymentMethod: row.payment_method === 'ewallet_qris' ? 'ewallet_qris' : 'bank_transfer',
+    paymentStatus: normalizePaymentStatus(row.payment_status, row.payment_method),
+    paymentChannel: String(row.payment_channel || ''),
+    paymentReference: String(row.payment_reference || ''),
+    paymentTargetSummary: String(row.payment_target_summary || ''),
+    qrisPayload: String(row.qris_payload || ''),
+    paymentCommitHash: String(row.payment_commit_hash || ''),
+    paymentRevealToken: String(row.payment_reveal_token || ''),
+    totalAmount: Number(row.total_amount) || 0,
+    expiresAt: String(row.expires_at || ''),
+    verifiedSource: String(row.verified_source || ''),
+    paidAt: row.paid_at || null,
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function createPaymentIntentRecord(input: {
+  storeId: number;
+  receiptNumber: string;
+  paymentMethod: Extract<PaymentMethodId, 'bank_transfer' | 'ewallet_qris'>;
+  paymentChannel: string;
+  paymentReference: string;
+  paymentTargetSummary: string;
+  qrisPayload: string;
+  totalAmount: number;
+  expiresAt: string;
+}): PaymentIntentSecretRecord {
+  const existing = db
+    .prepare(`SELECT * FROM payment_intents WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, input.receiptNumber) as any;
+  if (existing) {
+    return mapRawPaymentIntent(existing);
+  }
+
+  const revealToken = crypto.randomBytes(32).toString('hex');
+  const commitHash = crypto.createHash('sha256').update(revealToken).digest('hex');
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO payment_intents (
+       store_id, receipt_number, payment_method, payment_status,
+       payment_channel, payment_reference, payment_target_summary, qris_payload,
+       payment_commit_hash, payment_reveal_token, total_amount, expires_at,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, 'pending_online', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    input.storeId,
+    input.receiptNumber.trim(),
+    input.paymentMethod,
+    input.paymentChannel.trim().slice(0, 80),
+    input.paymentReference.trim().slice(0, 80),
+    input.paymentTargetSummary.trim().slice(0, 240),
+    input.qrisPayload.trim().slice(0, 1024),
+    commitHash,
+    revealToken,
+    Math.max(0, Math.round(Number(input.totalAmount) || 0)),
+    input.expiresAt,
+    nowIso,
+    nowIso
+  );
+
+  const inserted = db
+    .prepare(`SELECT * FROM payment_intents WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, input.receiptNumber) as any;
+  return mapRawPaymentIntent(inserted);
+}
+
+export function getPaymentIntentSecret(
+  storeId: number,
+  receiptNumber: string
+): PaymentIntentSecretRecord | null {
+  const row = db
+    .prepare(`SELECT * FROM payment_intents WHERE store_id = ? AND receipt_number = ?`)
+    .get(storeId, receiptNumber.trim()) as any;
+  return row ? mapRawPaymentIntent(row) : null;
+}
+
+export function getPaymentIntentByReference(
+  paymentReference: string
+): PaymentIntentSecretRecord | null {
+  const cleanRef = paymentReference.trim();
+  if (!cleanRef) return null;
+  const row = db
+    .prepare(
+      `SELECT * FROM payment_intents WHERE payment_reference = ? OR receipt_number = ? ORDER BY id DESC LIMIT 1`
+    )
+    .get(cleanRef, cleanRef) as any;
+  return row ? mapRawPaymentIntent(row) : null;
+}
+
+export function settleOnlinePaymentRecord(input: {
+  storeId: number;
+  receiptNumber: string;
+  nextStatus: 'paid' | 'failed' | 'expired';
+  verifiedSource: string;
+}): {
+  intent: PaymentIntentSecretRecord | null;
+  order: SalesOrderRecord | null;
+  alreadyPaid: boolean;
+} {
+  const cleanReceipt = input.receiptNumber.trim();
+  const intentRow = db
+    .prepare(`SELECT * FROM payment_intents WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, cleanReceipt) as any;
+
+  const nowIso = new Date().toISOString();
+  const paidAt = input.nextStatus === 'paid' ? nowIso : null;
+  const cleanSource = input.verifiedSource.trim().slice(0, 80) || 'payment_webhook';
+
+  let alreadyPaid = false;
+  if (intentRow) {
+    if (intentRow.payment_status === 'paid') {
+      alreadyPaid = true;
+    } else {
+      db.prepare(
+        `UPDATE payment_intents
+         SET payment_status = ?,
+             verified_source = ?,
+             paid_at = COALESCE(?, paid_at),
+             updated_at = ?
+         WHERE store_id = ? AND receipt_number = ?`
+      ).run(input.nextStatus, cleanSource, paidAt, nowIso, input.storeId, cleanReceipt);
+    }
+  }
+
+  const revealProof = intentRow ? String(intentRow.payment_reveal_token || '') : '';
+  const orderRow = db
+    .prepare(`SELECT id, payment_status FROM sales_orders WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, cleanReceipt) as { id: number; payment_status: string } | undefined;
+
+  if (orderRow) {
+    if (orderRow.payment_status === 'paid') {
+      alreadyPaid = true;
+    } else {
+      db.prepare(
+        `UPDATE sales_orders
+         SET payment_status = ?,
+             payment_verified_source = ?,
+             payment_verification_proof = CASE WHEN ? != '' THEN ? ELSE payment_verification_proof END,
+             paid_at = COALESCE(?, paid_at),
+             payment_updated_at = ?
+         WHERE id = ? AND store_id = ?`
+      ).run(
+        input.nextStatus,
+        cleanSource,
+        revealProof,
+        revealProof,
+        paidAt,
+        nowIso,
+        orderRow.id,
+        input.storeId
+      );
+    }
+  }
+
+  const updatedIntent = db
+    .prepare(`SELECT * FROM payment_intents WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, cleanReceipt) as any;
+  const updatedOrderRow = db
+    .prepare(`SELECT ${SALES_ORDER_SELECT_COLS} FROM sales_orders WHERE store_id = ? AND receipt_number = ?`)
+    .get(input.storeId, cleanReceipt) as RawSalesOrderRow | undefined;
+
+  return {
+    intent: updatedIntent ? mapRawPaymentIntent(updatedIntent) : null,
+    order: updatedOrderRow ? hydrateSalesOrders([updatedOrderRow])[0] || null : null,
+    alreadyPaid,
+  };
+}
+
 

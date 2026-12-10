@@ -13,6 +13,7 @@ import {
   activateStoreAdPlan,
   assignDeveloperAdMode,
   BANNER_UPLOAD_DIR,
+  createPaymentIntentRecord,
   createProduct,
   deleteAdBannerSlot,
   deleteAdBrandCampaign,
@@ -26,11 +27,14 @@ import {
   getDeveloperState,
   getHomeAdVideos,
   getOrCreateSessionSecret,
+  getPaymentIntentByReference,
+  getPaymentIntentSecret,
   getProductById,
   getProductsByCategory,
   getProductsByIds,
   getStoreById,
   getStoreCustomBackground,
+  getStorePaymentSettings,
   getStoreSalesOrdersForPeriod,
   hasSessionRated,
   initDatabase,
@@ -58,6 +62,7 @@ import {
   searchProducts,
   setStoreActiveStatus,
   setStoreCustomBackground,
+  settleOnlinePaymentRecord,
   updateDeveloperState,
   updateProduct,
   updateProductInventory,
@@ -66,21 +71,26 @@ import {
   upsertAdBanner,
   upsertAdBrandCampaign,
   upsertAdVideo,
+  upsertStorePaymentSettings,
   verifyDeveloperPassword,
   verifyStoreOwnerLogin,
   verifyStoreStaffLogin,
   verifyTrialAccountLogin,
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
+import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
 import { normalizeAdBrandKey } from './src/utils/adBrandUtils.ts';
 import type {
   CategorySlug,
   DiscountType,
   OrderHistoryPeriod,
+  OrderPaymentStatus,
   OrderStatus,
+  PaymentMethodId,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
+  StorePaymentSettings,
   SubscriptionPlanId,
 } from './src/types.ts';
 
@@ -131,7 +141,14 @@ interface OwnerRequest extends Request {
   ownerStoreId?: number;
 }
 
-type StoreSyncTopic = 'orders' | 'products' | 'ads' | 'background' | 'ratings' | 'store';
+type StoreSyncTopic =
+  | 'orders'
+  | 'products'
+  | 'ads'
+  | 'background'
+  | 'ratings'
+  | 'store'
+  | 'payment_settings';
 
 const storeEventClients = new Map<number, Set<Response>>();
 
@@ -386,7 +403,172 @@ function validateStoreForConsumer(rawStoreId: unknown, res: Response): number | 
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
+
+  async function resolveStorePaymentSettingsSynced(storeId: number): Promise<StorePaymentSettings> {
+    const localSettings = getStorePaymentSettings(storeId);
+    const fsDoc = await getFirestoreDoc(`stores/${storeId}/settings/payment_config`);
+    if (fsDoc && fsDoc.settingType === 'payment_config') {
+      const fsUpdated = Date.parse(String(fsDoc.updatedAt || '')) || 0;
+      const localUpdated = Date.parse(String(localSettings.updatedAt || '')) || 0;
+      if (fsUpdated >= localUpdated) {
+        return upsertStorePaymentSettings(storeId, {
+          cashEnabled: Boolean(fsDoc.cashEnabled),
+          bankTransferEnabled: Boolean(fsDoc.bankTransferEnabled),
+          ewalletQrisEnabled: Boolean(fsDoc.ewalletQrisEnabled),
+          bankName: String(fsDoc.bankName || ''),
+          bankAccountNumber: String(fsDoc.bankAccountNumber || ''),
+          bankAccountHolder: String(fsDoc.bankAccountHolder || ''),
+          ewalletProvider: String(fsDoc.ewalletProvider || ''),
+          ewalletAccountNumber: String(fsDoc.ewalletAccountNumber || ''),
+          ewalletAccountName: String(fsDoc.ewalletAccountName || ''),
+          qrisMerchantName: String(fsDoc.qrisMerchantName || ''),
+          qrisPayload: String(fsDoc.qrisPayload || ''),
+          qrisImageUrl: String(fsDoc.qrisImageUrl || ''),
+          paymentInstructions: String(fsDoc.paymentInstructions || ''),
+          updatedAt: String(fsDoc.updatedAt || new Date().toISOString()),
+        });
+      }
+    }
+    return localSettings;
+  }
+
+  async function verifyStoreExistsCloudOrLocal(storeId: number): Promise<{
+    exists: boolean;
+    isActive: boolean;
+    name: string;
+    isTrial?: boolean;
+    blockReason?: string;
+  }> {
+    const localStore = getStoreById(storeId);
+    if (localStore) {
+      return {
+        exists: true,
+        isActive: Boolean(localStore.isSubscriptionValid),
+        name: localStore.name,
+        isTrial: localStore.isTrial,
+        blockReason: localStore.blockReason,
+      };
+    }
+    const fsStore = await getFirestoreDoc(`stores/${storeId}`);
+    if (fsStore && Number(fsStore.store_id) === storeId) {
+      return {
+        exists: true,
+        isActive: Boolean(fsStore.isActive) && Boolean(fsStore.isSubscriptionValid),
+        name: String(fsStore.name || `Toko #${storeId}`),
+        isTrial: false,
+        blockReason: String(fsStore.blockReason || ''),
+      };
+    }
+    return { exists: false, isActive: false, name: '' };
+  }
+
+  async function executeVerifiedOnlineSettlement(params: {
+    storeId: number;
+    receiptNumber: string;
+    nextStatus: 'paid' | 'failed' | 'expired';
+    verifiedSource: string;
+  }) {
+    const settled = settleOnlinePaymentRecord(params);
+    const nowIso = new Date().toISOString();
+    const paidAt = params.nextStatus === 'paid' ? settled.intent?.paidAt || nowIso : undefined;
+    const revealToken = settled.intent?.paymentRevealToken || '';
+
+    let firestoreSynced = false;
+    if (revealToken && settled.intent?.paymentCommitHash) {
+      const updateFields: Record<string, unknown> = {
+        paymentStatus: params.nextStatus,
+        paymentVerifiedSource: params.verifiedSource,
+        paymentVerificationProof: revealToken,
+        paymentUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const maskKeys = [
+        'paymentStatus',
+        'paymentVerifiedSource',
+        'paymentVerificationProof',
+        'paymentUpdatedAt',
+        'updatedAt',
+      ];
+      if (params.nextStatus === 'paid' && paidAt) {
+        updateFields.paidAt = paidAt;
+        maskKeys.push('paidAt');
+      }
+      const patchRes = await patchFirestoreDoc(
+        `stores/${params.storeId}/orders/${params.receiptNumber}`,
+        updateFields,
+        maskKeys
+      );
+      firestoreSynced = patchRes.ok;
+    }
+
+    broadcastStoreEvent(params.storeId, 'orders', {
+      receiptNumber: params.receiptNumber,
+      paymentStatus: params.nextStatus,
+      verifiedSource: params.verifiedSource,
+    });
+
+    return {
+      ...settled,
+      firestoreSynced,
+    };
+  }
+
+  function verifyWebhookSignature(
+    req: Request & { rawBody?: string },
+    meta: { storeId: number; receiptNumber: string; nextStatus: string; amount?: number }
+  ): boolean {
+    const xenditToken = (process.env.XENDIT_CALLBACK_TOKEN || '').trim();
+    const headerXendit = String(req.headers['x-callback-token'] || '').trim();
+    if (xenditToken && headerXendit && timingSafeComparePlain(headerXendit, xenditToken)) {
+      return true;
+    }
+
+    const midtransServerKey = (process.env.MIDTRANS_SERVER_KEY || '').trim();
+    if (
+      midtransServerKey &&
+      typeof req.body?.signature_key === 'string' &&
+      typeof req.body?.order_id === 'string' &&
+      typeof req.body?.status_code === 'string' &&
+      typeof req.body?.gross_amount === 'string'
+    ) {
+      const expectedMidtrans = crypto
+        .createHash('sha512')
+        .update(
+          `${req.body.order_id}${req.body.status_code}${req.body.gross_amount}${midtransServerKey}`
+        )
+        .digest('hex');
+      if (timingSafeComparePlain(req.body.signature_key.trim().toLowerCase(), expectedMidtrans)) {
+        return true;
+      }
+    }
+
+    const webhookSig = String(req.headers['x-payment-signature'] || '').trim().toLowerCase();
+    if (!webhookSig) return false;
+
+    const secret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim() || SESSION_SECRET;
+    const rawBody = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
+    const expectedRawHmac = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    if (timingSafeComparePlain(webhookSig, expectedRawHmac)) {
+      return true;
+    }
+
+    const canonicalPayload = `${meta.storeId}|${meta.receiptNumber}|${meta.nextStatus}|${
+      typeof meta.amount === 'number' ? Math.round(meta.amount) : ''
+    }`;
+    const expectedCanonicalHmac = crypto
+      .createHmac('sha256', secret)
+      .update(canonicalPayload)
+      .digest('hex');
+    return timingSafeComparePlain(webhookSig, expectedCanonicalHmac);
+  }
 
   // --- PUBLIC STORES & HOME ADS ---
 
@@ -415,6 +597,21 @@ async function startServer() {
       res.json({ store });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat info toko.' });
+    }
+  });
+
+  app.get('/api/stores/:id/payment-settings', async (req, res) => {
+    try {
+      const storeId = Number(req.params.id);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const settings = await resolveStorePaymentSettingsSynced(storeId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ settings });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat pengaturan pembayaran toko.' });
     }
   });
 
@@ -874,6 +1071,19 @@ async function startServer() {
         return;
       }
 
+      const rawMethod = String(req.body?.paymentMethod || 'cash').trim();
+      const paymentMethod: PaymentMethodId =
+        rawMethod === 'bank_transfer' || rawMethod === 'ewallet_qris' ? rawMethod : 'cash';
+
+      const existingIntent =
+        paymentMethod !== 'cash' ? getPaymentIntentSecret(storeId, receiptNumber) : null;
+      const paymentStatus: OrderPaymentStatus =
+        paymentMethod === 'cash'
+          ? 'waiting_cash'
+          : existingIntent?.paymentStatus === 'paid'
+            ? 'paid'
+            : 'pending_online';
+
       const totalAmount = Math.max(0, Math.round(Number(req.body?.totalAmount) || subtotalAmount + priorityFee));
       const createdAt =
         typeof req.body?.createdAt === 'string' && !Number.isNaN(Date.parse(req.body.createdAt))
@@ -892,6 +1102,36 @@ async function startServer() {
         totalAmount,
         isPriorityOrder: isPriorityReq,
         status: 'incoming',
+        paymentMethod,
+        paymentStatus,
+        paymentChannel:
+          existingIntent?.paymentChannel ||
+          (typeof req.body?.paymentChannel === 'string'
+            ? req.body.paymentChannel.trim().slice(0, 80)
+            : paymentMethod === 'cash'
+              ? 'Tunai Kasir'
+              : ''),
+        paymentReference:
+          existingIntent?.paymentReference ||
+          (typeof req.body?.paymentReference === 'string'
+            ? req.body.paymentReference.trim().slice(0, 80)
+            : ''),
+        paymentTargetSummary:
+          existingIntent?.paymentTargetSummary ||
+          (typeof req.body?.paymentTargetSummary === 'string'
+            ? req.body.paymentTargetSummary.trim().slice(0, 240)
+            : ''),
+        qrisPayload:
+          existingIntent?.qrisPayload ||
+          (typeof req.body?.qrisPayload === 'string' ? req.body.qrisPayload.trim().slice(0, 1024) : ''),
+        paymentCommitHash:
+          existingIntent?.paymentCommitHash ||
+          (typeof req.body?.paymentCommitHash === 'string'
+            ? req.body.paymentCommitHash.trim().slice(0, 128)
+            : ''),
+        paymentExpiresAt:
+          existingIntent?.expiresAt ||
+          (typeof req.body?.paymentExpiresAt === 'string' ? req.body.paymentExpiresAt.trim().slice(0, 64) : null),
         createdAt,
         items,
       });
@@ -899,10 +1139,308 @@ async function startServer() {
       broadcastStoreEvent(storeId, 'orders', {
         receiptNumber,
         isPriorityOrder: isPriorityReq,
+        paymentMethod,
+        paymentStatus,
       });
       res.json({ ok: true, duplicate: result.duplicate, order: result.order });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mencatat pesanan.' });
+    }
+  });
+
+  // --- ONLINE PAYMENT INTENTS, WEBHOOK VERIFICATION & STATUS ---
+
+  app.post('/api/payments/create-intent', async (req, res) => {
+    try {
+      const storeId = Number(req.body?.storeId);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const storeCheck = await verifyStoreExistsCloudOrLocal(storeId);
+      if (!storeCheck.exists) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      if (!storeCheck.isActive) {
+        res.status(403).json({ error: storeCheck.blockReason || 'Toko sedang tidak aktif.' });
+        return;
+      }
+      if (storeCheck.isTrial) {
+        res.status(403).json({ error: 'Pembayaran online tidak tersedia pada akun Trial.' });
+        return;
+      }
+
+      const receiptNumber =
+        typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+      const rawMethod = String(req.body?.paymentMethod || '').trim();
+      const totalAmount = Math.max(0, Math.round(Number(req.body?.totalAmount) || 0));
+
+      if (!receiptNumber || !/^[a-zA-Z0-9_\-]{3,64}$/.test(receiptNumber)) {
+        res.status(400).json({ error: 'Format nomor order tidak valid.' });
+        return;
+      }
+      if (rawMethod !== 'bank_transfer' && rawMethod !== 'ewallet_qris') {
+        res.status(400).json({ error: 'Metode pembayaran online tidak valid.' });
+        return;
+      }
+      if (totalAmount <= 0) {
+        res.status(400).json({ error: 'Total tagihan pembayaran harus lebih dari Rp 0.' });
+        return;
+      }
+
+      const settings = await resolveStorePaymentSettingsSynced(storeId);
+      if (rawMethod === 'bank_transfer' && !settings.bankTransferEnabled) {
+        res.status(403).json({ error: 'Metode Transfer Bank sedang dinonaktifkan oleh Owner toko.' });
+        return;
+      }
+      if (rawMethod === 'ewallet_qris' && !settings.ewalletQrisEnabled) {
+        res.status(403).json({ error: 'Metode E-Wallet / QRIS sedang dinonaktifkan oleh Owner toko.' });
+        return;
+      }
+
+      const cleanCode = receiptNumber.replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase();
+      const paymentReference = `PAY-${storeId}-${cleanCode}`;
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+      let paymentChannel = '';
+      let paymentTargetSummary = '';
+      let qrisPayload = '';
+
+      if (rawMethod === 'bank_transfer') {
+        const bankName = settings.bankName || 'Transfer Bank Toko';
+        const accNo = settings.bankAccountNumber || '-';
+        const holder = settings.bankAccountHolder || storeCheck.name;
+        paymentChannel = bankName;
+        paymentTargetSummary = `${bankName} · ${accNo} a.n. ${holder}`;
+      } else {
+        const provider = settings.ewalletProvider || 'QRIS / E-Wallet';
+        const merchant = settings.qrisMerchantName || storeCheck.name;
+        paymentChannel = provider;
+        if (settings.ewalletAccountNumber) {
+          paymentTargetSummary = `${provider} · ${settings.ewalletAccountNumber}${
+            settings.ewalletAccountName ? ` a.n. ${settings.ewalletAccountName}` : ''
+          }`;
+        } else {
+          paymentTargetSummary = `QRIS ${merchant}`;
+        }
+        qrisPayload =
+          settings.qrisPayload ||
+          `QRIS|MERCHANT=${merchant}|REF=${paymentReference}|AMOUNT=${totalAmount}|STORE=${storeId}`;
+      }
+
+      const created = createPaymentIntentRecord({
+        storeId,
+        receiptNumber,
+        paymentMethod: rawMethod,
+        paymentChannel,
+        paymentReference,
+        paymentTargetSummary,
+        qrisPayload,
+        totalAmount,
+        expiresAt,
+      });
+
+      res.json({
+        intent: {
+          storeId: created.storeId,
+          receiptNumber: created.receiptNumber,
+          paymentMethod: created.paymentMethod,
+          paymentStatus: created.paymentStatus,
+          paymentChannel: created.paymentChannel,
+          paymentReference: created.paymentReference,
+          paymentTargetSummary: created.paymentTargetSummary,
+          qrisPayload: created.qrisPayload,
+          paymentCommitHash: created.paymentCommitHash,
+          paymentExpiresAt: created.expiresAt,
+          totalAmount: created.totalAmount,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal membuat sesi pembayaran online.' });
+    }
+  });
+
+  app.get('/api/payments/status/:storeId/:receiptNumber', async (req, res) => {
+    try {
+      const storeId = Number(req.params.storeId);
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!Number.isInteger(storeId) || storeId <= 0 || !receiptNumber) {
+        res.status(400).json({ error: 'Parameter status pembayaran tidak valid.' });
+        return;
+      }
+
+      const localIntent = getPaymentIntentSecret(storeId, receiptNumber);
+      if (localIntent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          storeId,
+          receiptNumber,
+          paymentMethod: localIntent.paymentMethod,
+          paymentStatus: localIntent.paymentStatus,
+          paymentChannel: localIntent.paymentChannel,
+          paymentReference: localIntent.paymentReference,
+          paymentVerifiedSource: localIntent.verifiedSource,
+          paidAt: localIntent.paidAt,
+          paymentExpiresAt: localIntent.expiresAt,
+        });
+        return;
+      }
+
+      const fsOrder = await getFirestoreDoc(`stores/${storeId}/orders/${receiptNumber}`);
+      if (!fsOrder) {
+        res.status(404).json({ error: 'Data pembayaran order tidak ditemukan.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        storeId,
+        receiptNumber,
+        paymentMethod: fsOrder.paymentMethod || 'cash',
+        paymentStatus: fsOrder.paymentStatus || 'waiting_cash',
+        paymentChannel: fsOrder.paymentChannel || '',
+        paymentReference: fsOrder.paymentReference || '',
+        paymentVerifiedSource: fsOrder.paymentVerifiedSource || '',
+        paidAt: fsOrder.paidAt || null,
+        paymentExpiresAt: fsOrder.paymentExpiresAt || null,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memeriksa status pembayaran.' });
+    }
+  });
+
+  app.post('/api/payments/webhook', async (req: Request & { rawBody?: string }, res) => {
+    try {
+      const body = req.body ?? {};
+      const externalRef = String(
+        body.paymentReference || body.order_id || body.external_id || body.receiptNumber || ''
+      ).trim();
+
+      const matchedIntent = externalRef ? getPaymentIntentByReference(externalRef) : null;
+      const storeId = Number(body.storeId || matchedIntent?.storeId || 0);
+      const receiptNumber = String(body.receiptNumber || matchedIntent?.receiptNumber || '').trim();
+
+      if (!Number.isInteger(storeId) || storeId <= 0 || !receiptNumber) {
+        res.status(404).json({ error: 'Referensi transaksi pembayaran tidak ditemukan.' });
+        return;
+      }
+
+      const rawGatewayStatus = String(
+        body.paymentStatus || body.transaction_status || body.status || 'paid'
+      )
+        .trim()
+        .toLowerCase();
+
+      let nextStatus: 'paid' | 'failed' | 'expired' = 'paid';
+      if (['settlement', 'capture', 'paid', 'succeeded', 'completed'].includes(rawGatewayStatus)) {
+        nextStatus = 'paid';
+      } else if (['expire', 'expired'].includes(rawGatewayStatus)) {
+        nextStatus = 'expired';
+      } else if (['deny', 'cancel', 'failure', 'failed'].includes(rawGatewayStatus)) {
+        nextStatus = 'failed';
+      } else if (rawGatewayStatus === 'pending') {
+        res.json({ ok: true, paymentStatus: 'pending_online', ignored: true });
+        return;
+      } else {
+        res.status(400).json({ error: 'Status webhook pembayaran tidak dikenali.' });
+        return;
+      }
+
+      const rawAmount =
+        body.amount !== undefined
+          ? Number(body.amount)
+          : body.gross_amount !== undefined
+            ? Number(body.gross_amount)
+            : body.paid_amount !== undefined
+              ? Number(body.paid_amount)
+              : undefined;
+
+      const sigValid = verifyWebhookSignature(req, {
+        storeId,
+        receiptNumber,
+        nextStatus,
+        amount: typeof rawAmount === 'number' && !Number.isNaN(rawAmount) ? rawAmount : undefined,
+      });
+
+      if (!sigValid) {
+        res.status(401).json({ error: 'Signature webhook pembayaran tidak valid.' });
+        return;
+      }
+
+      if (
+        matchedIntent &&
+        typeof rawAmount === 'number' &&
+        !Number.isNaN(rawAmount) &&
+        Math.round(rawAmount) !== Math.round(matchedIntent.totalAmount)
+      ) {
+        res.status(400).json({ error: 'Nominal pembayaran webhook tidak sesuai dengan total order.' });
+        return;
+      }
+
+      const verifiedSource = String(body.verifiedSource || 'payment_gateway_webhook')
+        .trim()
+        .slice(0, 80);
+
+      const settled = await executeVerifiedOnlineSettlement({
+        storeId,
+        receiptNumber,
+        nextStatus,
+        verifiedSource,
+      });
+
+      res.json({
+        ok: true,
+        alreadyPaid: settled.alreadyPaid,
+        paymentStatus: settled.intent?.paymentStatus || nextStatus,
+        firestoreSynced: settled.firestoreSynced,
+        order: settled.order,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memproses webhook pembayaran.' });
+    }
+  });
+
+  app.post('/api/payments/sandbox-simulate-webhook', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      const allowSandbox =
+        process.env.NODE_ENV !== 'production' ||
+        process.env.ALLOW_SANDBOX_PAYMENT_SIMULATION === 'true';
+      if (!allowSandbox) {
+        res.status(403).json({
+          error: 'Simulasi webhook dinonaktifkan di environment produksi.',
+        });
+        return;
+      }
+
+      const storeId = req.staffStoreId!;
+      const receiptNumber =
+        typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+
+      const intent = getPaymentIntentSecret(storeId, receiptNumber);
+      if (!intent) {
+        res.status(404).json({ error: 'Sesi pembayaran online untuk order ini tidak ditemukan.' });
+        return;
+      }
+
+      const settled = await executeVerifiedOnlineSettlement({
+        storeId,
+        receiptNumber,
+        nextStatus: 'paid',
+        verifiedSource: 'webhook_sandbox_test',
+      });
+
+      res.json({
+        ok: true,
+        paymentStatus: settled.intent?.paymentStatus || 'paid',
+        firestoreSynced: settled.firestoreSynced,
+        order: settled.order,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menjalankan simulasi webhook pembayaran.' });
     }
   });
 
@@ -1074,6 +1612,90 @@ async function startServer() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memperbarui password pegawai toko.' });
+    }
+  });
+
+  app.put('/api/owner/payment-settings', requireOwnerAuth, async (req: OwnerRequest, res) => {
+    try {
+      const storeId = req.ownerStoreId!;
+      const body = req.body ?? {};
+      const cashEnabled = Boolean(body.cashEnabled);
+      const bankTransferEnabled = Boolean(body.bankTransferEnabled);
+      const ewalletQrisEnabled = Boolean(body.ewalletQrisEnabled);
+
+      if (!cashEnabled && !bankTransferEnabled && !ewalletQrisEnabled) {
+        res.status(400).json({
+          error: 'Minimal satu metode pembayaran (Cash, Transfer Bank, atau E-Wallet/QRIS) harus aktif.',
+        });
+        return;
+      }
+
+      const bankName = typeof body.bankName === 'string' ? body.bankName.trim().slice(0, 80) : '';
+      const bankAccountNumber =
+        typeof body.bankAccountNumber === 'string' ? body.bankAccountNumber.trim().slice(0, 64) : '';
+      const bankAccountHolder =
+        typeof body.bankAccountHolder === 'string' ? body.bankAccountHolder.trim().slice(0, 120) : '';
+
+      if (bankTransferEnabled && (!bankName || !bankAccountNumber || !bankAccountHolder)) {
+        res.status(400).json({
+          error: 'Nama bank, nomor rekening, dan nama pemilik rekening wajib diisi saat Transfer Bank aktif.',
+        });
+        return;
+      }
+
+      const ewalletProvider =
+        typeof body.ewalletProvider === 'string' ? body.ewalletProvider.trim().slice(0, 80) : '';
+      const ewalletAccountNumber =
+        typeof body.ewalletAccountNumber === 'string'
+          ? body.ewalletAccountNumber.trim().slice(0, 64)
+          : '';
+      const ewalletAccountName =
+        typeof body.ewalletAccountName === 'string'
+          ? body.ewalletAccountName.trim().slice(0, 120)
+          : '';
+      const qrisMerchantName =
+        typeof body.qrisMerchantName === 'string' ? body.qrisMerchantName.trim().slice(0, 120) : '';
+      const qrisPayload =
+        typeof body.qrisPayload === 'string' ? body.qrisPayload.trim().slice(0, 1024) : '';
+      const qrisImageUrl = sanitizePhotoUrl(body.qrisImageUrl).slice(0, 300000);
+      const paymentInstructions =
+        typeof body.paymentInstructions === 'string'
+          ? body.paymentInstructions.trim().slice(0, 400)
+          : '';
+
+      if (
+        ewalletQrisEnabled &&
+        !ewalletAccountNumber &&
+        !qrisPayload &&
+        !qrisImageUrl
+      ) {
+        res.status(400).json({
+          error: 'Isi info nomor e-wallet/QRIS atau unggah gambar QRIS saat metode E-Wallet / QRIS aktif.',
+        });
+        return;
+      }
+
+      const saved = upsertStorePaymentSettings(storeId, {
+        cashEnabled,
+        bankTransferEnabled,
+        ewalletQrisEnabled,
+        bankName,
+        bankAccountNumber,
+        bankAccountHolder,
+        ewalletProvider,
+        ewalletAccountNumber,
+        ewalletAccountName,
+        qrisMerchantName,
+        qrisPayload,
+        qrisImageUrl,
+        paymentInstructions,
+        updatedAt: new Date().toISOString(),
+      });
+
+      broadcastStoreEvent(storeId, 'payment_settings');
+      res.json({ ok: true, settings: saved });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan pengaturan pembayaran toko.' });
     }
   });
 
@@ -1880,6 +2502,39 @@ async function startServer() {
     }
   });
 
+  app.post('/api/staff/orders/:receiptNumber/verify-payment', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+
+      const settled = await executeVerifiedOnlineSettlement({
+        storeId,
+        receiptNumber,
+        nextStatus: 'paid',
+        verifiedSource: 'staff_manual_reconcile',
+      });
+
+      if (!settled.intent && !settled.order) {
+        res.status(404).json({ error: 'Order atau transaksi online tidak ditemukan di toko ini.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        alreadyPaid: settled.alreadyPaid,
+        paymentStatus: settled.intent?.paymentStatus || settled.order?.paymentStatus || 'paid',
+        firestoreSynced: settled.firestoreSynced,
+        order: settled.order,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memverifikasi pembayaran order.' });
+    }
+  });
+
   app.post('/api/staff/orders/:receiptNumber/print', requireStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
@@ -1898,13 +2553,37 @@ async function startServer() {
           ? new Date(req.body.printedAt).toISOString()
           : new Date().toISOString();
 
-      let updated = markStoreOrderPrinted(storeId, receiptNumber, printerName, printedAt);
+      let updated = null;
+      try {
+        updated = markStoreOrderPrinted(storeId, receiptNumber, printerName, printedAt);
+      } catch (printErr: any) {
+        res.status(409).json({
+          error: printErr?.message || 'Pembayaran online untuk order ini belum terverifikasi LUNAS.',
+        });
+        return;
+      }
 
       // Sync fallback if order originated offline and was passed in snapshot
       if (!updated && req.body?.orderSnapshot && typeof req.body.orderSnapshot === 'object') {
         const snap = req.body.orderSnapshot;
         const snapItems = Array.isArray(snap.items) ? snap.items : [];
         if (snapItems.length > 0) {
+          const snapMethod: PaymentMethodId =
+            snap.paymentMethod === 'bank_transfer' || snap.paymentMethod === 'ewallet_qris'
+              ? snap.paymentMethod
+              : 'cash';
+          const snapStatus: OrderPaymentStatus =
+            snapMethod === 'cash'
+              ? 'paid'
+              : snap.paymentStatus === 'paid'
+                ? 'paid'
+                : 'pending_online';
+          if (snapMethod !== 'cash' && snapStatus !== 'paid') {
+            res.status(409).json({
+              error: 'Pembayaran online untuk order ini belum terverifikasi LUNAS.',
+            });
+            return;
+          }
           const inserted = recordStoreSale({
             storeId,
             receiptNumber,
@@ -1919,6 +2598,15 @@ async function startServer() {
             status: 'printed',
             printedAt,
             printerName,
+            paymentMethod: snapMethod,
+            paymentStatus: 'paid',
+            paymentVerifiedSource:
+              typeof snap.paymentVerifiedSource === 'string' && snap.paymentVerifiedSource.trim()
+                ? snap.paymentVerifiedSource.trim().slice(0, 80)
+                : snapMethod === 'cash'
+                  ? 'cashier_cash'
+                  : 'payment_gateway_webhook',
+            paidAt: typeof snap.paidAt === 'string' && snap.paidAt ? snap.paidAt : printedAt,
             createdAt:
               typeof snap.createdAt === 'string' && !Number.isNaN(Date.parse(snap.createdAt))
                 ? snap.createdAt
@@ -1943,7 +2631,11 @@ async function startServer() {
         return;
       }
 
-      broadcastStoreEvent(storeId, 'orders', { receiptNumber, status: 'printed' });
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        status: 'printed',
+        paymentStatus: updated.paymentStatus,
+      });
       res.json({ ok: true, order: updated });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memperbarui status cetak order.' });

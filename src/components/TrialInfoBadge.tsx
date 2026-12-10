@@ -34,6 +34,7 @@ export type TrialFeatureKey =
   | 'staff_printer'
   | 'staff_owner'
   | 'owner_staff_password'
+  | 'owner_payment_settings'
   | 'staff_ads'
   | 'staff_background'
   | 'staff_backup'
@@ -199,6 +200,13 @@ export const TRIAL_FEATURE_GUIDES: Record<TrialFeatureKey, TrialGuideContent> = 
       'Memungkinkan pemilik toko (Owner) memperbarui password login akun Pegawai Toko untuk store_id miliknya sehingga langsung berlaku di semua perangkat.',
     caraPakai:
       'Masukkan password baru pegawai minimal 4 karakter lalu klik Simpan Password Baru. Pada akun Trial, password tetap 1111 dan tidak dapat diubah.',
+  },
+  owner_payment_settings: {
+    title: 'Pengaturan Metode Pembayaran Toko',
+    fungsi:
+      'Mengatur metode pembayaran yang tampil saat konsumen checkout (Cash, Transfer Bank, dan E-Wallet / QRIS) beserta rekening dan QRIS tujuan toko.',
+    caraPakai:
+      'Pada akun resmi, pemilik toko dapat mengaktifkan metode pembayaran dan mengisi nomor rekening / QRIS tujuan secara real-time. Di akun Trial, hanya Cash yang aktif.',
   },
   staff_ads: {
     title: 'Iklan Berbayar Toko',

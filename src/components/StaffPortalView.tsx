@@ -3,6 +3,7 @@ import babyBackdropImg from '../assets/images/baby_products_backdrop_17958858976
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
   Camera,
   Check,
   Download,
@@ -66,6 +67,7 @@ import type {
 } from '../types';
 import { PeekingBaby3D, TierBadgeIcon } from './MockupIcons';
 import { OwnerDashboardView } from './OwnerDashboardView';
+import { OwnerPaymentSettingsCard } from './OwnerPaymentSettingsCard';
 import { ProductVisual } from './ProductVisual';
 import {
   ConnectPrinterBar,
@@ -308,6 +310,78 @@ function formatDiscountSummary(p: ProductRecord): string | null {
   return `-${formatRupiah(savings)}`;
 }
 
+const ORDER_ALERT_COPY: Record<
+  string,
+  {
+    paidOnlineTitle: string;
+    cashOrderTitle: string;
+    openOrderBtn: string;
+    closeAlertAria: string;
+  }
+> = {
+  id: {
+    paidOnlineTitle: 'Pembayaran Online LUNAS · Siap Dikemas!',
+    cashOrderTitle: 'Orderan Cash Baru · Menunggu Bayar di Kasir',
+    openOrderBtn: 'Buka Orderan',
+    closeAlertAria: 'Tutup notifikasi order',
+  },
+  zh: {
+    paidOnlineTitle: '在线付款已付清 · 可立即备货！',
+    cashOrderTitle: '新现金订单 · 等待前台现金付款',
+    openOrderBtn: '查看订单',
+    closeAlertAria: '关闭订单提醒',
+  },
+  en: {
+    paidOnlineTitle: 'Online Payment PAID · Ready to Pack!',
+    cashOrderTitle: 'New Cash Order · Waiting Payment at Cashier',
+    openOrderBtn: 'Open Orders',
+    closeAlertAria: 'Dismiss order alert',
+  },
+  pt: {
+    paidOnlineTitle: 'Pagamento Online PAGO · Pronto p/ Embalar!',
+    cashOrderTitle: 'Novo Pedido em Dinheiro · Aguardando no Caixa',
+    openOrderBtn: 'Abrir Pedidos',
+    closeAlertAria: 'Fechar alerta de pedido',
+  },
+  ms: {
+    paidOnlineTitle: 'Bayaran Dalam Talian LUNAS · Sedia Dibungkus!',
+    cashOrderTitle: 'Pesanan Tunai Baru · Menunggu Bayar di Kaunter',
+    openOrderBtn: 'Buka Pesanan',
+    closeAlertAria: 'Tutup notifikasi pesanan',
+  },
+};
+
+function playStaffOrderNotificationChime(kind: 'cash' | 'paid_online'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = kind === 'paid_online' ? [659.25, 880, 1046.5] : [587.33, 783.99];
+    const now = ctx.currentTime;
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.26);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.28);
+    });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 1000);
+  } catch {
+    // Ignore Web Audio restriction if browser hasn't had user gesture yet
+  }
+}
+
 export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   selectedStore: _selectedStore,
   isTrialMode = false,
@@ -375,6 +449,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [incomingOrders, setIncomingOrders] = useState<SalesOrderRecord[]>([]);
   const [loadingIncomingOrders, setLoadingIncomingOrders] = useState(false);
   const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
+  const [orderAlertToast, setOrderAlertToast] = useState<{
+    id: string;
+    kind: 'cash' | 'paid_online';
+    receiptNumber: string;
+    customerName: string;
+    isPriority: boolean;
+    totalAmount: number;
+  } | null>(null);
+  const knownOrderPaymentStatesRef = useRef<Map<string, string>>(new Map());
+  const ordersAlertHydratedRef = useRef(false);
 
   // Quick inventory inline edits
   const [inventoryEdits, setInventoryEdits] = useState<Record<number, InventoryEditRow>>({});
@@ -481,6 +565,79 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     [loggedInStore?.id, copy.errLoadProducts, tr]
   );
 
+  const evaluateOrderNotifications = useCallback((ordersList: SalesOrderRecord[]) => {
+    const nextMap = knownOrderPaymentStatesRef.current;
+    if (!ordersAlertHydratedRef.current) {
+      nextMap.clear();
+      for (const order of ordersList) {
+        const method = order.paymentMethod || 'cash';
+        const status =
+          order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
+        nextMap.set(order.receiptNumber, `${method}:${status}`);
+      }
+      ordersAlertHydratedRef.current = true;
+      return;
+    }
+
+    let latestAlert: {
+      id: string;
+      kind: 'cash' | 'paid_online';
+      receiptNumber: string;
+      customerName: string;
+      isPriority: boolean;
+      totalAmount: number;
+    } | null = null;
+
+    for (const order of ordersList) {
+      const method = order.paymentMethod || 'cash';
+      const status =
+        order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
+      const signature = `${method}:${status}`;
+      const prevSignature = nextMap.get(order.receiptNumber);
+      nextMap.set(order.receiptNumber, signature);
+
+      if (!prevSignature) {
+        if (method === 'cash' && status !== 'failed' && status !== 'expired') {
+          latestAlert = {
+            id: `${order.receiptNumber}:${Date.now()}`,
+            kind: 'cash',
+            receiptNumber: order.receiptNumber,
+            customerName: order.customerName || 'Konsumen Toko',
+            isPriority: Boolean(order.isPriorityOrder) || (Number(order.priorityFee) || 0) > 0,
+            totalAmount: Number(order.totalAmount) || 0,
+          };
+        } else if (method !== 'cash' && status === 'paid') {
+          latestAlert = {
+            id: `${order.receiptNumber}:${Date.now()}`,
+            kind: 'paid_online',
+            receiptNumber: order.receiptNumber,
+            customerName: order.customerName || 'Konsumen Toko',
+            isPriority: Boolean(order.isPriorityOrder) || (Number(order.priorityFee) || 0) > 0,
+            totalAmount: Number(order.totalAmount) || 0,
+          };
+        }
+      } else if (
+        method !== 'cash' &&
+        status === 'paid' &&
+        prevSignature !== signature
+      ) {
+        latestAlert = {
+          id: `${order.receiptNumber}:${Date.now()}`,
+          kind: 'paid_online',
+          receiptNumber: order.receiptNumber,
+          customerName: order.customerName || 'Konsumen Toko',
+          isPriority: Boolean(order.isPriorityOrder) || (Number(order.priorityFee) || 0) > 0,
+          totalAmount: Number(order.totalAmount) || 0,
+        };
+      }
+    }
+
+    if (latestAlert) {
+      setOrderAlertToast(latestAlert);
+      playStaffOrderNotificationChime(latestAlert.kind);
+    }
+  }, []);
+
   const loadIncomingOrders = useCallback(
     async (storeIdToLoad?: number, tokenOverride?: string | null) => {
       const targetStoreId = storeIdToLoad ?? loggedInStore?.id;
@@ -492,14 +649,21 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           staffToken: tokenToUse || undefined,
         });
         setIncomingOrders(list);
+        evaluateOrderNotifications(list);
       } catch {
         // Keep current list on transient offline error
       } finally {
         setLoadingIncomingOrders(false);
       }
     },
-    [loggedInStore?.id, staffToken]
+    [loggedInStore?.id, staffToken, evaluateOrderNotifications]
   );
+
+  useEffect(() => {
+    knownOrderPaymentStatesRef.current.clear();
+    ordersAlertHydratedRef.current = false;
+    setOrderAlertToast(null);
+  }, [loggedInStore?.id, staffToken]);
 
   useEffect(() => {
     if (staffToken && loggedInStore) {
@@ -2112,6 +2276,67 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         )}
       </div>
 
+      {orderAlertToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`p-4 rounded-3xl border shadow-[0_14px_34px_rgba(14,165,233,0.18)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-pop ${
+            orderAlertToast.kind === 'paid_online'
+              ? 'bg-gradient-to-r from-[#ECFDF5] to-[#D1FAE5] border-emerald-300 text-emerald-950'
+              : 'bg-gradient-to-r from-[#FEF3C7] to-[#E0F2FE] border-amber-300 text-[#1E293B]'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <span
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                orderAlertToast.kind === 'paid_online'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-[#0284C7] text-white'
+              }`}
+            >
+              <Bell className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-display text-sm sm:text-base font-extrabold">
+                {orderAlertToast.kind === 'paid_online'
+                  ? (ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).paidOnlineTitle
+                  : (ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).cashOrderTitle}
+              </p>
+              <p className="text-xs sm:text-sm opacity-90 truncate">
+                {orderAlertToast.customerName} ·{' '}
+                <span className="font-mono font-bold">{orderAlertToast.receiptNumber}</span> ·{' '}
+                <span className="font-mono font-extrabold">
+                  {formatRupiah(orderAlertToast.totalAmount)}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab(
+                  orderAlertToast.isPriority && !trialBadgeEnabled ? 'priority' : 'incoming'
+                );
+                setOrderAlertToast(null);
+              }}
+              className="min-h-[38px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer btn-pastel-spring"
+            >
+              {(ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).openOrderBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderAlertToast(null)}
+              aria-label={(ORDER_ALERT_COPY[language] || ORDER_ALERT_COPY.id).closeAlertAria}
+              className="p-1.5 rounded-full hover:bg-black/5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {bannerMessage && (
         <div
           className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 shadow-sm ${
@@ -2506,6 +2731,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           trialBadgeEnabled={trialBadgeEnabled}
           staffToken={staffToken}
           onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
+          onOrderPaymentUpdated={(updatedOrder, noticeText) => {
+            setIncomingOrders((prev) => {
+              const next = prev.map((o) =>
+                o.receiptNumber === updatedOrder.receiptNumber ? updatedOrder : o
+              );
+              evaluateOrderNotifications(next);
+              return next;
+            });
+            setBannerMessage({ type: 'ok', text: tr(noticeText) });
+          }}
           onOrderPrinted={(printedOrder, noticeText) => {
             setIncomingOrders((prev) =>
               prev.filter((o) => o.receiptNumber !== printedOrder.receiptNumber)
@@ -2527,6 +2762,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           trialBadgeEnabled={trialBadgeEnabled}
           staffToken={staffToken}
           onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
+          onOrderPaymentUpdated={(updatedOrder, noticeText) => {
+            setIncomingOrders((prev) => {
+              const next = prev.map((o) =>
+                o.receiptNumber === updatedOrder.receiptNumber ? updatedOrder : o
+              );
+              evaluateOrderNotifications(next);
+              return next;
+            });
+            setBannerMessage({ type: 'ok', text: tr(noticeText) });
+          }}
           onOrderPrinted={(printedOrder, noticeText) => {
             setIncomingOrders((prev) =>
               prev.filter((o) => o.receiptNumber !== printedOrder.receiptNumber)
@@ -2721,6 +2966,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </form>
               )}
             </section>
+
+            <OwnerPaymentSettingsCard
+              store={loggedInStore}
+              ownerToken={ownerToken}
+              trialBadgeEnabled={trialBadgeEnabled}
+            />
 
             <OwnerDashboardView storeId={loggedInStore.id} staffToken={ownerToken} />
           </div>

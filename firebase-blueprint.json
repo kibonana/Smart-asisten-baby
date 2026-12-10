@@ -168,6 +168,37 @@
       },
       "required": ["store_id", "role", "userId", "salt", "hash", "algo", "version", "updatedAt"]
     },
+    "StorePaymentConfig": {
+      "title": "StorePaymentConfig",
+      "description": "Owner-configured store payment methods, bank account destination, and e-wallet / QRIS details isolated by store_id",
+      "type": "object",
+      "properties": {
+        "store_id": { "type": "integer" },
+        "settingType": { "type": "string", "enum": ["payment_config"] },
+        "cashEnabled": { "type": "boolean" },
+        "bankTransferEnabled": { "type": "boolean" },
+        "ewalletQrisEnabled": { "type": "boolean" },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "bankAccountNumber": { "type": "string", "maxLength": 64 },
+        "bankAccountHolder": { "type": "string", "maxLength": 120 },
+        "ewalletProvider": { "type": "string", "maxLength": 80 },
+        "ewalletAccountNumber": { "type": "string", "maxLength": 64 },
+        "ewalletAccountName": { "type": "string", "maxLength": 120 },
+        "qrisMerchantName": { "type": "string", "maxLength": 120 },
+        "qrisPayload": { "type": "string", "maxLength": 1024 },
+        "qrisImageUrl": { "type": "string", "maxLength": 300000 },
+        "paymentInstructions": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "store_id",
+        "settingType",
+        "cashEnabled",
+        "bankTransferEnabled",
+        "ewalletQrisEnabled",
+        "updatedAt"
+      ]
+    },
     "Product": {
       "title": "Product",
       "description": "Baby store product record strictly isolated by store_id",
@@ -361,6 +392,54 @@
           "type": "string",
           "maxLength": 120
         },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "bank_transfer", "ewallet_qris"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["waiting_cash", "pending_online", "paid", "failed", "expired"]
+        },
+        "paymentChannel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "paymentReference": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "paymentTargetSummary": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "qrisPayload": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "paymentVerifiedSource": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "paymentCommitHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paymentVerificationProof": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "paidAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "paymentUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "paymentExpiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "items": {
           "type": "array"
         },
@@ -382,6 +461,8 @@
         "totalAmount",
         "isPriorityOrder",
         "status",
+        "paymentMethod",
+        "paymentStatus",
         "items",
         "createdAt"
       ]
@@ -798,7 +879,7 @@
     },
     "/stores/{storeId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreAuthSetting" },
-      "description": "Store salted credential verifiers (staff_auth / owner_auth) isolated per store_id"
+      "description": "Store salted credential verifiers (staff_auth / owner_auth) and owner payment configuration (payment_config) isolated per store_id"
     },
     "/stores/{storeId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

@@ -109,6 +109,37 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
     }
 
+    function isValidStorePaymentConfig(data, storeId) {
+      return data.keys().hasAll([
+          'store_id', 'settingType', 'cashEnabled', 'bankTransferEnabled',
+          'ewalletQrisEnabled', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'store_id', 'settingType', 'cashEnabled', 'bankTransferEnabled',
+          'ewalletQrisEnabled', 'bankName', 'bankAccountNumber', 'bankAccountHolder',
+          'ewalletProvider', 'ewalletAccountNumber', 'ewalletAccountName',
+          'qrisMerchantName', 'qrisPayload', 'qrisImageUrl', 'paymentInstructions',
+          'updatedAt'
+        ])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.settingType == 'payment_config'
+        && data.cashEnabled is bool
+        && data.bankTransferEnabled is bool
+        && data.ewalletQrisEnabled is bool
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['bankName']) || (data.bankName is string && data.bankName.size() <= 80))
+        && (!data.keys().hasAny(['bankAccountNumber']) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 64))
+        && (!data.keys().hasAny(['bankAccountHolder']) || (data.bankAccountHolder is string && data.bankAccountHolder.size() <= 120))
+        && (!data.keys().hasAny(['ewalletProvider']) || (data.ewalletProvider is string && data.ewalletProvider.size() <= 80))
+        && (!data.keys().hasAny(['ewalletAccountNumber']) || (data.ewalletAccountNumber is string && data.ewalletAccountNumber.size() <= 64))
+        && (!data.keys().hasAny(['ewalletAccountName']) || (data.ewalletAccountName is string && data.ewalletAccountName.size() <= 120))
+        && (!data.keys().hasAny(['qrisMerchantName']) || (data.qrisMerchantName is string && data.qrisMerchantName.size() <= 120))
+        && (!data.keys().hasAny(['qrisPayload']) || (data.qrisPayload is string && data.qrisPayload.size() <= 1024))
+        && (!data.keys().hasAny(['qrisImageUrl']) || (data.qrisImageUrl is string && data.qrisImageUrl.size() <= 300000))
+        && (!data.keys().hasAny(['paymentInstructions']) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 400));
+    }
+
     function isValidProduct(data, storeId, productId) {
       return data.keys().hasAll([
           'id', 'store_id', 'categorySlug', 'name', 'brand',
@@ -169,7 +200,11 @@ service cloud.firestore {
           'store_id', 'receiptNumber', 'sessionId', 'customerName',
           'whatsappNumber', 'note', 'subtotalAmount', 'priorityFee',
           'totalAmount', 'isPriorityOrder', 'status', 'printedAt',
-          'printerName', 'items', 'createdAt', 'updatedAt'
+          'printerName', 'paymentMethod', 'paymentStatus', 'paymentChannel',
+          'paymentReference', 'paymentTargetSummary', 'qrisPayload',
+          'paymentVerifiedSource', 'paymentCommitHash', 'paymentVerificationProof',
+          'paidAt', 'paymentUpdatedAt', 'paymentExpiresAt',
+          'items', 'createdAt', 'updatedAt'
         ])
         && data.store_id is int
         && data.store_id == int(storeId)
@@ -194,6 +229,18 @@ service cloud.firestore {
         && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 300))
         && (!data.keys().hasAny(['printedAt']) || data.printedAt == null || (data.printedAt is string && data.printedAt.size() <= 64))
         && (!data.keys().hasAny(['printerName']) || (data.printerName is string && data.printerName.size() <= 120))
+        && (!data.keys().hasAny(['paymentMethod']) || data.paymentMethod in ['cash', 'bank_transfer', 'ewallet_qris'])
+        && (!data.keys().hasAny(['paymentStatus']) || data.paymentStatus in ['waiting_cash', 'pending_online', 'paid', 'failed', 'expired'])
+        && (!data.keys().hasAny(['paymentChannel']) || (data.paymentChannel is string && data.paymentChannel.size() <= 80))
+        && (!data.keys().hasAny(['paymentReference']) || (data.paymentReference is string && data.paymentReference.size() <= 80))
+        && (!data.keys().hasAny(['paymentTargetSummary']) || (data.paymentTargetSummary is string && data.paymentTargetSummary.size() <= 240))
+        && (!data.keys().hasAny(['qrisPayload']) || (data.qrisPayload is string && data.qrisPayload.size() <= 1024))
+        && (!data.keys().hasAny(['paymentVerifiedSource']) || (data.paymentVerifiedSource is string && data.paymentVerifiedSource.size() <= 80))
+        && (!data.keys().hasAny(['paymentCommitHash']) || (data.paymentCommitHash is string && data.paymentCommitHash.size() <= 128))
+        && (!data.keys().hasAny(['paymentVerificationProof']) || (data.paymentVerificationProof is string && data.paymentVerificationProof.size() <= 128))
+        && (!data.keys().hasAny(['paidAt']) || data.paidAt == null || (data.paidAt is string && data.paidAt.size() <= 64))
+        && (!data.keys().hasAny(['paymentUpdatedAt']) || data.paymentUpdatedAt == null || (data.paymentUpdatedAt is string && data.paymentUpdatedAt.size() <= 64))
+        && (!data.keys().hasAny(['paymentExpiresAt']) || data.paymentExpiresAt == null || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 64))
         && (!data.keys().hasAny(['updatedAt']) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -484,23 +531,46 @@ service cloud.firestore {
         );
       allow delete: if isValidNumericId(storeId) && existing().isRegistered == true;
 
-      // --- CREDENTIAL VERIFIER SETTINGS (/stores/{storeId}/settings/{settingId}) ---
+      // --- CREDENTIAL VERIFIER & PAYMENT SETTINGS (/stores/{storeId}/settings/{settingId}) ---
       match /settings/{settingId} {
         allow get: if isValidNumericId(storeId) && isValidId(settingId) && storeExists(storeId);
         allow list: if resource.data.store_id == int(storeId);
         allow create: if isValidNumericId(storeId) && isValidId(settingId)
           && storeExists(storeId)
-          && isValidStoreAuthSetting(incoming(), storeId, settingId);
+          && (
+            isValidStoreAuthSetting(incoming(), storeId, settingId)
+            || (settingId == 'payment_config' && isValidStorePaymentConfig(incoming(), storeId))
+          );
         allow update: if isValidNumericId(storeId) && isValidId(settingId)
           && storeExists(storeId)
-          && isValidStoreAuthSetting(incoming(), storeId, settingId)
-          && incoming().store_id == existing().store_id
-          && incoming().role == existing().role
           && (
-            isAdmin()
-            || incoming().diff(existing()).affectedKeys().hasOnly([
-              'userId', 'salt', 'hash', 'algo', 'version', 'updatedAt'
-            ])
+            (
+              isValidStoreAuthSetting(incoming(), storeId, settingId)
+              && incoming().store_id == existing().store_id
+              && incoming().role == existing().role
+              && (
+                isAdmin()
+                || incoming().diff(existing()).affectedKeys().hasOnly([
+                  'userId', 'salt', 'hash', 'algo', 'version', 'updatedAt'
+                ])
+              )
+            )
+            || (
+              settingId == 'payment_config'
+              && isValidStorePaymentConfig(incoming(), storeId)
+              && incoming().store_id == existing().store_id
+              && incoming().settingType == existing().settingType
+              && (
+                isAdmin()
+                || incoming().diff(existing()).affectedKeys().hasOnly([
+                  'cashEnabled', 'bankTransferEnabled', 'ewalletQrisEnabled',
+                  'bankName', 'bankAccountNumber', 'bankAccountHolder',
+                  'ewalletProvider', 'ewalletAccountNumber', 'ewalletAccountName',
+                  'qrisMerchantName', 'qrisPayload', 'qrisImageUrl', 'paymentInstructions',
+                  'updatedAt'
+                ])
+              )
+            )
           );
         allow delete: if isValidNumericId(storeId) && isValidId(settingId);
       }
@@ -539,7 +609,18 @@ service cloud.firestore {
         allow create: if isValidNumericId(storeId) && isValidId(receiptNumber)
           && storeExists(storeId)
           && storeDoc(storeId).isActive == true
-          && isValidOrder(incoming(), storeId, receiptNumber);
+          && isValidOrder(incoming(), storeId, receiptNumber)
+          && incoming().status == 'incoming'
+          && incoming().paymentMethod in ['cash', 'bank_transfer', 'ewallet_qris']
+          && (
+            (incoming().paymentMethod == 'cash' && incoming().paymentStatus == 'waiting_cash')
+            || (
+              incoming().paymentMethod in ['bank_transfer', 'ewallet_qris']
+              && incoming().paymentStatus == 'pending_online'
+              && incoming().paymentCommitHash is string
+              && incoming().paymentCommitHash.size() == 64
+            )
+          );
         allow update: if isValidNumericId(storeId) && isValidId(receiptNumber)
           && storeExists(storeId)
           && isValidOrder(incoming(), storeId, receiptNumber)
@@ -550,17 +631,72 @@ service cloud.firestore {
           && incoming().subtotalAmount == existing().subtotalAmount
           && incoming().priorityFee == existing().priorityFee
           && incoming().items == existing().items
+          && (!existing().keys().hasAny(['paymentMethod']) || incoming().paymentMethod == existing().paymentMethod)
           && (
             isAdmin()
             || (
-              // Terminal state lock: printed orders cannot revert back to incoming
+              // Server-verified online payment settlement via commit-reveal proof (consumer cannot forge paid)
+              existing().paymentMethod in ['bank_transfer', 'ewallet_qris']
+              && existing().paymentStatus == 'pending_online'
+              && incoming().paymentStatus == 'paid'
+              && existing().paymentCommitHash is string
+              && existing().paymentCommitHash.size() == 64
+              && incoming().paymentCommitHash == existing().paymentCommitHash
+              && incoming().paymentVerificationProof is string
+              && incoming().paymentVerificationProof.size() == 64
+              && hashing.sha256(incoming().paymentVerificationProof).toHexString().lower() == existing().paymentCommitHash.lower()
+              && incoming().paidAt is string
+              && incoming().paidAt.size() >= 10
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'paymentStatus', 'paidAt', 'paymentVerifiedSource',
+                'paymentVerificationProof', 'paymentUpdatedAt', 'updatedAt'
+              ])
+            )
+            || (
+              // Server-verified online payment failed / expired via commit-reveal proof
+              existing().paymentMethod in ['bank_transfer', 'ewallet_qris']
+              && existing().paymentStatus == 'pending_online'
+              && incoming().paymentStatus in ['failed', 'expired']
+              && existing().paymentCommitHash is string
+              && existing().paymentCommitHash.size() == 64
+              && incoming().paymentCommitHash == existing().paymentCommitHash
+              && incoming().paymentVerificationProof is string
+              && incoming().paymentVerificationProof.size() == 64
+              && hashing.sha256(incoming().paymentVerificationProof).toHexString().lower() == existing().paymentCommitHash.lower()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'paymentStatus', 'paymentVerifiedSource',
+                'paymentVerificationProof', 'paymentUpdatedAt', 'updatedAt'
+              ])
+            )
+            || (
+              // Terminal state lock: printed orders cannot revert back to incoming; unpaid online orders cannot print
               existing().status == 'incoming'
               && incoming().status == 'printed'
               && incoming().printedAt is string
               && incoming().printedAt.size() >= 10
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'printedAt', 'printerName', 'updatedAt'
-              ])
+              && (
+                (
+                  !existing().keys().hasAny(['paymentMethod'])
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'printedAt', 'printerName', 'updatedAt'
+                  ])
+                )
+                || (
+                  existing().paymentMethod == 'cash'
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'printedAt', 'printerName', 'updatedAt',
+                    'paymentStatus', 'paidAt', 'paymentVerifiedSource', 'paymentUpdatedAt'
+                  ])
+                  && (!incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus']) || incoming().paymentStatus == 'paid')
+                )
+                || (
+                  existing().paymentMethod in ['bank_transfer', 'ewallet_qris']
+                  && existing().paymentStatus == 'paid'
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'printedAt', 'printerName', 'updatedAt'
+                  ])
+                )
+              )
             )
           );
         allow delete: if isValidNumericId(storeId) && isValidId(receiptNumber)

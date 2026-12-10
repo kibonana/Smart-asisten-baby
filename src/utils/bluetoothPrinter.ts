@@ -57,6 +57,8 @@ export interface ReceiptPrintPayload {
   subtotalAmount?: number;
   priorityFee?: number;
   totalAmount: number;
+  paymentMethod?: string;
+  paymentStatus?: string;
 }
 
 export interface BluetoothPrinterStatus {
@@ -205,6 +207,21 @@ export function salesOrderToReceiptPayload(
   order: SalesOrderRecord,
   storeName: string
 ): ReceiptPrintPayload {
+  const methodLabel =
+    order.paymentMethod === 'bank_transfer'
+      ? 'Transfer Bank'
+      : order.paymentMethod === 'ewallet_qris'
+        ? 'E-Wallet / QRIS'
+        : 'Cash (Tunai)';
+  const statusLabel =
+    order.paymentStatus === 'paid'
+      ? 'LUNAS'
+      : order.paymentStatus === 'pending_online'
+        ? 'Menunggu Pembayaran'
+        : order.paymentMethod === 'cash'
+          ? 'Bayar di Kasir'
+          : order.paymentStatus || '-';
+
   return {
     receiptNumber: order.receiptNumber,
     storeName,
@@ -216,6 +233,8 @@ export function salesOrderToReceiptPayload(
     subtotalAmount: order.subtotalAmount,
     priorityFee: order.priorityFee,
     totalAmount: order.totalAmount,
+    paymentMethod: order.paymentChannel ? `${methodLabel} (${order.paymentChannel})` : methodLabel,
+    paymentStatus: statusLabel,
   };
 }
 
@@ -235,6 +254,12 @@ export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
   }
   if (payload.whatsappNumber) {
     lines.push(`WhatsApp : ${toAsciiThermal(payload.whatsappNumber)}`);
+  }
+  if (payload.paymentMethod) {
+    lines.push(`Bayar    : ${toAsciiThermal(payload.paymentMethod)}`);
+  }
+  if (payload.paymentStatus) {
+    lines.push(`Status   : ${toAsciiThermal(payload.paymentStatus)}`);
   }
   if (payload.note) {
     lines.push(`Catatan  : ${toAsciiThermal(payload.note)}`);
@@ -301,6 +326,8 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
     ...(payload.whatsappNumber
       ? [`WhatsApp : ${toAsciiThermal(payload.whatsappNumber)}`]
       : []),
+    ...(payload.paymentMethod ? [`Bayar    : ${toAsciiThermal(payload.paymentMethod)}`] : []),
+    ...(payload.paymentStatus ? [`Status   : ${toAsciiThermal(payload.paymentStatus)}`] : []),
     ...(payload.note ? [`Catatan  : ${toAsciiThermal(payload.note)}`] : []),
     '--------------------------------',
   ]);

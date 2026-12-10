@@ -267,6 +267,47 @@ export type ReportDateFilter = 'today' | 'week' | 'month' | 'custom';
 
 export type OrderStatus = 'incoming' | 'printed';
 
+export type PaymentMethodId = 'cash' | 'bank_transfer' | 'ewallet_qris';
+
+export type OrderPaymentStatus =
+  | 'waiting_cash'
+  | 'pending_online'
+  | 'paid'
+  | 'failed'
+  | 'expired';
+
+export interface StorePaymentSettings {
+  store_id: number;
+  cashEnabled: boolean;
+  bankTransferEnabled: boolean;
+  ewalletQrisEnabled: boolean;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  ewalletProvider: string;
+  ewalletAccountNumber: string;
+  ewalletAccountName: string;
+  qrisMerchantName: string;
+  qrisPayload: string;
+  qrisImageUrl: string;
+  paymentInstructions: string;
+  updatedAt: string;
+}
+
+export interface OnlinePaymentIntentResult {
+  storeId: number;
+  receiptNumber: string;
+  paymentMethod: Extract<PaymentMethodId, 'bank_transfer' | 'ewallet_qris'>;
+  paymentStatus: 'pending_online';
+  paymentChannel: string;
+  paymentReference: string;
+  paymentTargetSummary: string;
+  qrisPayload: string;
+  paymentCommitHash: string;
+  paymentExpiresAt: string;
+  totalAmount: number;
+}
+
 export type OrderHistoryPeriod = 'daily' | 'weekly' | 'monthly';
 
 export interface DashboardReport {
@@ -340,6 +381,18 @@ export interface SalesOrderRecord {
   status?: OrderStatus;
   printedAt?: string | null;
   printerName?: string;
+  paymentMethod?: PaymentMethodId;
+  paymentStatus?: OrderPaymentStatus;
+  paymentChannel?: string;
+  paymentReference?: string;
+  paymentTargetSummary?: string;
+  qrisPayload?: string;
+  paymentVerifiedSource?: string;
+  paymentCommitHash?: string;
+  paymentVerificationProof?: string;
+  paidAt?: string | null;
+  paymentUpdatedAt?: string | null;
+  paymentExpiresAt?: string | null;
   items: SalesOrderItemRecord[];
   createdAt: string;
 }

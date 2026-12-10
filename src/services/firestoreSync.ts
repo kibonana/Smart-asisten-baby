@@ -18,6 +18,8 @@ import type {
   AdVideoRecord,
   CategorySlug,
   DiscountType,
+  OrderPaymentStatus,
+  PaymentMethodId,
   PlanDiscountType,
   PlanPackageConfig,
   PriceTier,
@@ -28,6 +30,7 @@ import type {
   SalesOrderRecord,
   SaltedCredentialVerifierPayload,
   StoreAdminRecord,
+  StorePaymentSettings,
   StorePublicInfo,
   StoreRegistrationRequestRecord,
   StoreRequestStatus,
@@ -506,6 +509,24 @@ function deserializeProductFromFirestore(storeId: number, raw: Record<string, un
   };
 }
 
+function normalizePaymentMethodClient(raw: unknown): PaymentMethodId {
+  if (raw === 'bank_transfer' || raw === 'ewallet_qris') return raw;
+  return 'cash';
+}
+
+function normalizePaymentStatusClient(raw: unknown, method: PaymentMethodId): OrderPaymentStatus {
+  if (
+    raw === 'waiting_cash' ||
+    raw === 'pending_online' ||
+    raw === 'paid' ||
+    raw === 'failed' ||
+    raw === 'expired'
+  ) {
+    return raw;
+  }
+  return method === 'cash' ? 'waiting_cash' : 'pending_online';
+}
+
 function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): Record<string, unknown> {
   const sid = assertValidStoreId(storeId);
   const receiptNumber = sanitizeId(order.receiptNumber, 'SBA').slice(0, 64);
@@ -530,8 +551,10 @@ function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): R
   }
 
   const status = order.status === 'printed' ? 'printed' : 'incoming';
+  const paymentMethod = normalizePaymentMethodClient(order.paymentMethod);
+  const paymentStatus = normalizePaymentStatusClient(order.paymentStatus, paymentMethod);
   const now = new Date().toISOString();
-  return {
+  const payload: Record<string, unknown> = {
     store_id: sid,
     receiptNumber,
     sessionId: clampString(order.sessionId || '', 128),
@@ -545,15 +568,32 @@ function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): R
     status,
     printedAt: status === 'printed' ? ensureIsoTimestamp(order.printedAt || now) : null,
     printerName: status === 'printed' ? clampString(order.printerName || '', 120) : '',
+    paymentMethod,
+    paymentStatus,
+    paymentChannel: clampString(order.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : ''), 80),
+    paymentReference: clampString(order.paymentReference || '', 80),
+    paymentTargetSummary: clampString(order.paymentTargetSummary || '', 240),
+    qrisPayload: clampString(order.qrisPayload || '', 1024),
+    paymentVerifiedSource: clampString(order.paymentVerifiedSource || '', 80),
+    paymentCommitHash: clampString(order.paymentCommitHash || '', 128),
+    paidAt: order.paidAt ? ensureIsoTimestamp(order.paidAt) : null,
+    paymentUpdatedAt: ensureIsoTimestamp(order.paymentUpdatedAt || now),
+    paymentExpiresAt: order.paymentExpiresAt ? ensureIsoTimestamp(order.paymentExpiresAt) : null,
     items: cleanItems,
     createdAt: ensureIsoTimestamp(order.createdAt || now),
     updatedAt: now,
   };
+  if (order.paymentVerificationProof) {
+    payload.paymentVerificationProof = clampString(order.paymentVerificationProof, 128);
+  }
+  return payload;
 }
 
 function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unknown>): SalesOrderRecord {
   const sid = assertValidStoreId(Number(raw.store_id ?? storeId));
   const status = raw.status === 'printed' ? 'printed' : 'incoming';
+  const paymentMethod = normalizePaymentMethodClient(raw.paymentMethod);
+  const paymentStatus = normalizePaymentStatusClient(raw.paymentStatus, paymentMethod);
   return {
     storeId: sid,
     store_id: sid,
@@ -569,6 +609,18 @@ function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unkn
     status,
     printedAt: status === 'printed' && typeof raw.printedAt === 'string' ? raw.printedAt : null,
     printerName: status === 'printed' ? String(raw.printerName || '') : '',
+    paymentMethod,
+    paymentStatus,
+    paymentChannel: typeof raw.paymentChannel === 'string' ? raw.paymentChannel : '',
+    paymentReference: typeof raw.paymentReference === 'string' ? raw.paymentReference : '',
+    paymentTargetSummary: typeof raw.paymentTargetSummary === 'string' ? raw.paymentTargetSummary : '',
+    qrisPayload: typeof raw.qrisPayload === 'string' ? raw.qrisPayload : '',
+    paymentVerifiedSource: typeof raw.paymentVerifiedSource === 'string' ? raw.paymentVerifiedSource : '',
+    paymentCommitHash: typeof raw.paymentCommitHash === 'string' ? raw.paymentCommitHash : '',
+    paymentVerificationProof: typeof raw.paymentVerificationProof === 'string' ? raw.paymentVerificationProof : '',
+    paidAt: typeof raw.paidAt === 'string' ? raw.paidAt : null,
+    paymentUpdatedAt: typeof raw.paymentUpdatedAt === 'string' ? raw.paymentUpdatedAt : null,
+    paymentExpiresAt: typeof raw.paymentExpiresAt === 'string' ? raw.paymentExpiresAt : null,
     items: Array.isArray(raw.items) ? (raw.items as SalesOrderRecord['items']) : [],
     createdAt: ensureIsoTimestamp(raw.createdAt as string),
   };
@@ -1572,12 +1624,32 @@ export async function markOrderPrintedInFirestore(
       return;
     }
 
-    await updateDoc(ref, {
+    const existingMethod = normalizePaymentMethodClient(existingData.paymentMethod);
+    const existingPayStatus = normalizePaymentStatusClient(
+      existingData.paymentStatus,
+      existingMethod
+    );
+    if (existingMethod !== 'cash' && existingPayStatus !== 'paid') {
+      throw new Error('Pembayaran online untuk order ini belum terverifikasi LUNAS.');
+    }
+
+    const updatePayload: Record<string, unknown> = {
       status: 'printed',
       printedAt: cleanPrintedAt,
       printerName: cleanPrinter,
       updatedAt: now,
-    });
+    };
+    if (existingData.paymentMethod === 'cash') {
+      updatePayload.paymentStatus = 'paid';
+      updatePayload.paidAt = existingData.paidAt || cleanPrintedAt;
+      updatePayload.paymentVerifiedSource =
+        typeof existingData.paymentVerifiedSource === 'string' && existingData.paymentVerifiedSource
+          ? existingData.paymentVerifiedSource
+          : 'cashier_cash';
+      updatePayload.paymentUpdatedAt = now;
+    }
+
+    await updateDoc(ref, updatePayload);
   } catch (error) {
     handleOrFallback(error, OperationType.UPDATE, path);
   }
@@ -1617,6 +1689,155 @@ export function subscribeStoreOrdersInFirestore(
     },
     (error) => {
       logListenerError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeSingleOrderInFirestore(
+  storeId: number,
+  receiptNumber: string,
+  onChange: (order: SalesOrderRecord | null) => void
+): Unsubscribe {
+  if (!checkFirestoreWritable(storeId)) return () => {};
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'SBA').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  return onSnapshot(
+    doc(db, 'stores', String(sid), 'orders', receiptId),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(null);
+        return;
+      }
+      onChange(deserializeOrderFromFirestore(sid, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      logListenerError(error, OperationType.GET, path);
+    }
+  );
+}
+
+// --- OWNER PAYMENT SETTINGS (/stores/{storeId}/settings/payment_config) ---
+
+export function defaultStorePaymentSettingsClient(storeId: number): StorePaymentSettings {
+  return {
+    store_id: storeId,
+    cashEnabled: true,
+    bankTransferEnabled: false,
+    ewalletQrisEnabled: false,
+    bankName: '',
+    bankAccountNumber: '',
+    bankAccountHolder: '',
+    ewalletProvider: '',
+    ewalletAccountNumber: '',
+    ewalletAccountName: '',
+    qrisMerchantName: '',
+    qrisPayload: '',
+    qrisImageUrl: '',
+    paymentInstructions: '',
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+function deserializeStorePaymentSettingsFromFirestore(
+  storeId: number,
+  raw: Record<string, unknown>
+): StorePaymentSettings {
+  return {
+    store_id: Number(raw.store_id ?? storeId) || storeId,
+    cashEnabled: typeof raw.cashEnabled === 'boolean' ? raw.cashEnabled : true,
+    bankTransferEnabled: Boolean(raw.bankTransferEnabled),
+    ewalletQrisEnabled: Boolean(raw.ewalletQrisEnabled),
+    bankName: String(raw.bankName || ''),
+    bankAccountNumber: String(raw.bankAccountNumber || ''),
+    bankAccountHolder: String(raw.bankAccountHolder || ''),
+    ewalletProvider: String(raw.ewalletProvider || ''),
+    ewalletAccountNumber: String(raw.ewalletAccountNumber || ''),
+    ewalletAccountName: String(raw.ewalletAccountName || ''),
+    qrisMerchantName: String(raw.qrisMerchantName || ''),
+    qrisPayload: String(raw.qrisPayload || ''),
+    qrisImageUrl: String(raw.qrisImageUrl || ''),
+    paymentInstructions: String(raw.paymentInstructions || ''),
+    updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
+  };
+}
+
+export async function fetchStorePaymentSettingsFromFirestore(
+  storeId: number
+): Promise<StorePaymentSettings | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const path = `stores/${sid}/settings/payment_config`;
+  try {
+    const snap = await getDoc(doc(db, 'stores', String(sid), 'settings', 'payment_config'));
+    if (!snap.exists()) return null;
+    return deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleOrFallback(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function upsertStorePaymentSettingsInFirestore(
+  storeId: number,
+  settings: StorePaymentSettings,
+  fallbackStore?: StorePublicInfo | null
+): Promise<StorePaymentSettings> {
+  const sid = assertValidStoreId(storeId);
+  const now = new Date().toISOString();
+  const fittedQrisImage = settings.qrisImageUrl
+    ? await fitImageUrlForFirestore(settings.qrisImageUrl, 250_000, 900)
+    : '';
+  const payload = {
+    store_id: sid,
+    settingType: 'payment_config' as const,
+    cashEnabled: Boolean(settings.cashEnabled),
+    bankTransferEnabled: Boolean(settings.bankTransferEnabled),
+    ewalletQrisEnabled: Boolean(settings.ewalletQrisEnabled),
+    bankName: clampString(settings.bankName || '', 80),
+    bankAccountNumber: clampString(settings.bankAccountNumber || '', 64),
+    bankAccountHolder: clampString(settings.bankAccountHolder || '', 120),
+    ewalletProvider: clampString(settings.ewalletProvider || '', 80),
+    ewalletAccountNumber: clampString(settings.ewalletAccountNumber || '', 64),
+    ewalletAccountName: clampString(settings.ewalletAccountName || '', 120),
+    qrisMerchantName: clampString(settings.qrisMerchantName || '', 120),
+    qrisPayload: clampString(settings.qrisPayload || '', 1024),
+    qrisImageUrl: fittedQrisImage,
+    paymentInstructions: clampString(settings.paymentInstructions || '', 400),
+    updatedAt: ensureIsoTimestamp(settings.updatedAt || now),
+  };
+
+  if (checkFirestoreWritable(sid, fallbackStore)) {
+    const path = `stores/${sid}/settings/payment_config`;
+    try {
+      await ensureStoreDocInFirestore(fallbackStore);
+      await setDoc(doc(db, 'stores', String(sid), 'settings', 'payment_config'), payload);
+    } catch (error) {
+      handleOrFallback(error, OperationType.WRITE, path);
+    }
+  }
+
+  return deserializeStorePaymentSettingsFromFirestore(sid, payload);
+}
+
+export function subscribeStorePaymentSettingsInFirestore(
+  storeId: number,
+  onChange: (settings: StorePaymentSettings) => void
+): Unsubscribe {
+  if (!checkFirestoreWritable(storeId)) return () => {};
+  const sid = assertValidStoreId(storeId);
+  const path = `stores/${sid}/settings/payment_config`;
+  return onSnapshot(
+    doc(db, 'stores', String(sid), 'settings', 'payment_config'),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(defaultStorePaymentSettingsClient(sid));
+        return;
+      }
+      onChange(deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      logListenerError(error, OperationType.GET, path);
     }
   );
 }

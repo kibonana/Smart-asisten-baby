@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Banknote,
   Bluetooth,
   BluetoothConnected,
   Calendar,
   CheckCircle2,
   Clock,
+  CreditCard,
   Eye,
   FileText,
   History,
   Inbox,
   Loader2,
+  Lock,
   MessageCircle,
   Package,
   Printer,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   User,
@@ -123,6 +128,25 @@ const ORDERS_COPY: Record<
     emptyHistoryTitle: string;
     emptyHistoryDesc: { p1: string; b1: string; p2: string };
     viewDetailArrow: string;
+    payBadgeCashWaiting: string;
+    payBadgeCashPaid: string;
+    payBadgeOnlineWaiting: string;
+    payBadgeOnlinePaid: string;
+    payBadgeOnlineFailed: string;
+    payMethodLabel: string;
+    payMethodCash: string;
+    payMethodBank: string;
+    payMethodQris: string;
+    payRefLabel: string;
+    payPaidAtLabel: string;
+    unpaidPrintBlockedShort: string;
+    unpaidPrintBlockedDesc: string;
+    verifyPaymentBtn: string;
+    verifyingPaymentBtn: string;
+    simulateWebhookBtn: string;
+    simulatingWebhookBtn: string;
+    verifyPaymentOkMsg: (receiptNo: string) => string;
+    simulateWebhookOkMsg: (receiptNo: string) => string;
   }
 > = {
   id: {
@@ -234,6 +258,28 @@ const ORDERS_COPY: Record<
       p2: ' yang sudah selesai dicetak struknya akan otomatis masuk ke arsip ini.',
     },
     viewDetailArrow: 'Lihat Detail →',
+    payBadgeCashWaiting: 'Cash · Bayar di Kasir',
+    payBadgeCashPaid: 'Cash · LUNAS',
+    payBadgeOnlineWaiting: 'Online · Menunggu Pembayaran',
+    payBadgeOnlinePaid: 'Online · LUNAS / Siap Kemas',
+    payBadgeOnlineFailed: 'Online · Kedaluwarsa / Gagal',
+    payMethodLabel: 'Metode Bayar',
+    payMethodCash: 'Cash di Kasir',
+    payMethodBank: 'Transfer Bank',
+    payMethodQris: 'E-Wallet / QRIS',
+    payRefLabel: 'Ref Pembayaran',
+    payPaidAtLabel: 'Lunas Pada',
+    unpaidPrintBlockedShort: 'Tunggu pembayaran online LUNAS sebelum cetak struk.',
+    unpaidPrintBlockedDesc:
+      'Pembayaran online untuk order ini masih Menunggu Pembayaran. Cetak struk dinonaktifkan sampai pembayaran berstatus LUNAS atau dikonfirmasi masuk.',
+    verifyPaymentBtn: 'Konfirmasi Pembayaran Masuk',
+    verifyingPaymentBtn: 'Memverifikasi...',
+    simulateWebhookBtn: 'Simulasi Webhook Lunas (Test)',
+    simulatingWebhookBtn: 'Menjalankan Simulasi...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Pembayaran order ${receiptNo} dikonfirmasi LUNAS dan siap dikemas.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Simulasi webhook LUNAS berhasil untuk order ${receiptNo}.`,
   },
   zh: {
     disconnectedMsg: '蓝牙打印机连接已断开。',
@@ -341,6 +387,26 @@ const ORDERS_COPY: Record<
       p2: '标签页中完成打印小票的订单将自动归档至此。',
     },
     viewDetailArrow: '查看详情 →',
+    payBadgeCashWaiting: '现金 · 前台付款',
+    payBadgeCashPaid: '现金 · 已付清',
+    payBadgeOnlineWaiting: '在线 · 等待付款',
+    payBadgeOnlinePaid: '在线 · 已付清 / 可备货',
+    payBadgeOnlineFailed: '在线 · 已超时 / 失败',
+    payMethodLabel: '付款方式',
+    payMethodCash: '前台现金',
+    payMethodBank: '银行转账',
+    payMethodQris: '电子钱包 / QRIS',
+    payRefLabel: '付款参考号',
+    payPaidAtLabel: '付款时间',
+    unpaidPrintBlockedShort: '请等待在线付款付清后再打印小票。',
+    unpaidPrintBlockedDesc:
+      '该在线订单仍在等待付款中，小票打印功能在付款验证付清或人工核对入账前保持禁用。',
+    verifyPaymentBtn: '确认收款已入账',
+    verifyingPaymentBtn: '正在验证...',
+    simulateWebhookBtn: '模拟 Webhook 已付款 (测试)',
+    simulatingWebhookBtn: '正在模拟...',
+    verifyPaymentOkMsg: (receiptNo) => `订单 ${receiptNo} 已确认付清，可立即备货。`,
+    simulateWebhookOkMsg: (receiptNo) => `订单 ${receiptNo} 模拟付款 Webhook 成功。`,
   },
   en: {
     disconnectedMsg: 'Bluetooth printer connection disconnected.',
@@ -451,6 +517,28 @@ const ORDERS_COPY: Record<
       p2: ' tab whose receipts have been printed will automatically appear here.',
     },
     viewDetailArrow: 'View Details →',
+    payBadgeCashWaiting: 'Cash · Pay at Cashier',
+    payBadgeCashPaid: 'Cash · PAID',
+    payBadgeOnlineWaiting: 'Online · Waiting Payment',
+    payBadgeOnlinePaid: 'Online · PAID / Ready to Pack',
+    payBadgeOnlineFailed: 'Online · Expired / Failed',
+    payMethodLabel: 'Payment Method',
+    payMethodCash: 'Cash at Cashier',
+    payMethodBank: 'Bank Transfer',
+    payMethodQris: 'E-Wallet / QRIS',
+    payRefLabel: 'Payment Ref',
+    payPaidAtLabel: 'Paid At',
+    unpaidPrintBlockedShort: 'Wait for online payment PAID before printing.',
+    unpaidPrintBlockedDesc:
+      'This online order is still awaiting payment. Receipt printing is locked until payment reaches PAID or is reconciled.',
+    verifyPaymentBtn: 'Confirm Incoming Payment',
+    verifyingPaymentBtn: 'Verifying...',
+    simulateWebhookBtn: 'Simulate Paid Webhook (Test)',
+    simulatingWebhookBtn: 'Simulating...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Order ${receiptNo} payment confirmed PAID and ready to pack.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Sandbox webhook PAID succeeded for order ${receiptNo}.`,
   },
   pt: {
     disconnectedMsg: 'Ligação à impressora Bluetooth terminada.',
@@ -562,6 +650,28 @@ const ORDERS_COPY: Record<
       p2: ' com recibo impresso passam automaticamente para este arquivo.',
     },
     viewDetailArrow: 'Ver Detalhes →',
+    payBadgeCashWaiting: 'Dinheiro · Pagar no Caixa',
+    payBadgeCashPaid: 'Dinheiro · PAGO',
+    payBadgeOnlineWaiting: 'Online · Aguardando Pagamento',
+    payBadgeOnlinePaid: 'Online · PAGO / Pronto p/ Embalar',
+    payBadgeOnlineFailed: 'Online · Expirado / Falhou',
+    payMethodLabel: 'Método de Pagamento',
+    payMethodCash: 'Dinheiro no Caixa',
+    payMethodBank: 'Transferência Bancária',
+    payMethodQris: 'E-Wallet / QRIS',
+    payRefLabel: 'Ref. Pagamento',
+    payPaidAtLabel: 'Pago Em',
+    unpaidPrintBlockedShort: 'Aguarde pagamento online PAGO antes de imprimir.',
+    unpaidPrintBlockedDesc:
+      'Este pedido online ainda aguarda pagamento. A impressão do recibo fica bloqueada até o pagamento ser confirmado PAGO.',
+    verifyPaymentBtn: 'Confirmar Pagamento Recebido',
+    verifyingPaymentBtn: 'Verificando...',
+    simulateWebhookBtn: 'Simular Webhook Pago (Teste)',
+    simulatingWebhookBtn: 'Simulando...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Pagamento do pedido ${receiptNo} confirmado como PAGO e pronto para preparo.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Simulação de webhook PAGO concluída para ${receiptNo}.`,
   },
   ms: {
     disconnectedMsg: 'Sambungan pencetak Bluetooth telah diputuskan.',
@@ -673,8 +783,98 @@ const ORDERS_COPY: Record<
       p2: ' yang sudah selesai dicetak resitnya akan automatik masuk ke arkib ini.',
     },
     viewDetailArrow: 'Lihat Butiran →',
+    payBadgeCashWaiting: 'Tunai · Bayar di Kaunter',
+    payBadgeCashPaid: 'Tunai · LUNAS',
+    payBadgeOnlineWaiting: 'Online · Menunggu Bayaran',
+    payBadgeOnlinePaid: 'Online · LUNAS / Sedia Bungkus',
+    payBadgeOnlineFailed: 'Online · Tamat / Gagal',
+    payMethodLabel: 'Kaedah Bayaran',
+    payMethodCash: 'Tunai di Kaunter',
+    payMethodBank: 'Pindahan Bank',
+    payMethodQris: 'E-Wallet / QRIS',
+    payRefLabel: 'Rujukan Bayaran',
+    payPaidAtLabel: 'Dibayar Pada',
+    unpaidPrintBlockedShort: 'Tunggu bayaran dalam talian LUNAS sebelum cetak resit.',
+    unpaidPrintBlockedDesc:
+      'Pesanan dalam talian ini masih menunggu pembayaran. Cetak resit dikunci sehingga status bayaran menjadi LUNAS.',
+    verifyPaymentBtn: 'Sahkan Bayaran Masuk',
+    verifyingPaymentBtn: 'Mengesahkan...',
+    simulateWebhookBtn: 'Simulasi Webhook Lunas (Ujian)',
+    simulatingWebhookBtn: 'Menjalankan...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Bayaran pesanan ${receiptNo} disahkan LUNAS dan sedia dibungkus.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Simulasi webhook LUNAS berjaya untuk pesanan ${receiptNo}.`,
   },
 };
+
+function getOrderPaymentMeta(
+  order: SalesOrderRecord,
+  copy: (typeof ORDERS_COPY)['id']
+): {
+  methodLabel: string;
+  badgeLabel: string;
+  badgeClass: string;
+  isOnlineUnpaid: boolean;
+  isOnlinePending: boolean;
+} {
+  const method = order.paymentMethod || 'cash';
+  const status =
+    order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
+  const methodLabel =
+    method === 'bank_transfer'
+      ? copy.payMethodBank
+      : method === 'ewallet_qris'
+        ? copy.payMethodQris
+        : copy.payMethodCash;
+
+  if (method === 'cash') {
+    if (status === 'paid') {
+      return {
+        methodLabel,
+        badgeLabel: copy.payBadgeCashPaid,
+        badgeClass: 'bg-[#ECFDF5] text-emerald-800 border-emerald-200',
+        isOnlineUnpaid: false,
+        isOnlinePending: false,
+      };
+    }
+    return {
+      methodLabel,
+      badgeLabel: copy.payBadgeCashWaiting,
+      badgeClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
+      isOnlineUnpaid: false,
+      isOnlinePending: false,
+    };
+  }
+
+  if (status === 'paid') {
+    return {
+      methodLabel,
+      badgeLabel: copy.payBadgeOnlinePaid,
+      badgeClass: 'bg-[#ECFDF5] text-emerald-800 border-emerald-300',
+      isOnlineUnpaid: false,
+      isOnlinePending: false,
+    };
+  }
+
+  if (status === 'expired' || status === 'failed') {
+    return {
+      methodLabel,
+      badgeLabel: copy.payBadgeOnlineFailed,
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+      isOnlineUnpaid: true,
+      isOnlinePending: false,
+    };
+  }
+
+  return {
+    methodLabel,
+    badgeLabel: copy.payBadgeOnlineWaiting,
+    badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
+    isOnlineUnpaid: true,
+    isOnlinePending: true,
+  };
+}
 
 interface ConnectPrinterBarProps {
   trialBadgeEnabled?: boolean;
@@ -967,8 +1167,13 @@ interface OrderDetailModalProps {
   storeName: string;
   mode: 'incoming' | 'history';
   printing?: boolean;
+  verifyingPayment?: boolean;
+  simulatingWebhook?: boolean;
+  canVerifyOnlinePayment?: boolean;
   onClose: () => void;
   onPrintOrder?: (order: SalesOrderRecord) => void;
+  onVerifyOnlinePayment?: (order: SalesOrderRecord) => void;
+  onSimulateWebhookPayment?: (order: SalesOrderRecord) => void;
 }
 
 const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
@@ -976,14 +1181,20 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   storeName,
   mode,
   printing = false,
+  verifyingPayment = false,
+  simulatingWebhook = false,
+  canVerifyOnlinePayment = false,
   onClose,
   onPrintOrder,
+  onVerifyOnlinePayment,
+  onSimulateWebhookPayment,
 }) => {
   const { language } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   if (!order) return null;
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const payMeta = getOrderPaymentMeta(order, copy);
 
   return (
     <div
@@ -1046,6 +1257,40 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   {order.printerName ? ` · ${order.printerName}` : ''}
                 </p>
               )}
+            </div>
+
+            <div className="sm:col-span-2 pt-2.5 border-t border-sky-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="text-xs text-[#475569] flex items-center gap-1.5">
+                  {order.paymentMethod && order.paymentMethod !== 'cash' ? (
+                    <CreditCard className="w-3.5 h-3.5 text-[#0284C7]" />
+                  ) : (
+                    <Banknote className="w-3.5 h-3.5 text-amber-700" />
+                  )}
+                  <span>
+                    {copy.payMethodLabel}:{' '}
+                    <strong className="text-[#1E293B]">
+                      {order.paymentChannel || payMeta.methodLabel}
+                    </strong>
+                  </span>
+                </p>
+                {order.paymentReference && (
+                  <p className="text-xs text-[#475569] font-mono">
+                    {copy.payRefLabel}: {order.paymentReference}
+                  </p>
+                )}
+                {order.paidAt && (
+                  <p className="text-xs text-emerald-700 font-semibold tabular-nums">
+                    {copy.payPaidAtLabel}: {format24HourDateTime(order.paidAt)}
+                  </p>
+                )}
+              </div>
+
+              <span
+                className={`text-xs font-extrabold px-3 py-1 rounded-full border ${payMeta.badgeClass}`}
+              >
+                {payMeta.badgeLabel}
+              </span>
             </div>
           </div>
 
@@ -1114,6 +1359,49 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
 
+          {mode === 'incoming' && payMeta.isOnlineUnpaid && (
+            <div className="rounded-2xl bg-orange-50 border border-orange-200 p-3.5 text-xs sm:text-sm text-orange-900 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-orange-700 shrink-0 mt-0.5" />
+                <p className="font-medium leading-relaxed">{copy.unpaidPrintBlockedDesc}</p>
+              </div>
+              {payMeta.isOnlinePending && canVerifyOnlinePayment && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {onVerifyOnlinePayment && (
+                    <button
+                      type="button"
+                      disabled={verifyingPayment || simulatingWebhook}
+                      onClick={() => onVerifyOnlinePayment(order)}
+                      className="min-h-[40px] px-4 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
+                    >
+                      {verifyingPayment ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      {verifyingPayment ? copy.verifyingPaymentBtn : copy.verifyPaymentBtn}
+                    </button>
+                  )}
+                  {!import.meta.env.PROD && onSimulateWebhookPayment && (
+                    <button
+                      type="button"
+                      disabled={verifyingPayment || simulatingWebhook}
+                      onClick={() => onSimulateWebhookPayment(order)}
+                      className="min-h-[40px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-300 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {simulatingWebhook ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      {simulatingWebhook ? copy.simulatingWebhookBtn : copy.simulateWebhookBtn}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-1">
             <button
               type="button"
@@ -1125,12 +1413,14 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             {mode === 'incoming' && onPrintOrder && (
               <button
                 type="button"
-                disabled={printing}
+                disabled={printing || payMeta.isOnlineUnpaid}
                 onClick={() => onPrintOrder(order)}
-                className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-[0_8px_18px_rgba(125,211,252,0.32)] btn-pastel-spring"
+                className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_8px_18px_rgba(125,211,252,0.32)] btn-pastel-spring"
               >
                 {printing ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
+                ) : payMeta.isOnlineUnpaid ? (
+                  <Lock className="w-4 h-4" />
                 ) : (
                   <Printer className="w-4 h-4" />
                 )}
@@ -1255,6 +1545,7 @@ interface StaffIncomingOrdersViewProps {
   mode?: 'regular' | 'priority';
   trialBadgeEnabled?: boolean;
   onRefresh: () => void;
+  onOrderPaymentUpdated?: (updatedOrder: SalesOrderRecord, noticeText: string) => void;
   onOrderPrinted: (printedOrder: SalesOrderRecord, noticeText: string) => void;
   onNotice?: (notice: NoticePayload) => void;
   staffToken?: string | null;
@@ -1267,6 +1558,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   mode = 'regular',
   trialBadgeEnabled = false,
   onRefresh,
+  onOrderPaymentUpdated,
   onOrderPrinted,
   onNotice,
   staffToken,
@@ -1276,6 +1568,8 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   const isPriorityView = mode === 'priority';
   const [reviewOrder, setReviewOrder] = useState<SalesOrderRecord | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState<string | null>(null);
+  const [verifyingReceipt, setVerifyingReceipt] = useState<string | null>(null);
+  const [simulatingReceipt, setSimulatingReceipt] = useState<string | null>(null);
   const [fallbackState, setFallbackState] = useState<{
     order: SalesOrderRecord;
     reasonMessage: string;
@@ -1306,7 +1600,73 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     onOrderPrinted(finalRecord, successText);
   };
 
+  const handleVerifyOnlinePayment = async (order: SalesOrderRecord) => {
+    if (!staffToken || verifyingReceipt || simulatingReceipt) return;
+    setVerifyingReceipt(order.receiptNumber);
+    try {
+      const res = await dataRepository.verifyStaffOrderPayment(
+        store.id,
+        order.receiptNumber,
+        staffToken
+      );
+      const updatedOrder: SalesOrderRecord = res.order || {
+        ...order,
+        paymentStatus: 'paid',
+        paidAt: new Date().toISOString(),
+        paymentVerifiedSource: 'staff_manual_reconcile',
+      };
+      setReviewOrder((prev) =>
+        prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
+      );
+      onOrderPaymentUpdated?.(updatedOrder, copy.verifyPaymentOkMsg(order.receiptNumber));
+    } catch (err: any) {
+      onNotice?.({
+        type: 'err',
+        text: tr(err?.message || copy.prepPrintErr),
+      });
+    } finally {
+      setVerifyingReceipt(null);
+    }
+  };
+
+  const handleSimulateWebhookPayment = async (order: SalesOrderRecord) => {
+    if (!staffToken || verifyingReceipt || simulatingReceipt) return;
+    setSimulatingReceipt(order.receiptNumber);
+    try {
+      const res = await dataRepository.simulatePaymentWebhookForStaff(
+        store.id,
+        order.receiptNumber,
+        staffToken
+      );
+      const updatedOrder: SalesOrderRecord = res.order || {
+        ...order,
+        paymentStatus: 'paid',
+        paidAt: new Date().toISOString(),
+        paymentVerifiedSource: 'webhook_sandbox_test',
+      };
+      setReviewOrder((prev) =>
+        prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
+      );
+      onOrderPaymentUpdated?.(updatedOrder, copy.simulateWebhookOkMsg(order.receiptNumber));
+    } catch (err: any) {
+      onNotice?.({
+        type: 'err',
+        text: tr(err?.message || copy.prepPrintErr),
+      });
+    } finally {
+      setSimulatingReceipt(null);
+    }
+  };
+
   const handlePrintOrderClick = async (order: SalesOrderRecord) => {
+    const payMeta = getOrderPaymentMeta(order, copy);
+    if (payMeta.isOnlineUnpaid) {
+      onNotice?.({
+        type: 'err',
+        text: copy.unpaidPrintBlockedShort,
+      });
+      return;
+    }
     setPrintingReceipt(order.receiptNumber);
     try {
       const payload = salesOrderToReceiptPayload(order, store.name);
@@ -1473,6 +1833,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           {orders.map((order) => {
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const isPrintingThis = printingReceipt === order.receiptNumber;
+            const payMeta = getOrderPaymentMeta(order, copy);
             return (
               <article
                 key={order.receiptNumber}
@@ -1505,6 +1866,11 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                         </span>
                       </>
                     )}
+                    <span
+                      className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1 ${payMeta.badgeClass}`}
+                    >
+                      {payMeta.badgeLabel}
+                    </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#475569]">
@@ -1524,6 +1890,12 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                       {copy.notePrefix}: {order.note}
                     </p>
                   )}
+
+                  {payMeta.isOnlineUnpaid && (
+                    <p className="text-xs font-semibold text-orange-700">
+                      {copy.unpaidPrintBlockedShort}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -1538,12 +1910,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 
                   <button
                     type="button"
-                    disabled={isPrintingThis}
+                    disabled={isPrintingThis || payMeta.isOnlineUnpaid}
+                    title={payMeta.isOnlineUnpaid ? copy.unpaidPrintBlockedShort : undefined}
                     onClick={() => handlePrintOrderClick(order)}
-                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(125,211,252,0.32)] disabled:opacity-60 btn-pastel-spring"
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(125,211,252,0.32)] disabled:opacity-50 disabled:cursor-not-allowed btn-pastel-spring"
                   >
                     {isPrintingThis ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : payMeta.isOnlineUnpaid ? (
+                      <Lock className="w-4 h-4" />
                     ) : (
                       <Printer className="w-4 h-4" />
                     )}
@@ -1561,8 +1936,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         storeName={store.name}
         mode="incoming"
         printing={Boolean(reviewOrder && printingReceipt === reviewOrder.receiptNumber)}
+        verifyingPayment={Boolean(reviewOrder && verifyingReceipt === reviewOrder.receiptNumber)}
+        simulatingWebhook={Boolean(reviewOrder && simulatingReceipt === reviewOrder.receiptNumber)}
+        canVerifyOnlinePayment={Boolean(
+          staffToken && staffToken !== 'offline-staff' && staffToken !== 'offline-owner'
+        )}
         onClose={() => setReviewOrder(null)}
         onPrintOrder={handlePrintOrderClick}
+        onVerifyOnlinePayment={handleVerifyOnlinePayment}
+        onSimulateWebhookPayment={handleSimulateWebhookPayment}
       />
 
       <FallbackReceiptModal
@@ -1744,6 +2126,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
           {orders.map((order) => {
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const displayTime = format24HourTime(order.printedAt || order.createdAt);
+            const payMeta = getOrderPaymentMeta(order, copy);
             return (
               <button
                 key={order.receiptNumber}
@@ -1762,6 +2145,11 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                     </span>
                     <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] truncate">
                       {order.customerName || copy.defaultCustomer}
+                    </span>
+                    <span
+                      className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full border ${payMeta.badgeClass}`}
+                    >
+                      {payMeta.badgeLabel}
                     </span>
                   </div>
 

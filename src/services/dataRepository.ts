@@ -39,19 +39,24 @@ import type {
   AIProductSummary,
   CategorySlug,
   DiscountType,
+  OnlinePaymentIntentResult,
   OrderHistoryPeriod,
+  PaymentMethodId,
   ProductRecord,
   ProductReviewRecord,
   SalesOrderRecord,
   StoreCategoryRecord,
+  StorePaymentSettings,
   StorePublicInfo,
 } from '../types';
 import { isFirebaseConfigured } from './firebase';
 import {
   createOrderInFirestore,
+  defaultStorePaymentSettingsClient,
   deleteProductInFirestore,
   fetchStoreFromFirestore,
   fetchStoreOrdersFromFirestore,
+  fetchStorePaymentSettingsFromFirestore,
   fetchStoreProductsFromFirestore,
   fetchStoreReviewsFromFirestore,
   isTrialStore,
@@ -65,6 +70,7 @@ import {
   updateStoreBackgroundInFirestore,
   upsertProductInFirestore,
   upsertStoreInFirestore,
+  upsertStorePaymentSettingsInFirestore,
 } from './firestoreSync';
 
 const REPO_PREFIX = 'sba_repo_v1';
@@ -1157,6 +1163,7 @@ export const dataRepository = {
       if (orderSid !== sid || !raw.receiptNumber) return;
       const existing = mergedMap.get(raw.receiptNumber);
       const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      const isPaid = raw.paymentStatus === 'paid' || existing?.paymentStatus === 'paid';
       mergedMap.set(raw.receiptNumber, {
         ...existing,
         ...raw,
@@ -1165,6 +1172,9 @@ export const dataRepository = {
         status: isPrinted ? 'printed' : 'incoming',
         printedAt: existing?.printedAt || raw.printedAt || null,
         printerName: existing?.printerName || raw.printerName || '',
+        paymentStatus: isPaid ? 'paid' : raw.paymentStatus || existing?.paymentStatus,
+        paidAt: raw.paidAt || existing?.paidAt || null,
+        paymentVerifiedSource: raw.paymentVerifiedSource || existing?.paymentVerifiedSource || '',
       });
     };
 
@@ -1236,8 +1246,23 @@ export const dataRepository = {
     const cleanPrinter =
       (options.printerName || '').trim() || 'Struk Digital / Browser Print';
 
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const localSnapshot =
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) || options.orderFallback || null;
+    if (
+      localSnapshot &&
+      localSnapshot.paymentMethod &&
+      localSnapshot.paymentMethod !== 'cash' &&
+      localSnapshot.paymentStatus !== 'paid'
+    ) {
+      throw new Error('Pembayaran online untuk order ini belum terverifikasi LUNAS.');
+    }
+
     let updated = await markDeviceOrderPrinted(sid, cleanReceipt, cleanPrinter, printedAt);
     if (!updated && options.orderFallback) {
+      const fallbackMethod = options.orderFallback.paymentMethod || 'cash';
       updated = await upsertDeviceSaleOrder({
         ...options.orderFallback,
         storeId: sid,
@@ -1245,19 +1270,22 @@ export const dataRepository = {
         status: 'printed',
         printedAt,
         printerName: cleanPrinter,
+        paymentStatus: fallbackMethod === 'cash' ? 'paid' : options.orderFallback.paymentStatus,
+        paidAt:
+          fallbackMethod === 'cash'
+            ? options.orderFallback.paidAt || printedAt
+            : options.orderFallback.paidAt || null,
+        paymentVerifiedSource:
+          fallbackMethod === 'cash'
+            ? options.orderFallback.paymentVerifiedSource || 'cashier_cash'
+            : options.orderFallback.paymentVerifiedSource || '',
       });
     }
 
-    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
-      (o) => Number(o.store_id ?? o.storeId) === sid
-    );
-    const baseRecord =
-      updated ||
-      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
-      options.orderFallback ||
-      null;
+    const baseRecord = updated || localSnapshot;
 
     if (baseRecord) {
+      const baseMethod = baseRecord.paymentMethod || 'cash';
       const printedRecord: SalesOrderRecord = {
         ...baseRecord,
         storeId: sid,
@@ -1265,6 +1293,12 @@ export const dataRepository = {
         status: 'printed',
         printedAt: baseRecord.printedAt || printedAt,
         printerName: baseRecord.printerName || cleanPrinter,
+        paymentStatus: baseMethod === 'cash' ? 'paid' : baseRecord.paymentStatus,
+        paidAt: baseMethod === 'cash' ? baseRecord.paidAt || printedAt : baseRecord.paidAt || null,
+        paymentVerifiedSource:
+          baseMethod === 'cash'
+            ? baseRecord.paymentVerifiedSource || 'cashier_cash'
+            : baseRecord.paymentVerifiedSource || '',
       };
       const nextLs = [
         printedRecord,
@@ -1350,6 +1384,7 @@ export const dataRepository = {
       if (orderSid !== sid || !raw.receiptNumber) return;
       const existing = mergedMap.get(raw.receiptNumber);
       const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      const isPaid = raw.paymentStatus === 'paid' || existing?.paymentStatus === 'paid';
       mergedMap.set(raw.receiptNumber, {
         ...existing,
         ...raw,
@@ -1358,6 +1393,9 @@ export const dataRepository = {
         status: isPrinted ? 'printed' : 'incoming',
         printedAt: existing?.printedAt || raw.printedAt || null,
         printerName: existing?.printerName || raw.printerName || '',
+        paymentStatus: isPaid ? 'paid' : raw.paymentStatus || existing?.paymentStatus,
+        paidAt: raw.paidAt || existing?.paidAt || null,
+        paymentVerifiedSource: raw.paymentVerifiedSource || existing?.paymentVerifiedSource || '',
       });
     };
 
@@ -1621,4 +1659,218 @@ export const dataRepository = {
       message: data.message || 'Password login pegawai toko berhasil diperbarui.',
     };
   },
+
+  getStorePaymentSettings: async (storeId: number): Promise<StorePaymentSettings> => {
+    const sid = assertValidStoreId(storeId);
+    const cacheKey = `${REPO_PREFIX}:payment_settings:${sid}`;
+    const cached = safeReadLocalStorageJson<StorePaymentSettings | null>(cacheKey, null);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+
+    if (activeStore && activeStore.id === sid && isTrialStore(activeStore)) {
+      return defaultStorePaymentSettingsClient(sid);
+    }
+
+    if (isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
+      try {
+        const fsSettings = await fetchStorePaymentSettingsFromFirestore(sid);
+        if (fsSettings) {
+          safeWriteLocalStorageJson(cacheKey, fsSettings);
+          return fsSettings;
+        }
+      } catch {
+        // Fallback to REST / cache below
+      }
+    }
+
+    if (isOnlineBrowser()) {
+      try {
+        const res = await fetch(`/api/stores/${sid}/payment-settings`);
+        const parsed = await safeParseJsonResponse<{ settings?: StorePaymentSettings }>(res);
+        if (res.ok && parsed.isJson && parsed.data?.settings) {
+          safeWriteLocalStorageJson(cacheKey, parsed.data.settings);
+          return parsed.data.settings;
+        }
+      } catch {
+        // Use local cache / default
+      }
+    }
+
+    return cached || defaultStorePaymentSettingsClient(sid);
+  },
+
+  saveStorePaymentSettings: async (
+    storeId: number,
+    ownerToken: string,
+    settings: StorePaymentSettings,
+    storeOverride?: StorePublicInfo | null
+  ): Promise<StorePaymentSettings> => {
+    const sid = assertValidStoreId(storeId);
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Pengaturan metode pembayaran hanya dapat diubah melalui Menu Owner.');
+    }
+
+    const activeStore = storeOverride || activeAdapter.getActiveStoreSnapshot();
+    const cacheKey = `${REPO_PREFIX}:payment_settings:${sid}`;
+    const payload: StorePaymentSettings = {
+      ...settings,
+      store_id: sid,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (ownerToken !== 'offline-owner' && isOnlineBrowser()) {
+      const res = await fetch('/api/owner/payment-settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const parsed = await safeParseJsonResponse<{ settings?: StorePaymentSettings; error?: string }>(
+        res
+      );
+      if (parsed.isJson) {
+        if (!res.ok || !parsed.data?.settings) {
+          throw new Error(parsed.data?.error || 'Gagal menyimpan pengaturan pembayaran.');
+        }
+        payload.updatedAt = parsed.data.settings.updatedAt;
+      }
+    }
+
+    let synced = payload;
+    if (isStoreSyncEligible(sid, activeStore)) {
+      synced = await upsertStorePaymentSettingsInFirestore(sid, payload, activeStore);
+    }
+    safeWriteLocalStorageJson(cacheKey, synced);
+    return synced;
+  },
+
+  createOnlinePaymentIntent: async (input: {
+    storeId: number;
+    receiptNumber: string;
+    paymentMethod: Extract<PaymentMethodId, 'bank_transfer' | 'ewallet_qris'>;
+    totalAmount: number;
+  }): Promise<OnlinePaymentIntentResult> => {
+    const sid = assertValidStoreId(input.storeId);
+    const res = await fetch('/api/payments/create-intent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storeId: sid,
+        receiptNumber: input.receiptNumber,
+        paymentMethod: input.paymentMethod,
+        totalAmount: Math.max(0, Math.round(Number(input.totalAmount) || 0)),
+      }),
+    });
+    const parsed = await safeParseJsonResponse<{
+      intent?: OnlinePaymentIntentResult;
+      error?: string;
+    }>(res);
+    if (!parsed.isJson || !res.ok || !parsed.data?.intent) {
+      throw new Error(
+        parsed.data?.error ||
+          'Gagal membuat transaksi pembayaran online di server. Pastikan koneksi internet aktif.'
+      );
+    }
+    return parsed.data.intent;
+  },
+
+  fetchOrderPaymentStatus: async (
+    storeId: number,
+    receiptNumber: string
+  ): Promise<{
+    paymentStatus?: string;
+    paymentVerifiedSource?: string;
+    paidAt?: string | null;
+  } | null> => {
+    const sid = assertValidStoreId(storeId);
+    try {
+      const res = await fetch(
+        `/api/payments/status/${sid}/${encodeURIComponent(receiptNumber.trim())}`
+      );
+      const parsed = await safeParseJsonResponse<{
+        paymentStatus?: string;
+        paymentVerifiedSource?: string;
+        paidAt?: string | null;
+      }>(res);
+      if (!res.ok || !parsed.isJson || !parsed.data) return null;
+      return parsed.data;
+    } catch {
+      return null;
+    }
+  },
+
+  verifyStaffOrderPayment: async (
+    storeId: number,
+    receiptNumber: string,
+    staffToken: string
+  ): Promise<{ order: SalesOrderRecord | null; paymentStatus: string }> => {
+    const sid = assertValidStoreId(storeId);
+    if (!staffToken || staffToken === 'offline-staff' || staffToken === 'offline-owner') {
+      throw new Error(
+        'Verifikasi pembayaran online membutuhkan sesi server aktif. Silakan login ulang saat online.'
+      );
+    }
+    const res = await fetch(
+      `/api/staff/orders/${encodeURIComponent(receiptNumber.trim())}/verify-payment`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({ storeId: sid }),
+      }
+    );
+    const parsed = await safeParseJsonResponse<{
+      order?: SalesOrderRecord;
+      paymentStatus?: string;
+      error?: string;
+    }>(res);
+    if (!parsed.isJson || !res.ok) {
+      throw new Error(parsed.data?.error || 'Gagal memverifikasi pembayaran order.');
+    }
+    if (parsed.data?.order) {
+      await upsertDeviceSaleOrder({ ...parsed.data.order, storeId: sid, store_id: sid }).catch(() => {});
+    }
+    return {
+      order: parsed.data?.order || null,
+      paymentStatus: parsed.data?.paymentStatus || 'paid',
+    };
+  },
+
+  simulatePaymentWebhookForStaff: async (
+    storeId: number,
+    receiptNumber: string,
+    staffToken: string
+  ): Promise<{ order: SalesOrderRecord | null; paymentStatus: string }> => {
+    const sid = assertValidStoreId(storeId);
+    if (!staffToken || staffToken === 'offline-staff' || staffToken === 'offline-owner') {
+      throw new Error('Simulasi webhook membutuhkan sesi pegawai/owner server yang aktif.');
+    }
+    const res = await fetch('/api/payments/sandbox-simulate-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify({ storeId: sid, receiptNumber: receiptNumber.trim() }),
+    });
+    const parsed = await safeParseJsonResponse<{
+      order?: SalesOrderRecord;
+      paymentStatus?: string;
+      error?: string;
+    }>(res);
+    if (!parsed.isJson || !res.ok) {
+      throw new Error(parsed.data?.error || 'Gagal menjalankan simulasi webhook pembayaran.');
+    }
+    if (parsed.data?.order) {
+      await upsertDeviceSaleOrder({ ...parsed.data.order, storeId: sid, store_id: sid }).catch(() => {});
+    }
+    return {
+      order: parsed.data?.order || null,
+      paymentStatus: parsed.data?.paymentStatus || 'paid',
+    };
+  },
 };
+

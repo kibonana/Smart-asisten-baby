@@ -1711,6 +1711,20 @@ function getDateRange(filter: ReportDateFilter, customDate: string): { startIso:
 
 function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
   const status = order.status === 'printed' ? 'printed' : 'incoming';
+  const paymentMethod =
+    order.paymentMethod === 'bank_transfer' || order.paymentMethod === 'ewallet_qris'
+      ? order.paymentMethod
+      : 'cash';
+  const paymentStatus =
+    order.paymentStatus === 'waiting_cash' ||
+    order.paymentStatus === 'pending_online' ||
+    order.paymentStatus === 'paid' ||
+    order.paymentStatus === 'failed' ||
+    order.paymentStatus === 'expired'
+      ? order.paymentStatus
+      : paymentMethod === 'cash'
+        ? 'waiting_cash'
+        : 'pending_online';
   return {
     ...order,
     store_id: order.storeId,
@@ -1719,6 +1733,17 @@ function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
     status,
     printedAt: status === 'printed' ? order.printedAt || new Date().toISOString() : null,
     printerName: status === 'printed' ? (order.printerName || '').trim() : '',
+    paymentMethod,
+    paymentStatus,
+    paymentChannel: order.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : ''),
+    paymentReference: order.paymentReference || '',
+    paymentTargetSummary: order.paymentTargetSummary || '',
+    qrisPayload: order.qrisPayload || '',
+    paymentVerifiedSource: order.paymentVerifiedSource || '',
+    paymentCommitHash: order.paymentCommitHash || '',
+    paidAt: order.paidAt || null,
+    paymentUpdatedAt: order.paymentUpdatedAt || null,
+    paymentExpiresAt: order.paymentExpiresAt || null,
     createdAt: order.createdAt || new Date().toISOString(),
   };
 }
@@ -1776,14 +1801,22 @@ export async function upsertDeviceSaleOrder(order: SalesOrderRecord): Promise<Sa
   const tx = db.transaction(STORE_SALES, 'readwrite');
   const store = tx.objectStore(STORE_SALES);
   if (existing && typeof existing.id === 'number') {
+    const prevNorm = normalizeDeviceSaleOrder(existing);
+    const isPaid =
+      prevNorm.paymentStatus === 'paid' || normalized.paymentStatus === 'paid';
     const merged: SalesOrderRecord = {
+      ...prevNorm,
       ...normalized,
       id: existing.id,
-      // Never revert a printed order back to incoming during sync merge
+      // Never revert a printed or paid order during sync merge
       status:
-        existing.status === 'printed' || normalized.status === 'printed' ? 'printed' : 'incoming',
-      printedAt: existing.printedAt || normalized.printedAt || null,
-      printerName: existing.printerName || normalized.printerName || '',
+        prevNorm.status === 'printed' || normalized.status === 'printed' ? 'printed' : 'incoming',
+      printedAt: prevNorm.printedAt || normalized.printedAt || null,
+      printerName: prevNorm.printerName || normalized.printerName || '',
+      paymentStatus: isPaid ? 'paid' : normalized.paymentStatus,
+      paidAt: normalized.paidAt || prevNorm.paidAt || null,
+      paymentVerifiedSource:
+        normalized.paymentVerifiedSource || prevNorm.paymentVerifiedSource || '',
     };
     store.put(merged);
     await txDone(tx);
@@ -1818,6 +1851,11 @@ export async function markDeviceOrderPrinted(
     return null;
   }
 
+  const prevNorm = normalizeDeviceSaleOrder(existing);
+  if (prevNorm.paymentMethod !== 'cash' && prevNorm.paymentStatus !== 'paid') {
+    throw new Error('Pembayaran online untuk order ini belum terverifikasi LUNAS.');
+  }
+
   const cleanPrinter = printerName.trim() || 'Struk Digital / Browser Print';
   const resolvedPrintedAt =
     existing.status === 'printed' && existing.printedAt
@@ -1827,11 +1865,22 @@ export async function markDeviceOrderPrinted(
         : new Date().toISOString();
 
   const updated: SalesOrderRecord = {
-    ...normalizeDeviceSaleOrder(existing),
+    ...prevNorm,
     id: existing.id,
     status: 'printed',
     printedAt: resolvedPrintedAt,
     printerName: cleanPrinter,
+    paymentStatus: prevNorm.paymentMethod === 'cash' ? 'paid' : prevNorm.paymentStatus,
+    paidAt:
+      prevNorm.paymentMethod === 'cash'
+        ? prevNorm.paidAt || resolvedPrintedAt
+        : prevNorm.paidAt || null,
+    paymentVerifiedSource:
+      prevNorm.paymentMethod === 'cash'
+        ? prevNorm.paymentVerifiedSource || 'cashier_cash'
+        : prevNorm.paymentVerifiedSource || '',
+    paymentUpdatedAt:
+      prevNorm.paymentMethod === 'cash' ? new Date().toISOString() : prevNorm.paymentUpdatedAt,
   };
 
   const tx = db.transaction(STORE_SALES, 'readwrite');
@@ -1869,13 +1918,20 @@ export async function syncDeviceOrdersSnapshot(
     const normalized = normalizeDeviceSaleOrder({ ...remote, storeId, store_id: storeId });
     const prev = existingByReceipt.get(normalized.receiptNumber);
     if (prev && typeof prev.id === 'number') {
-      const isPrinted = prev.status === 'printed' || normalized.status === 'printed';
+      const prevNorm = normalizeDeviceSaleOrder(prev);
+      const isPrinted = prevNorm.status === 'printed' || normalized.status === 'printed';
+      const isPaid = prevNorm.paymentStatus === 'paid' || normalized.paymentStatus === 'paid';
       store.put({
+        ...prevNorm,
         ...normalized,
         id: prev.id,
         status: isPrinted ? 'printed' : 'incoming',
-        printedAt: normalized.printedAt || prev.printedAt || null,
-        printerName: normalized.printerName || prev.printerName || '',
+        printedAt: normalized.printedAt || prevNorm.printedAt || null,
+        printerName: normalized.printerName || prevNorm.printerName || '',
+        paymentStatus: isPaid ? 'paid' : normalized.paymentStatus,
+        paidAt: normalized.paidAt || prevNorm.paidAt || null,
+        paymentVerifiedSource:
+          normalized.paymentVerifiedSource || prevNorm.paymentVerifiedSource || '',
       });
     } else {
       store.add(normalized);

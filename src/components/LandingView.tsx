@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { HERO_IMAGE_URL } from '../constants/categories';
+import { buildStoreQrUrl } from '../config/appUrl';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
 import {
@@ -67,14 +68,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
 
-  // Permanent, unchanging URL per store ID so printed keychain QR codes never change shape
+  // Permanent, unchanging production URL per store ID so printed keychain QR codes never change shape
   const storeBrowserUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '/';
-    const url = new URL(window.location.origin);
-    if (selectedStore?.id) {
-      url.searchParams.set('b', String(selectedStore.id));
-    }
-    return url.toString();
+    return buildStoreQrUrl(selectedStore?.id);
   }, [selectedStore?.id]);
 
   useEffect(() => {

@@ -4,7 +4,8 @@ export type StoreSyncTopic =
   | 'ads'
   | 'background'
   | 'ratings'
-  | 'store';
+  | 'store'
+  | 'payment_settings';
 
 export interface StoreSyncEvent {
   storeId: number;
