@@ -18,7 +18,6 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^6.1.1",
-    "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "eslint": "^10.16.0",
     "express": "^4.21.2",
@@ -41,5 +40,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^13.2.0"
   }
 }
