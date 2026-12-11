@@ -1,21 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Banknote,
   Bluetooth,
   BluetoothConnected,
   Calendar,
   CheckCircle2,
   Clock,
-  CreditCard,
   Eye,
-  FileText,
   History,
   Inbox,
   Loader2,
   Lock,
-  MessageCircle,
   Package,
+  Phone,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -41,7 +38,6 @@ import {
 } from '../utils/bluetoothPrinter';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
-import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface NoticePayload {
   type: 'ok' | 'err';
@@ -78,12 +74,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: string;
     closeDetailAria: string;
     customerNameLabel: string;
+    phoneLabel: string;
+    paymentStatusLabel: string;
     orderTimeLabel: string;
     printedAtLabel: string;
-    customerNoteLabel: string;
     itemDetailsTitle: (count: number) => string;
     subtotalLabel: string;
-    priorityFeeLabel: string;
+    serviceFeeLabel: string;
     totalTransactionLabel: string;
     processingBtn: string;
     printReceiptBtn: string;
@@ -99,20 +96,13 @@ const ORDERS_COPY: Record<
     prepPrintErr: string;
     browserPrintedMsg: (receiptNo: string) => string;
     simConfirmedMsg: (receiptNo: string) => string;
-    priorityOrdersHeader: (storeName: string) => string;
     incomingOrdersHeader: (storeName: string) => string;
-    priorityDesc: { p1: string; b1: string; p2: string; b2: string; p3: string };
     incomingDesc: { p1: string; b1: string; p2: string };
     refreshBtn: (count: number) => string;
-    loadingPriority: string;
     loadingIncoming: string;
-    emptyPriorityTitle: string;
     emptyIncomingTitle: string;
-    emptyPriorityDesc: { p1: string; b1: string; p2: string };
     emptyIncomingDesc: { p1: string; b1: string; p2: string };
-    priorityBadge: string;
     itemsUnit: string;
-    notePrefix: string;
     reviewOrderBtn: string;
     loadHistoryErr: string;
     periodDaily: string;
@@ -128,17 +118,10 @@ const ORDERS_COPY: Record<
     emptyHistoryTitle: string;
     emptyHistoryDesc: { p1: string; b1: string; p2: string };
     viewDetailArrow: string;
-    payBadgeCashWaiting: string;
-    payBadgeCashPaid: string;
-    payBadgeOnlineWaiting: string;
-    payBadgeOnlinePaid: string;
-    payBadgeOnlineFailed: string;
-    payMethodLabel: string;
-    payMethodCash: string;
-    payMethodBank: string;
-    payMethodQris: string;
-    payRefLabel: string;
-    payPaidAtLabel: string;
+    payStatusCash: string;
+    payStatusPaid: string;
+    payStatusWaitingOnline: string;
+    payStatusFailed: string;
     unpaidPrintBlockedShort: string;
     unpaidPrintBlockedDesc: string;
     verifyPaymentBtn: string;
@@ -151,9 +134,9 @@ const ORDERS_COPY: Record<
 > = {
   id: {
     disconnectedMsg: 'Koneksi printer Bluetooth telah diputus.',
-    sampleStoreName: 'Smart Baby Assistant',
+    sampleStoreName: 'Duluin',
     sampleCustomer: 'Contoh Konsumen',
-    sampleProduct: 'Botol Susu Anti-Kolik 160ml',
+    sampleProduct: 'Minyak Goreng 1L',
     sampleTitle: 'Contoh Struk Toko',
     printerTitle: 'Connect Printer Kasir',
     statusLabel: 'Status',
@@ -179,12 +162,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: 'Konsumen Toko',
     closeDetailAria: 'Tutup detail order',
     customerNameLabel: 'Nama Konsumen',
+    phoneLabel: 'No. HP',
+    paymentStatusLabel: 'Status Pembayaran',
     orderTimeLabel: 'Waktu Order Masuk (24 Jam)',
     printedAtLabel: 'Dicetak',
-    customerNoteLabel: 'Catatan Konsumen:',
     itemDetailsTitle: (count) => `Rincian Barang (${count} item)`,
     subtotalLabel: 'Subtotal Barang',
-    priorityFeeLabel: 'Biaya Orderan Prioritas',
+    serviceFeeLabel: 'Biaya Layanan Aplikasi',
     totalTransactionLabel: 'Total Transaksi',
     processingBtn: 'Memproses...',
     printReceiptBtn: 'Cetak Struk',
@@ -206,38 +190,21 @@ const ORDERS_COPY: Record<
       `Struk ${receiptNo} dicetak melalui browser dan dipindahkan ke History Orderan.`,
     simConfirmedMsg: (receiptNo) =>
       `Order ${receiptNo} dikonfirmasi (Simulasi Struk) dan dipindahkan ke History Orderan.`,
-    priorityOrdersHeader: (storeName) => `Orderan Prioritas · ${storeName}`,
     incomingOrdersHeader: (storeName) => `Orderan Masuk · ${storeName}`,
-    priorityDesc: {
-      p1: 'Pesanan jalur ',
-      b1: 'Orderan Prioritas',
-      p2: ' (+Rp 10.000) dari konsumen toko ini. Siapkan lebih cepat lalu cetak struk untuk pindah ke ',
-      b2: 'History Orderan',
-      p3: '.',
-    },
     incomingDesc: {
       p1: 'Daftar pesanan aktif dari konsumen toko ini. Setelah cetak struk selesai, pesanan otomatis berpindah ke ',
       b1: 'History Orderan',
       p2: '.',
     },
     refreshBtn: (count) => `Muat Ulang (${count})`,
-    loadingPriority: 'Memuat daftar orderan prioritas...',
     loadingIncoming: 'Memuat daftar orderan masuk...',
-    emptyPriorityTitle: 'Belum ada orderan prioritas saat ini',
     emptyIncomingTitle: 'Belum ada orderan masuk saat ini',
-    emptyPriorityDesc: {
-      p1: 'Saat konsumen memesan lewat menu atau barcode ',
-      b1: 'Orderan Prioritas',
-      p2: ', pesanan akan langsung masuk ke antrean ini secara otomatis.',
-    },
     emptyIncomingDesc: {
       p1: 'Saat konsumen mengirim pesanan melalui tombol ',
-      b1: 'Submit Order',
+      b1: 'Kirim Orderan',
       p2: ', pesanan akan langsung tampil di sini secara otomatis.',
     },
-    priorityBadge: 'Orderan Prioritas',
     itemsUnit: 'barang',
-    notePrefix: 'Catatan',
     reviewOrderBtn: 'Review Orderan',
     loadHistoryErr: 'Gagal memuat arsip history orderan.',
     periodDaily: 'Harian',
@@ -258,34 +225,27 @@ const ORDERS_COPY: Record<
       p2: ' yang sudah selesai dicetak struknya akan otomatis masuk ke arsip ini.',
     },
     viewDetailArrow: 'Lihat Detail →',
-    payBadgeCashWaiting: 'Cash · Bayar di Kasir',
-    payBadgeCashPaid: 'Cash · LUNAS',
-    payBadgeOnlineWaiting: 'Online · Menunggu Pembayaran',
-    payBadgeOnlinePaid: 'Online · LUNAS / Siap Kemas',
-    payBadgeOnlineFailed: 'Online · Kedaluwarsa / Gagal',
-    payMethodLabel: 'Metode Bayar',
-    payMethodCash: 'Cash di Kasir',
-    payMethodBank: 'Transfer Bank',
-    payMethodQris: 'E-Wallet / QRIS',
-    payRefLabel: 'Ref Pembayaran',
-    payPaidAtLabel: 'Lunas Pada',
-    unpaidPrintBlockedShort: 'Tunggu pembayaran online LUNAS sebelum cetak struk.',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Sudah Dibayar',
+    payStatusWaitingOnline: 'Menunggu Pembayaran',
+    payStatusFailed: 'Gagal / Kedaluwarsa',
+    unpaidPrintBlockedShort: 'Tunggu pembayaran online selesai sebelum cetak struk.',
     unpaidPrintBlockedDesc:
-      'Pembayaran online untuk order ini masih Menunggu Pembayaran. Cetak struk dinonaktifkan sampai pembayaran berstatus LUNAS atau dikonfirmasi masuk.',
-    verifyPaymentBtn: 'Konfirmasi Pembayaran Masuk',
+      'Pembayaran online untuk order ini masih menunggu penyelesaian. Cetak struk aktif setelah pembayaran selesai dikonfirmasi.',
+    verifyPaymentBtn: 'Konfirmasi Sudah Dibayar',
     verifyingPaymentBtn: 'Memverifikasi...',
     simulateWebhookBtn: 'Simulasi Webhook Lunas (Test)',
     simulatingWebhookBtn: 'Menjalankan Simulasi...',
     verifyPaymentOkMsg: (receiptNo) =>
-      `Pembayaran order ${receiptNo} dikonfirmasi LUNAS dan siap dikemas.`,
+      `Pembayaran order ${receiptNo} dikonfirmasi Sudah Dibayar dan siap dikemas.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Simulasi webhook LUNAS berhasil untuk order ${receiptNo}.`,
   },
   zh: {
     disconnectedMsg: '蓝牙打印机连接已断开。',
-    sampleStoreName: 'Smart Baby Assistant',
+    sampleStoreName: 'Duluin',
     sampleCustomer: '示例顾客',
-    sampleProduct: '防胀气奶瓶 160ml',
+    sampleProduct: '食用油 1L',
     sampleTitle: '门店小票示例',
     printerTitle: '连接收银打印机',
     statusLabel: '状态',
@@ -311,12 +271,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: '门店顾客',
     closeDetailAria: '关闭订单详情',
     customerNameLabel: '顾客姓名',
+    phoneLabel: '手机号',
+    paymentStatusLabel: '付款状态',
     orderTimeLabel: '下单时间（24小时制）',
     printedAtLabel: '打印时间',
-    customerNoteLabel: '顾客备注：',
     itemDetailsTitle: (count) => `商品明细（共 ${count} 件）`,
     subtotalLabel: '商品小计',
-    priorityFeeLabel: '优先订单费用',
+    serviceFeeLabel: '应用服务费',
     totalTransactionLabel: '交易总额',
     processingBtn: '处理中...',
     printReceiptBtn: '打印小票',
@@ -336,38 +297,21 @@ const ORDERS_COPY: Record<
     prepPrintErr: '准备打印小票时出现问题。',
     browserPrintedMsg: (receiptNo) => `小票 ${receiptNo} 已通过浏览器打印并移至历史订单。`,
     simConfirmedMsg: (receiptNo) => `订单 ${receiptNo} 已确认（模拟小票）并移至历史订单。`,
-    priorityOrdersHeader: (storeName) => `优先订单 · ${storeName}`,
     incomingOrdersHeader: (storeName) => `新进订单 · ${storeName}`,
-    priorityDesc: {
-      p1: '来自本店顾客的',
-      b1: '优先订单',
-      p2: '通道 (+Rp 10.000)。请优先备货，打印小票后将自动移至',
-      b2: '历史订单',
-      p3: '。',
-    },
     incomingDesc: {
       p1: '本店顾客的待处理订单列表。打印小票完成后，订单将自动移至',
       b1: '历史订单',
       p2: '。',
     },
     refreshBtn: (count) => `刷新 (${count})`,
-    loadingPriority: '正在加载优先订单列表...',
     loadingIncoming: '正在加载新进订单列表...',
-    emptyPriorityTitle: '暂无优先订单',
     emptyIncomingTitle: '暂无新进订单',
-    emptyPriorityDesc: {
-      p1: '当顾客通过菜单或扫码进入',
-      b1: '优先订单',
-      p2: '下单时，订单将自动进入此队列。',
-    },
     emptyIncomingDesc: {
-      p1: '当顾客点击',
-      b1: '提交订单',
-      p2: '后，订单将自动显示在此处。',
+      p1: '当顾客发送订单后，订单将自动显示在此处。',
+      b1: '',
+      p2: '',
     },
-    priorityBadge: '优先订单',
     itemsUnit: '件商品',
-    notePrefix: '备注',
     reviewOrderBtn: '查看订单',
     loadHistoryErr: '加载历史订单存档失败。',
     periodDaily: '每日',
@@ -387,32 +331,24 @@ const ORDERS_COPY: Record<
       p2: '标签页中完成打印小票的订单将自动归档至此。',
     },
     viewDetailArrow: '查看详情 →',
-    payBadgeCashWaiting: '现金 · 前台付款',
-    payBadgeCashPaid: '现金 · 已付清',
-    payBadgeOnlineWaiting: '在线 · 等待付款',
-    payBadgeOnlinePaid: '在线 · 已付清 / 可备货',
-    payBadgeOnlineFailed: '在线 · 已超时 / 失败',
-    payMethodLabel: '付款方式',
-    payMethodCash: '前台现金',
-    payMethodBank: '银行转账',
-    payMethodQris: '电子钱包 / QRIS',
-    payRefLabel: '付款参考号',
-    payPaidAtLabel: '付款时间',
-    unpaidPrintBlockedShort: '请等待在线付款付清后再打印小票。',
-    unpaidPrintBlockedDesc:
-      '该在线订单仍在等待付款中，小票打印功能在付款验证付清或人工核对入账前保持禁用。',
-    verifyPaymentBtn: '确认收款已入账',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Sudah Dibayar',
+    payStatusWaitingOnline: 'Menunggu Pembayaran',
+    payStatusFailed: 'Gagal',
+    unpaidPrintBlockedShort: '请等待在线付款完成后再打印小票。',
+    unpaidPrintBlockedDesc: '该在线订单仍在等待付款中，付款确认后即可打印小票。',
+    verifyPaymentBtn: '确认已付款',
     verifyingPaymentBtn: '正在验证...',
-    simulateWebhookBtn: '模拟 Webhook 已付款 (测试)',
+    simulateWebhookBtn: '模拟已付款 (测试)',
     simulatingWebhookBtn: '正在模拟...',
-    verifyPaymentOkMsg: (receiptNo) => `订单 ${receiptNo} 已确认付清，可立即备货。`,
-    simulateWebhookOkMsg: (receiptNo) => `订单 ${receiptNo} 模拟付款 Webhook 成功。`,
+    verifyPaymentOkMsg: (receiptNo) => `订单 ${receiptNo} 已确认付款。`,
+    simulateWebhookOkMsg: (receiptNo) => `订单 ${receiptNo} 模拟付款成功。`,
   },
   en: {
     disconnectedMsg: 'Bluetooth printer connection disconnected.',
-    sampleStoreName: 'Smart Baby Assistant',
+    sampleStoreName: 'Duluin',
     sampleCustomer: 'Sample Customer',
-    sampleProduct: 'Anti-Colic Baby Bottle 160ml',
+    sampleProduct: 'Cooking Oil 1L',
     sampleTitle: 'Sample Store Receipt',
     printerTitle: 'Connect POS Printer',
     statusLabel: 'Status',
@@ -438,12 +374,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: 'Store Customer',
     closeDetailAria: 'Close order details',
     customerNameLabel: 'Customer Name',
+    phoneLabel: 'Phone Number',
+    paymentStatusLabel: 'Payment Status',
     orderTimeLabel: 'Order Received Time (24-Hour)',
     printedAtLabel: 'Printed',
-    customerNoteLabel: 'Customer Note:',
     itemDetailsTitle: (count) => `Item Breakdown (${count} items)`,
     subtotalLabel: 'Items Subtotal',
-    priorityFeeLabel: 'Priority Order Fee',
+    serviceFeeLabel: 'App Service Fee',
     totalTransactionLabel: 'Transaction Total',
     processingBtn: 'Processing...',
     printReceiptBtn: 'Print Receipt',
@@ -465,38 +402,21 @@ const ORDERS_COPY: Record<
       `Receipt ${receiptNo} printed via browser and moved to Order History.`,
     simConfirmedMsg: (receiptNo) =>
       `Order ${receiptNo} confirmed (Receipt Simulation) and moved to Order History.`,
-    priorityOrdersHeader: (storeName) => `Priority Orders · ${storeName}`,
     incomingOrdersHeader: (storeName) => `Incoming Orders · ${storeName}`,
-    priorityDesc: {
-      p1: '',
-      b1: 'Priority Order',
-      p2: ' lane (+Rp 10.000) from customers at this store. Prepare faster and print the receipt to move to ',
-      b2: 'Order History',
-      p3: '.',
-    },
     incomingDesc: {
       p1: 'Active orders from customers at this store. Once receipt printing finishes, orders automatically move to ',
       b1: 'Order History',
       p2: '.',
     },
     refreshBtn: (count) => `Refresh (${count})`,
-    loadingPriority: 'Loading priority orders...',
     loadingIncoming: 'Loading incoming orders...',
-    emptyPriorityTitle: 'No priority orders right now',
     emptyIncomingTitle: 'No incoming orders right now',
-    emptyPriorityDesc: {
-      p1: 'When a customer orders via the ',
-      b1: 'Priority Order',
-      p2: ' menu or barcode, it will appear in this queue automatically.',
-    },
     emptyIncomingDesc: {
       p1: 'When a customer submits an order using ',
       b1: 'Submit Order',
       p2: ', it will automatically appear here.',
     },
-    priorityBadge: 'Priority Order',
     itemsUnit: 'items',
-    notePrefix: 'Note',
     reviewOrderBtn: 'Review Order',
     loadHistoryErr: 'Failed to load order history archive.',
     periodDaily: 'Daily',
@@ -517,34 +437,27 @@ const ORDERS_COPY: Record<
       p2: ' tab whose receipts have been printed will automatically appear here.',
     },
     viewDetailArrow: 'View Details →',
-    payBadgeCashWaiting: 'Cash · Pay at Cashier',
-    payBadgeCashPaid: 'Cash · PAID',
-    payBadgeOnlineWaiting: 'Online · Waiting Payment',
-    payBadgeOnlinePaid: 'Online · PAID / Ready to Pack',
-    payBadgeOnlineFailed: 'Online · Expired / Failed',
-    payMethodLabel: 'Payment Method',
-    payMethodCash: 'Cash at Cashier',
-    payMethodBank: 'Bank Transfer',
-    payMethodQris: 'E-Wallet / QRIS',
-    payRefLabel: 'Payment Ref',
-    payPaidAtLabel: 'Paid At',
-    unpaidPrintBlockedShort: 'Wait for online payment PAID before printing.',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Sudah Dibayar',
+    payStatusWaitingOnline: 'Menunggu Pembayaran',
+    payStatusFailed: 'Gagal',
+    unpaidPrintBlockedShort: 'Wait for online payment to finish before printing.',
     unpaidPrintBlockedDesc:
-      'This online order is still awaiting payment. Receipt printing is locked until payment reaches PAID or is reconciled.',
-    verifyPaymentBtn: 'Confirm Incoming Payment',
+      'This online order is still awaiting payment. Receipt printing unlocks once payment is confirmed.',
+    verifyPaymentBtn: 'Confirm Paid',
     verifyingPaymentBtn: 'Verifying...',
     simulateWebhookBtn: 'Simulate Paid Webhook (Test)',
     simulatingWebhookBtn: 'Simulating...',
     verifyPaymentOkMsg: (receiptNo) =>
-      `Order ${receiptNo} payment confirmed PAID and ready to pack.`,
+      `Order ${receiptNo} payment confirmed and ready to pack.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Sandbox webhook PAID succeeded for order ${receiptNo}.`,
   },
   pt: {
     disconnectedMsg: 'Ligação à impressora Bluetooth terminada.',
-    sampleStoreName: 'Smart Baby Assistant',
+    sampleStoreName: 'Duluin',
     sampleCustomer: 'Cliente Exemplo',
-    sampleProduct: 'Biberão Anticólicas 160ml',
+    sampleProduct: 'Óleo de Cozinha 1L',
     sampleTitle: 'Exemplo de Recibo da Loja',
     printerTitle: 'Ligar Impressora POS',
     statusLabel: 'Estado',
@@ -570,12 +483,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: 'Cliente da Loja',
     closeDetailAria: 'Fechar detalhes do pedido',
     customerNameLabel: 'Nome do Cliente',
+    phoneLabel: 'Telefone',
+    paymentStatusLabel: 'Estado do Pagamento',
     orderTimeLabel: 'Hora do Pedido (24 Horas)',
     printedAtLabel: 'Impresso',
-    customerNoteLabel: 'Nota do Cliente:',
     itemDetailsTitle: (count) => `Detalhes dos Artigos (${count} itens)`,
     subtotalLabel: 'Subtotal dos Artigos',
-    priorityFeeLabel: 'Taxa de Pedido Prioritário',
+    serviceFeeLabel: 'Taxa de Serviço do App',
     totalTransactionLabel: 'Total da Transação',
     processingBtn: 'A processar...',
     printReceiptBtn: 'Imprimir Recibo',
@@ -598,38 +512,21 @@ const ORDERS_COPY: Record<
       `Recibo ${receiptNo} impresso no navegador e movido para o Histórico de Pedidos.`,
     simConfirmedMsg: (receiptNo) =>
       `Pedido ${receiptNo} confirmado (Simulação) e movido para o Histórico de Pedidos.`,
-    priorityOrdersHeader: (storeName) => `Pedidos Prioritários · ${storeName}`,
     incomingOrdersHeader: (storeName) => `Pedidos Recebidos · ${storeName}`,
-    priorityDesc: {
-      p1: 'Pedidos na via ',
-      b1: 'Pedido Prioritário',
-      p2: ' (+Rp 10.000) de clientes desta loja. Prepare mais depressa e imprima o recibo para mover para ',
-      b2: 'Histórico de Pedidos',
-      p3: '.',
-    },
     incomingDesc: {
       p1: 'Lista de pedidos ativos desta loja. Após imprimir o recibo, o pedido passa automaticamente para ',
       b1: 'Histórico de Pedidos',
       p2: '.',
     },
     refreshBtn: (count) => `Atualizar (${count})`,
-    loadingPriority: 'A carregar pedidos prioritários...',
     loadingIncoming: 'A carregar pedidos recebidos...',
-    emptyPriorityTitle: 'Sem pedidos prioritários neste momento',
     emptyIncomingTitle: 'Sem pedidos recebidos neste momento',
-    emptyPriorityDesc: {
-      p1: 'Quando um cliente pedir pelo menu ou código de barras ',
-      b1: 'Pedido Prioritário',
-      p2: ', o pedido entrará nesta fila automaticamente.',
-    },
     emptyIncomingDesc: {
       p1: 'Quando um cliente enviar um pedido através do botão ',
-      b1: 'Submeter Pedido',
+      b1: 'Enviar Pedido',
       p2: ', aparecerá aqui automaticamente.',
     },
-    priorityBadge: 'Pedido Prioritário',
     itemsUnit: 'artigos',
-    notePrefix: 'Nota',
     reviewOrderBtn: 'Rever Pedido',
     loadHistoryErr: 'Falha ao carregar o arquivo de histórico de pedidos.',
     periodDaily: 'Diário',
@@ -650,34 +547,25 @@ const ORDERS_COPY: Record<
       p2: ' com recibo impresso passam automaticamente para este arquivo.',
     },
     viewDetailArrow: 'Ver Detalhes →',
-    payBadgeCashWaiting: 'Dinheiro · Pagar no Caixa',
-    payBadgeCashPaid: 'Dinheiro · PAGO',
-    payBadgeOnlineWaiting: 'Online · Aguardando Pagamento',
-    payBadgeOnlinePaid: 'Online · PAGO / Pronto p/ Embalar',
-    payBadgeOnlineFailed: 'Online · Expirado / Falhou',
-    payMethodLabel: 'Método de Pagamento',
-    payMethodCash: 'Dinheiro no Caixa',
-    payMethodBank: 'Transferência Bancária',
-    payMethodQris: 'E-Wallet / QRIS',
-    payRefLabel: 'Ref. Pagamento',
-    payPaidAtLabel: 'Pago Em',
-    unpaidPrintBlockedShort: 'Aguarde pagamento online PAGO antes de imprimir.',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Sudah Dibayar',
+    payStatusWaitingOnline: 'Menunggu Pembayaran',
+    payStatusFailed: 'Falhou',
+    unpaidPrintBlockedShort: 'Aguarde pagamento online antes de imprimir.',
     unpaidPrintBlockedDesc:
-      'Este pedido online ainda aguarda pagamento. A impressão do recibo fica bloqueada até o pagamento ser confirmado PAGO.',
-    verifyPaymentBtn: 'Confirmar Pagamento Recebido',
+      'Este pedido online aguarda confirmação de pagamento antes de liberar a impressão.',
+    verifyPaymentBtn: 'Confirmar Pago',
     verifyingPaymentBtn: 'Verificando...',
     simulateWebhookBtn: 'Simular Webhook Pago (Teste)',
     simulatingWebhookBtn: 'Simulando...',
-    verifyPaymentOkMsg: (receiptNo) =>
-      `Pagamento do pedido ${receiptNo} confirmado como PAGO e pronto para preparo.`,
-    simulateWebhookOkMsg: (receiptNo) =>
-      `Simulação de webhook PAGO concluída para ${receiptNo}.`,
+    verifyPaymentOkMsg: (receiptNo) => `Pagamento do pedido ${receiptNo} confirmado.`,
+    simulateWebhookOkMsg: (receiptNo) => `Simulação concluída para ${receiptNo}.`,
   },
   ms: {
     disconnectedMsg: 'Sambungan pencetak Bluetooth telah diputuskan.',
-    sampleStoreName: 'Smart Baby Assistant',
+    sampleStoreName: 'Duluin',
     sampleCustomer: 'Contoh Pelanggan',
-    sampleProduct: 'Botol Susu Anti-Kolik 160ml',
+    sampleProduct: 'Minyak Masak 1L',
     sampleTitle: 'Contoh Resit Kedai',
     printerTitle: 'Sambung Pencetak Juruwang',
     statusLabel: 'Status',
@@ -703,12 +591,13 @@ const ORDERS_COPY: Record<
     defaultCustomer: 'Pelanggan Kedai',
     closeDetailAria: 'Tutup butiran pesanan',
     customerNameLabel: 'Nama Pelanggan',
+    phoneLabel: 'No. Telefon',
+    paymentStatusLabel: 'Status Bayaran',
     orderTimeLabel: 'Masa Pesanan Masuk (24 Jam)',
     printedAtLabel: 'Dicetak',
-    customerNoteLabel: 'Catatan Pelanggan:',
     itemDetailsTitle: (count) => `Butiran Barangan (${count} item)`,
     subtotalLabel: 'Jumlah Kecil Barang',
-    priorityFeeLabel: 'Yuran Pesanan Keutamaan',
+    serviceFeeLabel: 'Caj Perkhidmatan Aplikasi',
     totalTransactionLabel: 'Jumlah Transaksi',
     processingBtn: 'Memproses...',
     printReceiptBtn: 'Cetak Resit',
@@ -731,38 +620,21 @@ const ORDERS_COPY: Record<
       `Resit ${receiptNo} dicetak melalui pelayar dan dipindahkan ke Sejarah Pesanan.`,
     simConfirmedMsg: (receiptNo) =>
       `Pesanan ${receiptNo} disahkan (Simulasi Resit) dan dipindahkan ke Sejarah Pesanan.`,
-    priorityOrdersHeader: (storeName) => `Pesanan Keutamaan · ${storeName}`,
     incomingOrdersHeader: (storeName) => `Pesanan Masuk · ${storeName}`,
-    priorityDesc: {
-      p1: 'Pesanan laluan ',
-      b1: 'Pesanan Keutamaan',
-      p2: ' (+Rp 10.000) daripada pelanggan kedai ini. Sediakan lebih cepat kemudian cetak resit untuk pindah ke ',
-      b2: 'Sejarah Pesanan',
-      p3: '.',
-    },
     incomingDesc: {
       p1: 'Senarai pesanan aktif daripada pelanggan kedai ini. Selepas cetak resit selesai, pesanan automatik berpindah ke ',
       b1: 'Sejarah Pesanan',
       p2: '.',
     },
     refreshBtn: (count) => `Muat Semula (${count})`,
-    loadingPriority: 'Memuatkan senarai pesanan keutamaan...',
     loadingIncoming: 'Memuatkan senarai pesanan masuk...',
-    emptyPriorityTitle: 'Belum ada pesanan keutamaan buat masa ini',
     emptyIncomingTitle: 'Belum ada pesanan masuk buat masa ini',
-    emptyPriorityDesc: {
-      p1: 'Apabila pelanggan memesan melalui menu atau kod bar ',
-      b1: 'Pesanan Keutamaan',
-      p2: ', pesanan akan terus masuk ke giliran ini secara automatik.',
-    },
     emptyIncomingDesc: {
       p1: 'Apabila pelanggan menghantar pesanan melalui butang ',
       b1: 'Hantar Pesanan',
       p2: ', pesanan akan terus dipaparkan di sini secara automatik.',
     },
-    priorityBadge: 'Pesanan Keutamaan',
     itemsUnit: 'barang',
-    notePrefix: 'Catatan',
     reviewOrderBtn: 'Semak Pesanan',
     loadHistoryErr: 'Gagal memuatkan arkib sejarah pesanan.',
     periodDaily: 'Harian',
@@ -783,37 +655,31 @@ const ORDERS_COPY: Record<
       p2: ' yang sudah selesai dicetak resitnya akan automatik masuk ke arkib ini.',
     },
     viewDetailArrow: 'Lihat Butiran →',
-    payBadgeCashWaiting: 'Tunai · Bayar di Kaunter',
-    payBadgeCashPaid: 'Tunai · LUNAS',
-    payBadgeOnlineWaiting: 'Online · Menunggu Bayaran',
-    payBadgeOnlinePaid: 'Online · LUNAS / Sedia Bungkus',
-    payBadgeOnlineFailed: 'Online · Tamat / Gagal',
-    payMethodLabel: 'Kaedah Bayaran',
-    payMethodCash: 'Tunai di Kaunter',
-    payMethodBank: 'Pindahan Bank',
-    payMethodQris: 'E-Wallet / QRIS',
-    payRefLabel: 'Rujukan Bayaran',
-    payPaidAtLabel: 'Dibayar Pada',
-    unpaidPrintBlockedShort: 'Tunggu bayaran dalam talian LUNAS sebelum cetak resit.',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Sudah Dibayar',
+    payStatusWaitingOnline: 'Menunggu Bayaran',
+    payStatusFailed: 'Gagal',
+    unpaidPrintBlockedShort: 'Tunggu bayaran dalam talian selesai sebelum cetak resit.',
     unpaidPrintBlockedDesc:
-      'Pesanan dalam talian ini masih menunggu pembayaran. Cetak resit dikunci sehingga status bayaran menjadi LUNAS.',
-    verifyPaymentBtn: 'Sahkan Bayaran Masuk',
+      'Pesanan dalam talian ini masih menunggu pembayaran. Cetak resit aktif selepas bayaran disahkan.',
+    verifyPaymentBtn: 'Sahkan Sudah Dibayar',
     verifyingPaymentBtn: 'Mengesahkan...',
     simulateWebhookBtn: 'Simulasi Webhook Lunas (Ujian)',
     simulatingWebhookBtn: 'Menjalankan...',
-    verifyPaymentOkMsg: (receiptNo) =>
-      `Bayaran pesanan ${receiptNo} disahkan LUNAS dan sedia dibungkus.`,
-    simulateWebhookOkMsg: (receiptNo) =>
-      `Simulasi webhook LUNAS berjaya untuk pesanan ${receiptNo}.`,
+    verifyPaymentOkMsg: (receiptNo) => `Bayaran pesanan ${receiptNo} disahkan.`,
+    simulateWebhookOkMsg: (receiptNo) => `Simulasi webhook berjaya untuk pesanan ${receiptNo}.`,
   },
 };
 
+/**
+ * Customer Privacy Status Helper:
+ * Displays ONLY simple payment state: 'Cash' or 'Sudah Dibayar' (plus pending online lock state when unpaid).
+ */
 function getOrderPaymentMeta(
   order: SalesOrderRecord,
   copy: (typeof ORDERS_COPY)['id']
 ): {
-  methodLabel: string;
-  badgeLabel: string;
+  statusText: string;
   badgeClass: string;
   isOnlineUnpaid: boolean;
   isOnlinePending: boolean;
@@ -821,37 +687,20 @@ function getOrderPaymentMeta(
   const method = order.paymentMethod || 'cash';
   const status =
     order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
-  const methodLabel =
-    method === 'bank_transfer'
-      ? copy.payMethodBank
-      : method === 'ewallet_qris'
-        ? copy.payMethodQris
-        : copy.payMethodCash;
 
-  if (method === 'cash') {
-    if (status === 'paid') {
-      return {
-        methodLabel,
-        badgeLabel: copy.payBadgeCashPaid,
-        badgeClass: 'bg-[#ECFDF5] text-emerald-800 border-emerald-200',
-        isOnlineUnpaid: false,
-        isOnlinePending: false,
-      };
-    }
+  if (status === 'paid') {
     return {
-      methodLabel,
-      badgeLabel: copy.payBadgeCashWaiting,
-      badgeClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
+      statusText: copy.payStatusPaid,
+      badgeClass: 'bg-[#ECFDF5] text-emerald-800 border-emerald-300',
       isOnlineUnpaid: false,
       isOnlinePending: false,
     };
   }
 
-  if (status === 'paid') {
+  if (method === 'cash') {
     return {
-      methodLabel,
-      badgeLabel: copy.payBadgeOnlinePaid,
-      badgeClass: 'bg-[#ECFDF5] text-emerald-800 border-emerald-300',
+      statusText: copy.payStatusCash,
+      badgeClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
       isOnlineUnpaid: false,
       isOnlinePending: false,
     };
@@ -859,8 +708,7 @@ function getOrderPaymentMeta(
 
   if (status === 'expired' || status === 'failed') {
     return {
-      methodLabel,
-      badgeLabel: copy.payBadgeOnlineFailed,
+      statusText: copy.payStatusFailed,
       badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
       isOnlineUnpaid: true,
       isOnlinePending: false,
@@ -868,8 +716,7 @@ function getOrderPaymentMeta(
   }
 
   return {
-    methodLabel,
-    badgeLabel: copy.payBadgeOnlineWaiting,
+    statusText: copy.payStatusWaitingOnline,
     badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
     isOnlineUnpaid: true,
     isOnlinePending: true,
@@ -877,7 +724,6 @@ function getOrderPaymentMeta(
 }
 
 interface ConnectPrinterBarProps {
-  trialBadgeEnabled?: boolean;
   onNotice?: (notice: NoticePayload) => void;
 }
 
@@ -942,10 +788,7 @@ function triggerHiddenIframePrint(lines: string[], title: string): boolean {
   }
 }
 
-export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
-  trialBadgeEnabled = false,
-  onNotice,
-}) => {
+export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({ onNotice }) => {
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   const [printerStatus, setPrinterStatus] = useState<BluetoothPrinterStatus>(() =>
@@ -984,7 +827,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
   };
 
   const sampleLines = buildReceiptTextLines({
-    receiptNumber: 'SBA-SAMPLE-001',
+    receiptNumber: 'DLN-SAMPLE-001',
     storeName: copy.sampleStoreName,
     customerName: copy.sampleCustomer,
     createdAt: new Date(),
@@ -992,27 +835,22 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
       {
         productId: 1,
         productName: copy.sampleProduct,
-        brand: 'Pigeon',
-        variant: 'SoftTouch',
-        categorySlug: 'botol-susu',
+        brand: 'Bimoli',
+        variant: 'Klasik',
+        categorySlug: 'sembako',
         quantity: 1,
-        unitPrice: 89000,
-        lineTotal: 89000,
+        unitPrice: 22000,
+        lineTotal: 22000,
       },
     ],
-    subtotalAmount: 89000,
-    priorityFee: 0,
-    totalAmount: 89000,
+    subtotalAmount: 22000,
+    serviceFee: 5000,
+    priorityFee: 5000,
+    totalAmount: 27000,
   });
 
   return (
-    <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-10 shadow-[0_14px_34px_rgba(148,163,184,0.16)]">
-      <TrialInfoBadge
-        enabled={trialBadgeEnabled}
-        featureKey="staff_printer"
-        positionClass="top-2.5 right-2.5"
-      />
-
+    <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 shadow-[0_14px_34px_rgba(148,163,184,0.16)]">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
           <div
@@ -1120,9 +958,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({
                 <h3 className="font-display text-base font-extrabold text-[#1E293B]">
                   {copy.previewModalTitle}
                 </h3>
-                <p className="text-xs text-[#475569]">
-                  {copy.previewModalDesc}
-                </p>
+                <p className="text-xs text-[#475569]">{copy.previewModalDesc}</p>
               </div>
               <button
                 type="button"
@@ -1209,8 +1045,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         <div className="sticky top-0 z-10 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] text-[#1E293B] px-5 sm:px-6 py-4 border-b border-sky-200 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-bold text-[#0369A1]">
-              {mode === 'incoming' ? copy.reviewOrderSub : copy.historyDetailSub} ·{' '}
-              {storeName}
+              {mode === 'incoming' ? copy.reviewOrderSub : copy.historyDetailSub} · {storeName}
             </p>
             <h3 className="font-display text-lg font-extrabold text-[#1E293B] leading-snug break-words">
               {order.customerName || copy.defaultCustomer} ({order.receiptNumber})
@@ -1227,20 +1062,23 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </div>
 
         <div className="p-5 sm:p-6 space-y-5">
-          {/* Identitas & Timestamp 24 Jam */}
+          {/* Customer Privacy: Display ONLY Nama Konsumen, No. HP, Status Pembayaran, and timestamps */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F0F9FF] border border-sky-200 rounded-2xl p-4 text-xs sm:text-sm">
             <div className="space-y-1.5">
               <p className="text-[#475569] flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-[#0284C7]" />
                 {copy.customerNameLabel}
               </p>
-              <p className="font-bold text-[#1E293B]">{order.customerName || copy.defaultCustomer}</p>
-              {order.whatsappNumber && (
-                <p className="text-xs text-[#475569] flex items-center gap-1.5">
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                  <span className="font-mono">{order.whatsappNumber}</span>
-                </p>
-              )}
+              <p className="font-bold text-[#1E293B]">
+                {order.customerName || copy.defaultCustomer}
+              </p>
+              <p className="text-xs text-[#475569] flex items-center gap-1.5">
+                <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{copy.phoneLabel}:</span>
+                <span className="font-mono font-semibold text-[#1E293B]">
+                  {order.whatsappNumber || '-'}
+                </span>
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -1260,49 +1098,16 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
 
             <div className="sm:col-span-2 pt-2.5 border-t border-sky-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="text-xs text-[#475569] flex items-center gap-1.5">
-                  {order.paymentMethod && order.paymentMethod !== 'cash' ? (
-                    <CreditCard className="w-3.5 h-3.5 text-[#0284C7]" />
-                  ) : (
-                    <Banknote className="w-3.5 h-3.5 text-amber-700" />
-                  )}
-                  <span>
-                    {copy.payMethodLabel}:{' '}
-                    <strong className="text-[#1E293B]">
-                      {order.paymentChannel || payMeta.methodLabel}
-                    </strong>
-                  </span>
-                </p>
-                {order.paymentReference && (
-                  <p className="text-xs text-[#475569] font-mono">
-                    {copy.payRefLabel}: {order.paymentReference}
-                  </p>
-                )}
-                {order.paidAt && (
-                  <p className="text-xs text-emerald-700 font-semibold tabular-nums">
-                    {copy.payPaidAtLabel}: {format24HourDateTime(order.paidAt)}
-                  </p>
-                )}
-              </div>
-
+              <span className="text-xs font-semibold text-[#475569]">
+                {copy.paymentStatusLabel}
+              </span>
               <span
                 className={`text-xs font-extrabold px-3 py-1 rounded-full border ${payMeta.badgeClass}`}
               >
-                {payMeta.badgeLabel}
+                {payMeta.statusText}
               </span>
             </div>
           </div>
-
-          {order.note && (
-            <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] p-3.5 text-xs sm:text-sm text-[#78350F] flex items-start gap-2.5">
-              <FileText className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold text-[#78350F]">{copy.customerNoteLabel}</p>
-                <p className="mt-0.5 text-[#92400E]">{order.note}</p>
-              </div>
-            </div>
-          )}
 
           {/* Rincian Item */}
           <div className="space-y-2.5">
@@ -1343,11 +1148,11 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 {formatRupiah(order.subtotalAmount)}
               </span>
             </div>
-            {order.priorityFee > 0 && (
-              <div className="flex items-center justify-between text-[#92400E]">
-                <span>{copy.priorityFeeLabel}</span>
-                <span className="font-mono font-semibold tabular-nums">
-                  {formatRupiah(order.priorityFee)}
+            {(order.serviceFee ?? order.priorityFee ?? 0) > 0 && (
+              <div className="flex items-center justify-between text-[#475569]">
+                <span>{copy.serviceFeeLabel}</span>
+                <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                  {formatRupiah(Number(order.serviceFee ?? order.priorityFee ?? 0))}
                 </span>
               </div>
             )}
@@ -1543,7 +1348,6 @@ interface StaffIncomingOrdersViewProps {
   orders: SalesOrderRecord[];
   loading: boolean;
   mode?: 'regular' | 'priority';
-  trialBadgeEnabled?: boolean;
   onRefresh: () => void;
   onOrderPaymentUpdated?: (updatedOrder: SalesOrderRecord, noticeText: string) => void;
   onOrderPrinted: (printedOrder: SalesOrderRecord, noticeText: string) => void;
@@ -1556,7 +1360,6 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   orders,
   loading,
   mode = 'regular',
-  trialBadgeEnabled = false,
   onRefresh,
   onOrderPaymentUpdated,
   onOrderPrinted,
@@ -1565,7 +1368,6 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 }) => {
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
-  const isPriorityView = mode === 'priority';
   const [reviewOrder, setReviewOrder] = useState<SalesOrderRecord | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState<string | null>(null);
   const [verifyingReceipt, setVerifyingReceipt] = useState<string | null>(null);
@@ -1681,7 +1483,6 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         return;
       }
 
-      // Open graceful fallback preview & browser/simulation print modal
       setFallbackState({
         order,
         reasonMessage: printRes.message,
@@ -1729,19 +1530,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     }
   };
 
+  const isPriorityView = mode === 'priority';
+
   return (
     <section
       className={`relative rounded-3xl border p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)] ${
         isPriorityView ? 'bg-[#FFFDF5] border-[#FDE68A]' : 'bg-white/95 border-sky-200'
       }`}
     >
-      <TrialInfoBadge
-        enabled={trialBadgeEnabled}
-        featureKey={isPriorityView ? 'staff_priority_orders' : 'staff_incoming_orders'}
-        positionClass="top-3 right-3"
-      />
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
           <span
             className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
@@ -1754,26 +1551,12 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           </span>
           <div>
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              {isPriorityView
-                ? copy.priorityOrdersHeader(store.name)
-                : copy.incomingOrdersHeader(store.name)}
+              {copy.incomingOrdersHeader(store.name)}
             </h2>
             <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-              {isPriorityView ? (
-                <>
-                  {copy.priorityDesc.p1}
-                  <strong>{copy.priorityDesc.b1}</strong>
-                  {copy.priorityDesc.p2}
-                  <strong>{copy.priorityDesc.b2}</strong>
-                  {copy.priorityDesc.p3}
-                </>
-              ) : (
-                <>
-                  {copy.incomingDesc.p1}
-                  <strong>{copy.incomingDesc.b1}</strong>
-                  {copy.incomingDesc.p2}
-                </>
-              )}
+              {copy.incomingDesc.p1}
+              <strong>{copy.incomingDesc.b1}</strong>
+              {copy.incomingDesc.p2}
             </p>
           </div>
         </div>
@@ -1792,40 +1575,18 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       {loading && orders.length === 0 ? (
         <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-          <p className="text-sm text-[#475569]">
-            {isPriorityView ? copy.loadingPriority : copy.loadingIncoming}
-          </p>
+          <p className="text-sm text-[#475569]">{copy.loadingIncoming}</p>
         </div>
       ) : orders.length === 0 ? (
-        <div
-          className={`rounded-2xl border-2 border-dashed p-10 text-center space-y-2 ${
-            isPriorityView
-              ? 'border-[#FDE68A] bg-[#FEF9C3]/40'
-              : 'border-sky-200 bg-[#F0F9FF]/60'
-          }`}
-        >
-          {isPriorityView ? (
-            <Sparkles className="w-10 h-10 text-[#D97706] mx-auto" />
-          ) : (
-            <Package className="w-10 h-10 text-[#38BDF8] mx-auto" />
-          )}
+        <div className="rounded-2xl border-2 border-dashed border-sky-200 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
+          <Package className="w-10 h-10 text-[#38BDF8] mx-auto" />
           <p className="font-display font-bold text-[#1E293B] text-base">
-            {isPriorityView ? copy.emptyPriorityTitle : copy.emptyIncomingTitle}
+            {copy.emptyIncomingTitle}
           </p>
           <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
-            {isPriorityView ? (
-              <>
-                {copy.emptyPriorityDesc.p1}
-                <strong>{copy.emptyPriorityDesc.b1}</strong>
-                {copy.emptyPriorityDesc.p2}
-              </>
-            ) : (
-              <>
-                {copy.emptyIncomingDesc.p1}
-                <strong>{copy.emptyIncomingDesc.b1}</strong>
-                {copy.emptyIncomingDesc.p2}
-              </>
-            )}
+            {copy.emptyIncomingDesc.p1}
+            <strong>{copy.emptyIncomingDesc.b1}</strong>
+            {copy.emptyIncomingDesc.p2}
           </p>
         </div>
       ) : (
@@ -1837,13 +1598,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             return (
               <article
                 key={order.receiptNumber}
-                className={`rounded-2xl border p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
-                  order.isPriorityOrder
-                    ? 'border-[#FDE68A] bg-[#FFFDF5] hover:bg-white'
-                    : 'border-sky-200 bg-[#F8FAFC] hover:bg-white'
-                }`}
+                className="rounded-2xl border border-sky-200 bg-[#F8FAFC] hover:bg-white p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
               >
                 <div className="min-w-0 space-y-1.5">
+                  {/* Privacy: Show ONLY Nama Konsumen, No. HP, Status Pembayaran ('Cash' / 'Sudah Dibayar') */}
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
                       {order.customerName || copy.defaultCustomer}
@@ -1851,29 +1609,23 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-bold text-[#0369A1] tabular-nums">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      {format24HourTime(order.createdAt)} WIB
+                    <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-semibold text-[#475569]">
+                      <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      {order.whatsappNumber || '-'}
                     </span>
-                    {order.isPriorityOrder && (
-                      <>
-                        <span className="text-slate-300" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-xs font-bold text-[#92400E] bg-[#FEF3C7] border border-[#FDE68A] px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
-                          <Sparkles className="w-3 h-3" />
-                          {copy.priorityBadge}
-                        </span>
-                      </>
-                    )}
                     <span
                       className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1 ${payMeta.badgeClass}`}
                     >
-                      {payMeta.badgeLabel}
+                      {payMeta.statusText}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#475569]">
+                    <span className="inline-flex items-center gap-1 font-mono font-bold text-[#0369A1] tabular-nums">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      {format24HourTime(order.createdAt)} WIB
+                    </span>
+                    <span aria-hidden="true">·</span>
                     <span className="font-mono text-slate-500">{order.receiptNumber}</span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
@@ -1884,12 +1636,6 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                       {formatRupiah(order.totalAmount)}
                     </span>
                   </div>
-
-                  {order.note && (
-                    <p className="text-xs text-[#475569] leading-relaxed break-words">
-                      {copy.notePrefix}: {order.note}
-                    </p>
-                  )}
 
                   {payMeta.isOnlineUnpaid && (
                     <p className="text-xs font-semibold text-orange-700">
@@ -1965,7 +1711,6 @@ interface StaffOrderHistoryViewProps {
   store: StorePublicInfo;
   staffToken?: string | null;
   refreshSignal?: number;
-  trialBadgeEnabled?: boolean;
   onNotice?: (notice: NoticePayload) => void;
 }
 
@@ -1973,7 +1718,6 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
   store,
   staffToken,
   refreshSignal = 0,
-  trialBadgeEnabled = false,
   onNotice,
 }) => {
   const { language, tr } = useI18n();
@@ -2022,13 +1766,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 
   return (
     <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-      <TrialInfoBadge
-        enabled={trialBadgeEnabled}
-        featureKey="staff_order_history"
-        positionClass="top-3 right-3"
-      />
-
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pr-8">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <span className="w-11 h-11 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
             <History className="w-5 h-5" />
@@ -2037,9 +1775,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
             <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
               {copy.historyHeader(store.name)}
             </h2>
-            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-              {copy.historySubtitle}
-            </p>
+            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">{copy.historySubtitle}</p>
           </div>
         </div>
 
@@ -2081,7 +1817,9 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-[#475569]">{copy.orderCountLabel(activePeriodLabel)}</p>
+            <p className="text-xs font-semibold text-[#475569]">
+              {copy.orderCountLabel(activePeriodLabel)}
+            </p>
             <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums mt-1">
               {summary.count}
             </p>
@@ -2093,7 +1831,9 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 
         <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-emerald-800/80">{copy.totalTxValueLabel}</p>
+            <p className="text-xs font-semibold text-emerald-800/80">
+              {copy.totalTxValueLabel}
+            </p>
             <p className="font-mono text-2xl sm:text-3xl font-extrabold text-emerald-800 tabular-nums mt-1">
               {formatRupiah(summary.totalRevenue)}
             </p>
@@ -2146,10 +1886,13 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                     <span className="font-display text-sm sm:text-base font-bold text-[#1E293B] break-words">
                       {order.customerName || copy.defaultCustomer}
                     </span>
+                    <span className="font-mono text-xs text-[#475569]">
+                      {order.whatsappNumber || '-'}
+                    </span>
                     <span
                       className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full border ${payMeta.badgeClass}`}
                     >
-                      {payMeta.badgeLabel}
+                      {payMeta.statusText}
                     </span>
                   </div>
 
@@ -2159,12 +1902,6 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                     <span className="tabular-nums">
                       {itemCount} {copy.itemsUnit}
                     </span>
-                    {order.printerName && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{order.printerName}</span>
-                      </>
-                    )}
                   </div>
                 </div>
 

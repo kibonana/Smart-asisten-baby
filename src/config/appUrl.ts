@@ -4,6 +4,7 @@ const env: Record<string, unknown> =
     : {};
 
 export const DEFAULT_PRODUCTION_WEB_URL = 'https://smart-asisten-baby-cwuy.netlify.app';
+export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.duluin.app';
 
 function normalizeOriginUrl(rawValue: unknown): string {
   const raw = typeof rawValue === 'string' ? rawValue.trim() : '';

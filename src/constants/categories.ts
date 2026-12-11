@@ -1,60 +1,55 @@
 import type {
+  BusinessCategoryRecord,
   CategoryInfo,
   CategorySlug,
   DiscountType,
-  PlanDiscountType,
-  PlanPackageConfig,
-  PriceTier,
-  PricingConfigRecord,
-  SubscriptionPlanId,
-  SubscriptionPlanOption,
 } from '../types';
 
 export const CATEGORIES: CategoryInfo[] = [
   {
-    slug: 'botol-susu',
-    name: 'Botol Susu',
-    subtitle: 'Botol PP, silikon & sistem anti-kolik',
-    imageUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
+    slug: 'umum',
+    name: 'Kebutuhan Umum',
+    subtitle: 'Produk harian toko & kebutuhan serba ada',
   },
   {
-    slug: 'susu-bayi',
-    name: 'Susu Bayi',
-    subtitle: 'Formula tahap 1, lanjutan & nutrisi khusus',
-    imageUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
+    slug: 'kebutuhan-harian',
+    name: 'Kebutuhan Harian',
+    subtitle: 'Kebutuhan pokok, rumah tangga & perlengkapan harian',
   },
   {
-    slug: 'popok',
-    name: 'Popok',
-    subtitle: 'Popok celana & perekat daya serap tinggi',
-    imageUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
+    slug: 'sembako',
+    name: 'Sembako & Dapur',
+    subtitle: 'Beras, minyak, gula, bumbu & bahan masakan',
   },
   {
-    slug: 'skincare-bayi',
-    name: 'Skincare Bayi',
-    subtitle: 'Losion, krim ruam & perawatan kulit lembut',
-    imageUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
+    slug: 'minuman',
+    name: 'Minuman',
+    subtitle: 'Air mineral, teh, kopi, susu UHT & minuman segar',
   },
   {
-    slug: 'dot-bayi',
-    name: 'Dot Bayi',
-    subtitle: 'Dot peristaltik, orthodontic & aliran khusus',
+    slug: 'makanan-ringan',
+    name: 'Makanan & Camilan',
+    subtitle: 'Biskuit, roti, mie instan, dan makanan siap saji',
   },
   {
-    slug: 'perlengkapan-makan',
-    name: 'Perlengkapan Makan Bayi',
-    subtitle: 'Mangkuk hisap, sendok sensor & celemek MPASI',
-    imageUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
+    slug: 'perawatan-diri',
+    name: 'Perawatan Diri',
+    subtitle: 'Sabun, sampo, perawatan tubuh & kosmetik harian',
   },
   {
-    slug: 'perlengkapan-ibu-bayi',
-    name: 'Perlengkapan Ibu dan Bayi',
-    subtitle: 'Pompa ASI, kantong ASI & kebutuhan menyusui',
+    slug: 'kesehatan',
+    name: 'Kesehatan & Obat',
+    subtitle: 'Vitamin, obat bebas, P3K & kebersihan keluarga',
   },
   {
-    slug: 'perlengkapan-jalan-bayi',
-    name: 'Perlengkapan Jalan Bayi',
-    subtitle: 'Stroller, car seat, gendongan & perlengkapan bepergian bayi',
+    slug: 'perlengkapan-rumah',
+    name: 'Perlengkapan Rumah',
+    subtitle: 'Deterjen, pembersih lantai, tisu & alat rumah tangga',
+  },
+  {
+    slug: 'promo-spesial',
+    name: 'Promo Spesial',
+    subtitle: 'Produk pilihan harga hemat & paket bundling',
   },
 ];
 
@@ -66,7 +61,121 @@ export const CATEGORY_MAP: Record<CategorySlug, CategoryInfo> = CATEGORIES.reduc
   {} as Record<CategorySlug, CategoryInfo>
 );
 
-export const HERO_IMAGE_URL = '/src/assets/images/hero_baby_store_1795810588777.jpg';
+export function resolveCategoryName(slug: string): string {
+  const clean = String(slug || '').trim().toLowerCase();
+  if (!clean) return 'Kebutuhan Umum';
+  if (CATEGORY_MAP[clean]) return CATEGORY_MAP[clean].name;
+  return clean
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export const DEFAULT_BUSINESS_CATEGORY_NAMES: string[] = [
+  'Perlengkapan Baby',
+  'Supermarket',
+  'Minimarket',
+  'Apotek',
+  'Rumah Makan',
+  'Toko Kosmetik',
+];
+
+export function slugifyCategoryName(name: string): string {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || 'umum';
+}
+
+export const DEFAULT_BUSINESS_CATEGORIES: BusinessCategoryRecord[] =
+  DEFAULT_BUSINESS_CATEGORY_NAMES.map((name) => ({
+    id: `cat_${slugifyCategoryName(name)}`,
+    name,
+    slug: slugifyCategoryName(name),
+    isDefault: true,
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: '2025-01-01T00:00:00.000Z',
+  }));
+
+export const INDONESIA_PROVINCES: string[] = [
+  'Aceh',
+  'Bali',
+  'Banten',
+  'Bengkulu',
+  'DI Yogyakarta',
+  'DKI Jakarta',
+  'Gorontalo',
+  'Jambi',
+  'Jawa Barat',
+  'Jawa Tengah',
+  'Jawa Timur',
+  'Kalimantan Barat',
+  'Kalimantan Selatan',
+  'Kalimantan Tengah',
+  'Kalimantan Timur',
+  'Kalimantan Utara',
+  'Kepulauan Bangka Belitung',
+  'Kepulauan Riau',
+  'Lampung',
+  'Maluku',
+  'Maluku Utara',
+  'Nusa Tenggara Barat',
+  'Nusa Tenggara Timur',
+  'Papua',
+  'Papua Barat',
+  'Papua Barat Daya',
+  'Papua Pegunungan',
+  'Papua Selatan',
+  'Papua Tengah',
+  'Riau',
+  'Sulawesi Barat',
+  'Sulawesi Selatan',
+  'Sulawesi Tengah',
+  'Sulawesi Tenggara',
+  'Sulawesi Utara',
+  'Sumatera Barat',
+  'Sumatera Selatan',
+  'Sumatera Utara',
+];
+
+export function normalizeStoreIdentity(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function haversineDistanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+export function formatDistanceLabel(km: number): string {
+  if (!Number.isFinite(km) || km < 0) return '';
+  if (km < 1) {
+    return `${Math.max(10, Math.round(km * 1000))} m`;
+  }
+  return `${km.toFixed(1)} km`;
+}
 
 export function formatRupiah(amount: number): string {
   return new Intl.NumberFormat('id-ID', {
@@ -78,131 +187,11 @@ export function formatRupiah(amount: number): string {
 
 export const QUICK_PRIORITIES = [
   { id: 'harga-hemat', label: 'Harga Hemat' },
-  { id: 'kualitas-bahan', label: 'Kualitas Bahan' },
-  { id: 'anti-kolik', label: 'Anti Kolik' },
-  { id: 'mudah-dibersihkan', label: 'Mudah Dibersihkan' },
+  { id: 'kualitas-terbaik', label: 'Kualitas Terbaik' },
+  { id: 'siap-ambil', label: 'Siap Ambil Cepat' },
+  { id: 'mudah-dicari', label: 'Produk Terlengkap' },
   { id: 'ukuran-ekonomis', label: 'Ukuran Ekonomis' },
 ];
-
-export const SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
-  {
-    id: '3_months',
-    label: 'Paket 3 Bulan',
-    months: 3,
-    price: 450000,
-    priceLabel: 'Rp 450.000',
-  },
-  {
-    id: '6_months',
-    label: 'Paket 6 Bulan',
-    months: 6,
-    price: 800000,
-    priceLabel: 'Rp 800.000',
-  },
-  {
-    id: '12_months',
-    label: 'Paket 12 Bulan',
-    months: 12,
-    price: 1450000,
-    priceLabel: 'Rp 1.450.000',
-  },
-];
-
-export const AD_SUBSCRIPTION_PLANS: SubscriptionPlanOption[] = [
-  {
-    id: '3_months',
-    label: 'Paket Iklan 3 Bulan',
-    months: 3,
-    price: 2500000,
-    priceLabel: 'Rp 2.500.000',
-  },
-  {
-    id: '6_months',
-    label: 'Paket Iklan 6 Bulan',
-    months: 6,
-    price: 5000000,
-    priceLabel: 'Rp 5.000.000',
-  },
-  {
-    id: '12_months',
-    label: 'Paket Iklan 12 Bulan',
-    months: 12,
-    price: 7500000,
-    priceLabel: 'Rp 7.500.000',
-  },
-];
-
-export const SUBSCRIPTION_PLAN_IDS: SubscriptionPlanId[] = ['3_months', '6_months', '12_months'];
-
-export const DEFAULT_PRICING_CONFIG: PricingConfigRecord = {
-  storePlans: {
-    '3_months': 450000,
-    '6_months': 800000,
-    '12_months': 1450000,
-  },
-  adPlans: {
-    '3_months': 2500000,
-    '6_months': 5000000,
-    '12_months': 7500000,
-  },
-  storePlanPackages: {
-    '3_months': {
-      name: 'Paket 3 Bulan',
-      price: 450000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-    '6_months': {
-      name: 'Paket 6 Bulan',
-      price: 800000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-    '12_months': {
-      name: 'Paket 12 Bulan',
-      price: 1450000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-  },
-  adPlanPackages: {
-    '3_months': {
-      name: 'Paket Iklan 3 Bulan',
-      price: 2500000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-    '6_months': {
-      name: 'Paket Iklan 6 Bulan',
-      price: 5000000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-    '12_months': {
-      name: 'Paket Iklan 12 Bulan',
-      price: 7500000,
-      discountEnabled: false,
-      discountType: 'percent',
-      discountValue: 0,
-    },
-  },
-  storeDiscountType: 'none',
-  storeDiscountValue: 0,
-  adDiscountType: 'none',
-  adDiscountValue: 0,
-  updatedAt: new Date(0).toISOString(),
-};
-
-export function getPlanMonths(planId: SubscriptionPlanId): number {
-  if (planId === '6_months') return 6;
-  if (planId === '12_months') return 12;
-  return 3;
-}
 
 export function applyDiscountToAmount(
   baseAmount: number,
@@ -221,190 +210,175 @@ export function applyDiscountToAmount(
   return base;
 }
 
-export function computePackageFinalPrice(pkg: PlanPackageConfig): {
-  basePrice: number;
-  finalPrice: number;
-  discountAmount: number;
-  isDiscountActive: boolean;
+export const DEFAULT_SERVICE_FEE_TOTAL = 5000;
+export const DEFAULT_DEVELOPER_FEE_SHARE = 3500;
+export const DEFAULT_STORE_FEE_SHARE = 1500;
+export const SERVICE_FEE_MAX_LATE_DAYS = 30;
+export const SERVICE_FEE_WARNING_DAYS = 23;
+
+export const PRIORITY_ORDER_FEE = DEFAULT_SERVICE_FEE_TOTAL;
+
+export function normalizeServiceFeeConfig(raw?: {
+  totalFee?: number;
+  developerShare?: number;
+  storeShare?: number;
+  maxLateDays?: number;
+  updatedAt?: string;
+} | null): {
+  totalFee: number;
+  developerShare: number;
+  storeShare: number;
+  maxLateDays: number;
+  updatedAt: string;
 } {
-  const basePrice = Math.min(1_000_000_000, Math.max(0, Math.round(Number(pkg.price) || 0)));
-  const rawVal = Math.max(0, Math.round(Number(pkg.discountValue) || 0));
-  const val = pkg.discountType === 'percent' ? Math.min(100, rawVal) : Math.min(1_000_000_000, rawVal);
-  if (!pkg.discountEnabled || val <= 0) {
-    return {
-      basePrice,
-      finalPrice: basePrice,
-      discountAmount: 0,
-      isDiscountActive: false,
-    };
+  const hasCustomTotal = raw && typeof raw.totalFee === 'number' && Number.isFinite(raw.totalFee);
+  const totalFee = hasCustomTotal
+    ? Math.max(0, Math.round(Number(raw!.totalFee)))
+    : DEFAULT_SERVICE_FEE_TOTAL;
+
+  let developerShare =
+    raw && typeof raw.developerShare === 'number' && Number.isFinite(raw.developerShare)
+      ? Math.max(0, Math.min(totalFee, Math.round(Number(raw.developerShare))))
+      : totalFee === DEFAULT_SERVICE_FEE_TOTAL
+        ? DEFAULT_DEVELOPER_FEE_SHARE
+        : Math.round(totalFee * 0.7);
+
+  let storeShare =
+    raw && typeof raw.storeShare === 'number' && Number.isFinite(raw.storeShare)
+      ? Math.max(0, Math.round(Number(raw.storeShare)))
+      : totalFee - developerShare;
+
+  if (developerShare + storeShare !== totalFee) {
+    storeShare = Math.max(0, totalFee - developerShare);
+    if (developerShare + storeShare !== totalFee) {
+      developerShare = totalFee;
+      storeShare = 0;
+    }
   }
-  const finalPrice = applyDiscountToAmount(basePrice, pkg.discountType, val);
-  const discountAmount = Math.max(0, basePrice - finalPrice);
+
+  const maxLateDays =
+    raw && typeof raw.maxLateDays === 'number' && Number.isFinite(raw.maxLateDays)
+      ? Math.max(1, Math.min(365, Math.round(Number(raw.maxLateDays))))
+      : SERVICE_FEE_MAX_LATE_DAYS;
+
   return {
-    basePrice,
-    finalPrice,
-    discountAmount,
-    isDiscountActive: discountAmount > 0,
+    totalFee,
+    developerShare,
+    storeShare,
+    maxLateDays,
+    updatedAt:
+      typeof raw?.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt.trim()
+        : new Date(0).toISOString(),
   };
 }
 
-function resolvePackageMap(
-  plans: SubscriptionPlanOption[],
-  packages: Partial<Record<SubscriptionPlanId, PlanPackageConfig>> | undefined,
-  legacyPrices: Record<SubscriptionPlanId, number> | undefined,
-  legacyDiscountType: DiscountType,
-  legacyDiscountValue: number
-): Record<SubscriptionPlanId, PlanPackageConfig> {
-  const result = {} as Record<SubscriptionPlanId, PlanPackageConfig>;
-  const legacyEnabled =
-    (legacyDiscountType === 'percent' || legacyDiscountType === 'nominal') &&
-    Number(legacyDiscountValue) > 0;
+export function resolveOrderServiceFeeBreakdown(
+  order: {
+    serviceFee?: number;
+    developerFeeShare?: number;
+    storeFeeShare?: number;
+    priorityFee?: number;
+  },
+  feeConfig?: {
+    totalFee?: number;
+    developerShare?: number;
+    storeShare?: number;
+  } | null
+): {
+  serviceFee: number;
+  developerShare: number;
+  storeShare: number;
+} {
+  const cfg = normalizeServiceFeeConfig(feeConfig || undefined);
+  const hasExplicitServiceFee =
+    typeof order.serviceFee === 'number' && Number.isFinite(order.serviceFee) && order.serviceFee >= 0;
+  const serviceFee = hasExplicitServiceFee
+    ? Math.round(Number(order.serviceFee))
+    : typeof order.priorityFee === 'number' && Number.isFinite(order.priorityFee) && order.priorityFee > 0
+      ? Math.round(Number(order.priorityFee))
+      : cfg.totalFee;
 
-  for (const plan of plans) {
-    const rawPkg = packages?.[plan.id];
-    const rawLegacyPrice = legacyPrices?.[plan.id] ?? plan.price;
-    const price = Math.min(
-      1_000_000_000,
-      Math.max(0, Math.round(Number(rawPkg ? rawPkg.price : rawLegacyPrice) || 0))
-    );
-    const trimmedName = String(rawPkg?.name || '').trim();
-    const name = trimmedName ? trimmedName.slice(0, 80) : plan.label;
-    const discountEnabled =
-      rawPkg && typeof rawPkg.discountEnabled === 'boolean'
-        ? rawPkg.discountEnabled
-        : legacyEnabled;
-    const discountType: PlanDiscountType =
-      rawPkg?.discountType === 'nominal' || rawPkg?.discountType === 'percent'
-        ? rawPkg.discountType
-        : legacyDiscountType === 'nominal'
-          ? 'nominal'
-          : 'percent';
-    const rawDiscVal =
-      rawPkg && rawPkg.discountValue !== undefined
-        ? Number(rawPkg.discountValue)
-        : legacyEnabled
-          ? Number(legacyDiscountValue)
-          : 0;
-    const cleanDiscVal = Math.max(0, Math.round(rawDiscVal || 0));
-    const discountValue =
-      discountType === 'percent'
-        ? Math.min(100, cleanDiscVal)
-        : Math.min(1_000_000_000, cleanDiscVal);
+  if (
+    typeof order.developerFeeShare === 'number' &&
+    Number.isFinite(order.developerFeeShare) &&
+    typeof order.storeFeeShare === 'number' &&
+    Number.isFinite(order.storeFeeShare)
+  ) {
+    const dev = Math.max(0, Math.round(Number(order.developerFeeShare)));
+    const store = Math.max(0, Math.round(Number(order.storeFeeShare)));
+    if (dev + store === serviceFee) {
+      return { serviceFee, developerShare: dev, storeShare: store };
+    }
+  }
 
-    result[plan.id] = {
-      name,
-      price,
-      discountEnabled,
-      discountType,
-      discountValue,
+  if (serviceFee === cfg.totalFee) {
+    return {
+      serviceFee,
+      developerShare: cfg.developerShare,
+      storeShare: cfg.storeShare,
     };
   }
-  return result;
-}
 
-export function ensureCompletePricingConfig(
-  pricing?: PricingConfigRecord | null
-): PricingConfigRecord {
-  const src = pricing || DEFAULT_PRICING_CONFIG;
-  const storePlanPackages = resolvePackageMap(
-    SUBSCRIPTION_PLANS,
-    src.storePlanPackages,
-    src.storePlans,
-    src.storeDiscountType || 'none',
-    src.storeDiscountValue || 0
-  );
-  const adPlanPackages = resolvePackageMap(
-    AD_SUBSCRIPTION_PLANS,
-    src.adPlanPackages,
-    src.adPlans,
-    src.adDiscountType || 'none',
-    src.adDiscountValue || 0
-  );
-
+  const ratio = cfg.totalFee > 0 ? cfg.developerShare / cfg.totalFee : 0.7;
+  const dev = Math.max(0, Math.min(serviceFee, Math.round(serviceFee * ratio)));
   return {
-    storePlans: {
-      '3_months': storePlanPackages['3_months'].price,
-      '6_months': storePlanPackages['6_months'].price,
-      '12_months': storePlanPackages['12_months'].price,
-    },
-    adPlans: {
-      '3_months': adPlanPackages['3_months'].price,
-      '6_months': adPlanPackages['6_months'].price,
-      '12_months': adPlanPackages['12_months'].price,
-    },
-    storePlanPackages,
-    adPlanPackages,
-    storeDiscountType: src.storeDiscountType || 'none',
-    storeDiscountValue: Math.max(0, Math.round(Number(src.storeDiscountValue) || 0)),
-    adDiscountType: src.adDiscountType || 'none',
-    adDiscountValue: Math.max(0, Math.round(Number(src.adDiscountValue) || 0)),
-    updatedAt: src.updatedAt || new Date(0).toISOString(),
+    serviceFee,
+    developerShare: dev,
+    storeShare: Math.max(0, serviceFee - dev),
   };
 }
 
-export interface RichSubscriptionPlanOption extends SubscriptionPlanOption {
-  basePrice: number;
-  discountEnabled: boolean;
-  discountType: PlanDiscountType;
-  discountValue: number;
-  discountAmount: number;
-  hasCustomName: boolean;
-}
-
-export function buildSubscriptionPlanOptions(
-  pricing?: PricingConfigRecord | null
-): RichSubscriptionPlanOption[] {
-  const cfg = ensureCompletePricingConfig(pricing);
-  const pkgs = cfg.storePlanPackages!;
-  return SUBSCRIPTION_PLANS.map((plan) => {
-    const pkg = pkgs[plan.id];
-    const calc = computePackageFinalPrice(pkg);
+export function calculateBillingOverdueMetrics(
+  oldestUnpaidCreatedAtIso: string | null | undefined,
+  maxLateDays = SERVICE_FEE_MAX_LATE_DAYS,
+  nowMs = Date.now()
+): {
+  daysElapsed: number;
+  daysRemaining: number;
+  isWarning: boolean;
+  isOverdue: boolean;
+  dueStatus: 'settled' | 'ok' | 'warning' | 'overdue';
+} {
+  const safeMax = Math.max(1, Math.min(365, Math.round(maxLateDays || SERVICE_FEE_MAX_LATE_DAYS)));
+  if (!oldestUnpaidCreatedAtIso) {
     return {
-      ...plan,
-      label: pkg.name || plan.label,
-      hasCustomName: Boolean(pkg.name && pkg.name.trim() !== plan.label),
-      basePrice: calc.basePrice,
-      price: calc.finalPrice,
-      priceLabel: formatRupiah(calc.finalPrice),
-      discountEnabled: calc.isDiscountActive,
-      discountType: pkg.discountType,
-      discountValue: pkg.discountValue,
-      discountAmount: calc.discountAmount,
+      daysElapsed: 0,
+      daysRemaining: safeMax,
+      isWarning: false,
+      isOverdue: false,
+      dueStatus: 'settled',
     };
-  });
-}
-
-export function buildAdPlanOptions(
-  pricing?: PricingConfigRecord | null
-): RichSubscriptionPlanOption[] {
-  const cfg = ensureCompletePricingConfig(pricing);
-  const pkgs = cfg.adPlanPackages!;
-  return AD_SUBSCRIPTION_PLANS.map((plan) => {
-    const pkg = pkgs[plan.id];
-    const calc = computePackageFinalPrice(pkg);
+  }
+  const normalized = oldestUnpaidCreatedAtIso.includes('T')
+    ? oldestUnpaidCreatedAtIso
+    : oldestUnpaidCreatedAtIso.replace(' ', 'T');
+  const parsedMs = Date.parse(normalized);
+  if (Number.isNaN(parsedMs)) {
     return {
-      ...plan,
-      label: pkg.name || plan.label,
-      hasCustomName: Boolean(pkg.name && pkg.name.trim() !== plan.label),
-      basePrice: calc.basePrice,
-      price: calc.finalPrice,
-      priceLabel: formatRupiah(calc.finalPrice),
-      discountEnabled: calc.isDiscountActive,
-      discountType: pkg.discountType,
-      discountValue: pkg.discountValue,
-      discountAmount: calc.discountAmount,
+      daysElapsed: 0,
+      daysRemaining: safeMax,
+      isWarning: false,
+      isOverdue: false,
+      dueStatus: 'ok',
     };
-  });
+  }
+
+  const diffMs = Math.max(0, nowMs - parsedMs);
+  const daysElapsed = Math.floor(diffMs / (24 * 60 * 60 * 1000));
+  const daysRemaining = Math.max(0, safeMax - daysElapsed);
+  const warningThreshold = Math.max(1, safeMax - 7);
+  const isOverdue = daysElapsed > safeMax;
+  const isWarning = !isOverdue && daysElapsed >= warningThreshold;
+
+  return {
+    daysElapsed,
+    daysRemaining,
+    isWarning,
+    isOverdue,
+    dueStatus: isOverdue ? 'overdue' : isWarning ? 'warning' : 'ok',
+  };
 }
-
-export const PRIORITY_ORDER_FEE = 10000;
-
-export const BRAND_AD_DURATION_OPTIONS: Array<{ months: number; label: string }> = [
-  { months: 1, label: '1 Bulan' },
-  { months: 3, label: '3 Bulan' },
-  { months: 6, label: '6 Bulan' },
-  { months: 12, label: '12 Bulan' },
-];
 
 export function formatDateId(isoOrSqlDate: string | null | undefined): string {
   if (!isoOrSqlDate) return '-';
@@ -419,4 +393,3 @@ export function formatDateId(isoOrSqlDate: string | null | undefined): string {
     year: 'numeric',
   }).format(d);
 }
-

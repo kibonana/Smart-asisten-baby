@@ -18,12 +18,10 @@ import {
   subscribeStorePaymentSettingsInFirestore,
 } from '../services/firestoreSync';
 import type { StorePaymentSettings, StorePublicInfo } from '../types';
-import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface OwnerPaymentSettingsCardProps {
   store: StorePublicInfo;
   ownerToken: string;
-  trialBadgeEnabled?: boolean;
 }
 
 const PAYMENT_SETTINGS_COPY: Record<
@@ -89,15 +87,15 @@ const PAYMENT_SETTINGS_COPY: Record<
     bankAccLabel: 'Nomor Rekening',
     bankAccPlaceholder: 'Contoh: 1234567890',
     bankHolderLabel: 'Atas Nama Pemilik Rekening',
-    bankHolderPlaceholder: 'Contoh: Toko Bayi Bunda',
+    bankHolderPlaceholder: 'Contoh: Toko Maju Jaya',
     ewalletProviderLabel: 'Penyedia E-Wallet / QRIS',
     ewalletProviderPlaceholder: 'Contoh: QRIS / GoPay / OVO / DANA / ShopeePay',
     ewalletAccLabel: 'Nomor E-Wallet (Opsional jika pakai QRIS)',
     ewalletAccPlaceholder: 'Contoh: 081234567890',
     ewalletNameLabel: 'Atas Nama E-Wallet',
-    ewalletNamePlaceholder: 'Contoh: Toko Bayi Bunda',
+    ewalletNamePlaceholder: 'Contoh: Toko Maju Jaya',
     qrisMerchantLabel: 'Nama Merchant QRIS',
-    qrisMerchantPlaceholder: 'Contoh: TOKO BAYI BUNDA',
+    qrisMerchantPlaceholder: 'Contoh: TOKO MAJU JAYA',
     qrisPayloadLabel: 'Kode String QRIS (EMV Payload - Opsional)',
     qrisPayloadPlaceholder: 'Tempel string QRIS statis (00020101...) agar otomatis jadi QR',
     qrisImageLabel: 'Atau Unggah Gambar QRIS Toko (PNG/JPG)',
@@ -134,15 +132,15 @@ const PAYMENT_SETTINGS_COPY: Record<
     bankAccLabel: 'Account Number',
     bankAccPlaceholder: 'e.g. 1234567890',
     bankHolderLabel: 'Account Holder Name',
-    bankHolderPlaceholder: 'e.g. Baby Store Official',
+    bankHolderPlaceholder: 'e.g. Maju Jaya Store',
     ewalletProviderLabel: 'E-Wallet / QRIS Provider',
     ewalletProviderPlaceholder: 'e.g. QRIS / GoPay / OVO / DANA',
     ewalletAccLabel: 'E-Wallet Number (Optional with QRIS)',
     ewalletAccPlaceholder: 'e.g. 081234567890',
     ewalletNameLabel: 'E-Wallet Account Name',
-    ewalletNamePlaceholder: 'e.g. Baby Store',
+    ewalletNamePlaceholder: 'e.g. Maju Jaya Store',
     qrisMerchantLabel: 'QRIS Merchant Name',
-    qrisMerchantPlaceholder: 'e.g. BABY STORE',
+    qrisMerchantPlaceholder: 'e.g. MAJU JAYA STORE',
     qrisPayloadLabel: 'QRIS Payload String (Optional)',
     qrisPayloadPlaceholder: 'Paste static QRIS string (00020101...) to render scannable QR',
     qrisImageLabel: 'Or Upload Store QRIS Image (PNG/JPG)',
@@ -177,15 +175,15 @@ const PAYMENT_SETTINGS_COPY: Record<
     bankAccLabel: '银行账号',
     bankAccPlaceholder: '例如：1234567890',
     bankHolderLabel: '户名',
-    bankHolderPlaceholder: '例如：母婴店官方账号',
+    bankHolderPlaceholder: '例如：Duluin 官方商户',
     ewalletProviderLabel: '电子钱包 / QRIS 渠道',
     ewalletProviderPlaceholder: '例如：QRIS / GoPay / OVO / DANA',
     ewalletAccLabel: '电子钱包账号（如已填 QRIS 可选）',
     ewalletAccPlaceholder: '例如：081234567890',
     ewalletNameLabel: '电子钱包户名',
-    ewalletNamePlaceholder: '例如：母婴用品店',
+    ewalletNamePlaceholder: '例如：Duluin 商店',
     qrisMerchantLabel: 'QRIS 商户名称',
-    qrisMerchantPlaceholder: '例如：BABY STORE',
+    qrisMerchantPlaceholder: '例如：MAJU JAYA STORE',
     qrisPayloadLabel: 'QRIS 字符串内容（可选）',
     qrisPayloadPlaceholder: '粘贴静态 QRIS 字符串 (00020101...) 以生成二维码',
     qrisImageLabel: '或上传门店 QRIS 图片 (PNG/JPG)',
@@ -222,15 +220,15 @@ const PAYMENT_SETTINGS_COPY: Record<
     bankAccLabel: 'Número da Conta',
     bankAccPlaceholder: 'Ex.: 1234567890',
     bankHolderLabel: 'Titular da Conta',
-    bankHolderPlaceholder: 'Ex.: Loja Infantil Oficial',
+    bankHolderPlaceholder: 'Ex.: Loja Maju Jaya',
     ewalletProviderLabel: 'Provedor E-Wallet / QRIS',
     ewalletProviderPlaceholder: 'Ex.: QRIS / GoPay / OVO',
     ewalletAccLabel: 'Número E-Wallet (Opcional com QRIS)',
     ewalletAccPlaceholder: 'Ex.: 081234567890',
     ewalletNameLabel: 'Nome na E-Wallet',
-    ewalletNamePlaceholder: 'Ex.: Loja Infantil',
+    ewalletNamePlaceholder: 'Ex.: Loja Maju Jaya',
     qrisMerchantLabel: 'Nome Comercial QRIS',
-    qrisMerchantPlaceholder: 'Ex.: BABY STORE',
+    qrisMerchantPlaceholder: 'Ex.: MAJU JAYA STORE',
     qrisPayloadLabel: 'Texto QRIS EMV (Opcional)',
     qrisPayloadPlaceholder: 'Cole o texto QRIS estático para gerar o QR automaticamente',
     qrisImageLabel: 'Ou envie a imagem QRIS da loja',
@@ -267,15 +265,15 @@ const PAYMENT_SETTINGS_COPY: Record<
     bankAccLabel: 'Nombor Akaun',
     bankAccPlaceholder: 'Contoh: 1234567890',
     bankHolderLabel: 'Nama Pemegang Akaun',
-    bankHolderPlaceholder: 'Contoh: Kedai Bayi Bunda',
+    bankHolderPlaceholder: 'Contoh: Kedai Maju Jaya',
     ewalletProviderLabel: 'Penyedia E-Wallet / QRIS',
     ewalletProviderPlaceholder: 'Contoh: QRIS / DuitNow / Touch n Go / GoPay',
     ewalletAccLabel: 'Nombor E-Wallet (Pilihan jika ada QRIS)',
     ewalletAccPlaceholder: 'Contoh: 0123456789',
     ewalletNameLabel: 'Nama Akaun E-Wallet',
-    ewalletNamePlaceholder: 'Contoh: Kedai Bayi Bunda',
+    ewalletNamePlaceholder: 'Contoh: Kedai Maju Jaya',
     qrisMerchantLabel: 'Nama Merchant QRIS',
-    qrisMerchantPlaceholder: 'Contoh: KEDAI BAYI BUNDA',
+    qrisMerchantPlaceholder: 'Contoh: KEDAI MAJU JAYA',
     qrisPayloadLabel: 'Teks Payload QRIS (Pilihan)',
     qrisPayloadPlaceholder: 'Tampal teks QRIS statik untuk jana QR automatik',
     qrisImageLabel: 'Atau Muat Naik Gambar QRIS Kedai (PNG/JPG)',
@@ -332,7 +330,6 @@ function compressImageFileToDataUrl(file: File): Promise<string> {
 export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> = ({
   store,
   ownerToken,
-  trialBadgeEnabled = false,
 }) => {
   const { language } = useI18n();
   const copy = PAYMENT_SETTINGS_COPY[language] || PAYMENT_SETTINGS_COPY.id;
@@ -453,13 +450,7 @@ export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> =
 
   return (
     <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-      <TrialInfoBadge
-        enabled={trialBadgeEnabled}
-        featureKey="owner_payment_settings"
-        positionClass="top-3 right-3"
-      />
-
-      <div className="flex items-start gap-3 pr-8">
+      <div className="flex items-start gap-3">
         <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
           <QrCode className="w-5 h-5" />
         </span>
@@ -471,11 +462,7 @@ export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> =
         </div>
       </div>
 
-      {trialBadgeEnabled || store.isTrial ? (
-        <div className="rounded-2xl bg-[#FFFDF5] border border-[#FDE68A] px-4 py-3 text-xs sm:text-sm text-[#92400E]">
-          {copy.trialNote}
-        </div>
-      ) : loading ? (
+      {loading ? (
         <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
           <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
           <span>Memuat pengaturan pembayaran...</span>

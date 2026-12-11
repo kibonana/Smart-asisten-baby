@@ -11,7 +11,6 @@ import {
   Copy,
   FileText,
   Loader2,
-  Lock,
   MessageCircle,
   Minus,
   Pencil,
@@ -23,14 +22,13 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatRupiah, PRIORITY_ORDER_FEE } from '../constants/categories';
+import { formatRupiah, normalizeServiceFeeConfig } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   defaultStorePaymentSettingsClient,
-  isTrialStore,
   subscribeSingleOrderInFirestore,
   subscribeStorePaymentSettingsInFirestore,
 } from '../services/firestoreSync';
@@ -39,6 +37,7 @@ import type {
   CustomerOrderInfo,
   PaymentMethodId,
   SalesOrderRecord,
+  ServiceFeeConfig,
   StorePaymentSettings,
   StorePublicInfo,
 } from '../types';
@@ -49,7 +48,6 @@ import {
   type StoreSyncEvent,
 } from '../utils/storeSync';
 import { ProductVisual } from './ProductVisual';
-import { TrialInfoBadge } from './TrialInfoBadge';
 
 const CHECKOUT_COPY: Record<
   AppLanguage,
@@ -69,12 +67,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: string;
     noteLabel: string;
     notePlaceholder: string;
-    priorityLockedNotice: string;
-    priorityTitle: string;
-    lockedTag: string;
-    lockedDesc: string;
-    priorityStep1Desc: string;
-    activateShort: string;
     continueBtn: string;
     step2Title: string;
     orderNoLabel: string;
@@ -91,16 +83,11 @@ const CHECKOUT_COPY: Record<
     incQtyAria: string;
     removeAria: string;
     subtotalCol: string;
-    priorityRowTitle: string;
-    priorityLockedShortDesc: string;
-    priorityStep2Desc: string;
-    lockedTrialBtn: string;
-    activePriorityBtn: string;
-    activatePriorityBtn: string;
     subtotalProducts: string;
-    priorityFeeRow: string;
+    subtotalProductsSimple: string;
+    serviceFeeRow: string;
+    serviceFeeDesc: string;
     totalAmountLabel: string;
-    sentToPriority: string;
     sentToIncoming: string;
     actionMenuAria: string;
     addMoreBtn: string;
@@ -160,12 +147,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: 'Contoh: 081234567890',
     noteLabel: 'Catatan untuk Pegawai Toko (Opsional)',
     notePlaceholder: 'Contoh: Bungkus kado / ambil di kasir depan',
-    priorityLockedNotice: 'Fitur Orderan Prioritas terkunci pada mode Trial Account.',
-    priorityTitle: 'Orderan Prioritas',
-    lockedTag: '(Terkunci)',
-    lockedDesc: 'Terkunci pada mode Trial Account',
-    priorityStep1Desc: 'Biaya tambahan persiapan lebih cepat · tercatat pada pesanan toko',
-    activateShort: 'Aktifkan (+Rp 10.000)',
     continueBtn: 'Lanjut ke Rincian Belanja',
     step2Title: 'Rincian Total Belanja',
     orderNoLabel: 'No. Order',
@@ -176,24 +157,18 @@ const CHECKOUT_COPY: Record<
     editDataBtn: 'Ubah Data',
     emptyCartTitle: 'Belum ada produk dalam daftar belanja',
     emptyCartDesc:
-      'Sentuh tombol Tambahan Belanja di bawah untuk memilih perlengkapan bayi dari katalog.',
+      'Sentuh tombol Tambahan Belanja di bawah untuk memilih produk dari katalog.',
     variantLabel: 'Varian:',
     perUnit: 'satuan',
     decQtyAria: 'Kurangi jumlah',
     incQtyAria: 'Tambah jumlah',
     removeAria: 'Hapus',
     subtotalCol: 'Subtotal',
-    priorityRowTitle: 'Biaya Tambahan: Orderan Prioritas',
-    priorityLockedShortDesc: 'Fitur Orderan Prioritas terkunci pada mode Trial Account',
-    priorityStep2Desc:
-      'Pesanan diprioritaskan oleh pegawai toko · biaya Rp 10.000 masuk ke rincian pesanan',
-    lockedTrialBtn: 'Terkunci (Trial)',
-    activePriorityBtn: 'Aktif (+Rp 10.000)',
-    activatePriorityBtn: 'Aktifkan Orderan Prioritas',
     subtotalProducts: 'Subtotal Produk ({{count}} barang)',
-    priorityFeeRow: 'Biaya Orderan Prioritas',
-    totalAmountLabel: 'Total Belanja',
-    sentToPriority: 'Pesanan akan langsung dikirim ke Orderan Prioritas pegawai {{store}}',
+    subtotalProductsSimple: 'Subtotal Produk',
+    serviceFeeRow: 'Biaya Layanan Aplikasi',
+    serviceFeeDesc: 'Berlaku per transaksi untuk Cash, Transfer Bank, & E-Wallet',
+    totalAmountLabel: 'Total Keseluruhan',
     sentToIncoming: 'Pesanan akan langsung dikirim ke daftar Orderan Masuk pegawai {{store}}',
     actionMenuAria: 'Menu Aksi Belanja',
     addMoreBtn: 'Tambahan Belanja',
@@ -255,12 +230,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: '例如：081234567890',
     noteLabel: '给店员的备注（选填）',
     notePlaceholder: '例如：礼品包装 / 前台收银自取',
-    priorityLockedNotice: '试用账号模式下已锁定优先订单功能。',
-    priorityTitle: '优先订单',
-    lockedTag: '（已锁定）',
-    lockedDesc: '试用账号模式下不可用',
-    priorityStep1Desc: '加急备货附加费 · 计入门店订单明细',
-    activateShort: '开启 (+Rp 10.000)',
     continueBtn: '继续查看购物明细',
     step2Title: '购物费用明细',
     orderNoLabel: '订单号',
@@ -270,23 +239,18 @@ const CHECKOUT_COPY: Record<
     customerNoteLabel: '补充备注',
     editDataBtn: '修改信息',
     emptyCartTitle: '购物清单中暂无商品',
-    emptyCartDesc: '点击下方“继续加购”按钮，从目录中选择母婴用品。',
+    emptyCartDesc: '点击下方“继续加购”按钮，从目录中选择所需商品。',
     variantLabel: '款式：',
     perUnit: '件',
     decQtyAria: '减少数量',
     incQtyAria: '增加数量',
     removeAria: '删除',
     subtotalCol: '小计',
-    priorityRowTitle: '附加费用：优先订单',
-    priorityLockedShortDesc: '试用账号模式下已锁定优先订单功能',
-    priorityStep2Desc: '店员将优先处理您的订单 · 附加费 Rp 10.000 计入订单总额',
-    lockedTrialBtn: '已锁定（试用）',
-    activePriorityBtn: '已开启 (+Rp 10.000)',
-    activatePriorityBtn: '开启优先订单',
     subtotalProducts: '商品小计（{{count}} 件）',
-    priorityFeeRow: '优先订单费用',
+    subtotalProductsSimple: '商品小计',
+    serviceFeeRow: '应用服务费',
+    serviceFeeDesc: '适用于现金、银行转账及电子钱包订单',
     totalAmountLabel: '应付总额',
-    sentToPriority: '订单将直接发送至 {{store}} 店员的优先订单列表',
     sentToIncoming: '订单将直接发送至 {{store}} 店员的待接订单列表',
     actionMenuAria: '购物操作菜单',
     addMoreBtn: '继续加购',
@@ -345,12 +309,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: 'Example: 081234567890',
     noteLabel: 'Note for Store Staff (Optional)',
     notePlaceholder: 'Example: Gift wrap / pickup at front cashier',
-    priorityLockedNotice: 'Priority Order feature is locked in Trial Account mode.',
-    priorityTitle: 'Priority Order',
-    lockedTag: '(Locked)',
-    lockedDesc: 'Locked in Trial Account mode',
-    priorityStep1Desc: 'Extra fee for faster preparation · recorded on store order',
-    activateShort: 'Enable (+Rp 10,000)',
     continueBtn: 'Continue to Order Summary',
     step2Title: 'Total Purchase Summary',
     orderNoLabel: 'Order No.',
@@ -360,23 +318,18 @@ const CHECKOUT_COPY: Record<
     customerNoteLabel: 'Additional Note',
     editDataBtn: 'Edit Info',
     emptyCartTitle: 'No products in your shopping list yet',
-    emptyCartDesc: 'Tap Add More Items below to choose baby essentials from the catalog.',
+    emptyCartDesc: 'Tap Add More Items below to choose products from the catalog.',
     variantLabel: 'Variant:',
     perUnit: 'unit',
     decQtyAria: 'Decrease quantity',
     incQtyAria: 'Increase quantity',
     removeAria: 'Remove',
     subtotalCol: 'Subtotal',
-    priorityRowTitle: 'Additional Fee: Priority Order',
-    priorityLockedShortDesc: 'Priority Order feature is locked in Trial Account mode',
-    priorityStep2Desc: 'Order prioritized by store staff · Rp 10,000 fee included in summary',
-    lockedTrialBtn: 'Locked (Trial)',
-    activePriorityBtn: 'Active (+Rp 10,000)',
-    activatePriorityBtn: 'Enable Priority Order',
     subtotalProducts: 'Products Subtotal ({{count}} items)',
-    priorityFeeRow: 'Priority Order Fee',
+    subtotalProductsSimple: 'Products Subtotal',
+    serviceFeeRow: 'Application Service Fee',
+    serviceFeeDesc: 'Applies per transaction for Cash, Bank Transfer, & E-Wallet',
     totalAmountLabel: 'Total Amount',
-    sentToPriority: 'Order will be sent directly to {{store}} staff Priority Orders',
     sentToIncoming: 'Order will be sent directly to {{store}} staff Incoming Orders',
     actionMenuAria: 'Checkout Action Menu',
     addMoreBtn: 'Add More Items',
@@ -437,12 +390,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: 'Ex.: 081234567890',
     noteLabel: 'Observação para a Loja (Opcional)',
     notePlaceholder: 'Ex.: Embalar para presente / retirar no caixa',
-    priorityLockedNotice: 'O Pedido Prioritário está bloqueado no modo Conta Trial.',
-    priorityTitle: 'Pedido Prioritário',
-    lockedTag: '(Bloqueado)',
-    lockedDesc: 'Bloqueado no modo Conta Trial',
-    priorityStep1Desc: 'Taxa extra para preparo mais rápido · registrada no pedido',
-    activateShort: 'Ativar (+Rp 10.000)',
     continueBtn: 'Ir para Resumo da Compra',
     step2Title: 'Resumo Total da Compra',
     orderNoLabel: 'Pedido Nº',
@@ -459,16 +406,11 @@ const CHECKOUT_COPY: Record<
     incQtyAria: 'Aumentar quantidade',
     removeAria: 'Remover',
     subtotalCol: 'Subtotal',
-    priorityRowTitle: 'Taxa Adicional: Pedido Prioritário',
-    priorityLockedShortDesc: 'O recurso Pedido Prioritário está bloqueado no modo Conta Trial',
-    priorityStep2Desc: 'Pedido priorizado pela equipe · taxa Rp 10.000 incluída no resumo',
-    lockedTrialBtn: 'Bloqueado (Trial)',
-    activePriorityBtn: 'Ativo (+Rp 10.000)',
-    activatePriorityBtn: 'Ativar Pedido Prioritário',
     subtotalProducts: 'Subtotal dos Produtos ({{count}} itens)',
-    priorityFeeRow: 'Taxa de Pedido Prioritário',
+    subtotalProductsSimple: 'Subtotal dos Produtos',
+    serviceFeeRow: 'Taxa de Serviço do Aplicativo',
+    serviceFeeDesc: 'Aplicável por transação para Dinheiro, Banco e E-Wallet',
     totalAmountLabel: 'Total da Compra',
-    sentToPriority: 'O pedido irá direto para Pedidos Prioritários de {{store}}',
     sentToIncoming: 'O pedido irá direto para Pedidos Recebidos de {{store}}',
     actionMenuAria: 'Ações da Compra',
     addMoreBtn: 'Adicionar Mais',
@@ -528,12 +470,6 @@ const CHECKOUT_COPY: Record<
     waPlaceholder: 'Contoh: 081234567890',
     noteLabel: 'Catatan untuk Kakitangan Kedai (Pilihan)',
     notePlaceholder: 'Contoh: Bungkus hadiah / ambil di kaunter hadapan',
-    priorityLockedNotice: 'Ciri Pesanan Keutamaan dikunci dalam mod Akaun Percubaan.',
-    priorityTitle: 'Pesanan Keutamaan',
-    lockedTag: '(Dikunci)',
-    lockedDesc: 'Dikunci dalam mod Akaun Percubaan',
-    priorityStep1Desc: 'Caj tambahan penyediaan lebih pantas · direkod pada pesanan kedai',
-    activateShort: 'Aktifkan (+Rp 10.000)',
     continueBtn: 'Teruskan ke Ringkasan Belian',
     step2Title: 'Ringkasan Jumlah Belian',
     orderNoLabel: 'No. Pesanan',
@@ -543,23 +479,18 @@ const CHECKOUT_COPY: Record<
     customerNoteLabel: 'Catatan Tambahan',
     editDataBtn: 'Ubah Maklumat',
     emptyCartTitle: 'Belum ada produk dalam senarai belian',
-    emptyCartDesc: 'Sentuh butang Tambah Belian di bawah untuk memilih kelengkapan bayi daripada katalog.',
+    emptyCartDesc: 'Sentuh butang Tambah Belian di bawah untuk memilih produk daripada katalog.',
     variantLabel: 'Varian:',
     perUnit: 'unit',
     decQtyAria: 'Kurangkan kuantiti',
     incQtyAria: 'Tambah kuantiti',
     removeAria: 'Padam',
     subtotalCol: 'Subjumlah',
-    priorityRowTitle: 'Caj Tambahan: Pesanan Keutamaan',
-    priorityLockedShortDesc: 'Ciri Pesanan Keutamaan dikunci dalam mod Akaun Percubaan',
-    priorityStep2Desc: 'Pesanan diutamakan oleh kakitangan kedai · caj Rp 10.000 dimasukkan dalam ringkasan',
-    lockedTrialBtn: 'Dikunci (Percubaan)',
-    activePriorityBtn: 'Aktif (+Rp 10.000)',
-    activatePriorityBtn: 'Aktifkan Pesanan Keutamaan',
     subtotalProducts: 'Subjumlah Produk ({{count}} barang)',
-    priorityFeeRow: 'Caj Pesanan Keutamaan',
-    totalAmountLabel: 'Jumlah Belian',
-    sentToPriority: 'Pesanan akan terus dihantar ke Pesanan Keutamaan kakitangan {{store}}',
+    subtotalProductsSimple: 'Subjumlah Produk',
+    serviceFeeRow: 'Caj Perkhidmatan Aplikasi',
+    serviceFeeDesc: 'Dikenakan setiap transaksi Tunai, Bank & E-Wallet',
+    totalAmountLabel: 'Jumlah Keseluruhan',
     sentToIncoming: 'Pesanan akan terus dihantar ke senarai Pesanan Masuk kakitangan {{store}}',
     actionMenuAria: 'Menu Tindakan Belian',
     addMoreBtn: 'Tambah Belian',
@@ -609,8 +540,6 @@ interface CheckoutReceiptViewProps {
   sessionId?: string;
   cartItems: CartItem[];
   customerInfo: CustomerOrderInfo | null;
-  isPriorityOrderDefault?: boolean;
-  isTrialMode?: boolean;
   onSaveCustomerInfo: (info: CustomerOrderInfo) => void;
   onUpdateQuantity: (productId: number, delta: number) => void;
   onRemoveItem: (productId: number) => void;
@@ -624,7 +553,7 @@ function generateOrderNumber(): string {
   const mm = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   const rand = Math.floor(100 + Math.random() * 900);
-  return `SBA-${hh}${mm}${ss}-${rand}`;
+  return `DLN-${hh}${mm}${ss}-${rand}`;
 }
 
 export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
@@ -632,8 +561,6 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   sessionId = '',
   cartItems,
   customerInfo,
-  isPriorityOrderDefault = false,
-  isTrialMode = false,
   onSaveCustomerInfo,
   onUpdateQuantity,
   onRemoveItem,
@@ -642,16 +569,11 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 }) => {
   const { language, tr } = useI18n();
   const copy = CHECKOUT_COPY[language] || CHECKOUT_COPY.id;
-  const priorityLocked = Boolean(isTrialMode || store.isTrial);
   const [nameInput, setNameInput] = useState(customerInfo?.customerName || '');
   const [whatsappInput, setWhatsappInput] = useState(customerInfo?.whatsappNumber || '');
   const [noteInput, setNoteInput] = useState(customerInfo?.note || '');
   const [biodataError, setBiodataError] = useState('');
   const [editingBiodata, setEditingBiodata] = useState(!customerInfo);
-  const [isPriorityOrder, setIsPriorityOrder] = useState<boolean>(
-    priorityLocked ? false : isPriorityOrderDefault
-  );
-  const [priorityLockNotice, setPriorityLockNotice] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -664,6 +586,9 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [paymentSettings, setPaymentSettings] = useState<StorePaymentSettings>(() =>
     defaultStorePaymentSettingsClient(store.id)
   );
+  const [serviceFeeConfig, setServiceFeeConfig] = useState<ServiceFeeConfig>(() =>
+    normalizeServiceFeeConfig()
+  );
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethodId>('cash');
   const [cashSubmittedOrder, setCashSubmittedOrder] = useState<SalesOrderRecord | null>(null);
   const [onlineWaitingOrder, setOnlineWaitingOrder] = useState<SalesOrderRecord | null>(null);
@@ -673,16 +598,27 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const completedCallbackSentRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    void dataRepository.getServiceFeeConfig().then((cfg) => {
+      if (active) setServiceFeeConfig(cfg);
+    });
+    const unsubFee = dataRepository.subscribeServiceFeeConfig((cfg) => {
+      if (active) setServiceFeeConfig(cfg);
+    });
+    return () => {
+      active = false;
+      unsubFee?.();
+    };
+  }, []);
+
   const activeMethods = useMemo<PaymentMethodId[]>(() => {
-    if (priorityLocked) {
-      return ['cash'];
-    }
     const list: PaymentMethodId[] = [];
     if (paymentSettings.cashEnabled) list.push('cash');
     if (paymentSettings.bankTransferEnabled) list.push('bank_transfer');
     if (paymentSettings.ewalletQrisEnabled) list.push('ewallet_qris');
     return list;
-  }, [paymentSettings, priorityLocked]);
+  }, [paymentSettings]);
 
   useEffect(() => {
     if (activeMethods.length > 0 && !activeMethods.includes(selectedPaymentMethod)) {
@@ -692,15 +628,6 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (priorityLocked) {
-      setPaymentSettings({
-        ...defaultStorePaymentSettingsClient(store.id),
-        cashEnabled: true,
-        bankTransferEnabled: false,
-        ewalletQrisEnabled: false,
-      });
-      return;
-    }
 
     void dataRepository.getStorePaymentSettings(store.id).then((cfg) => {
       if (active) setPaymentSettings(cfg);
@@ -725,7 +652,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
 
     let unsubFs = () => {};
-    if (isFirebaseConfigured && !isTrialStore(store)) {
+    if (isFirebaseConfigured) {
       unsubFs = subscribeStorePaymentSettingsInFirestore(store.id, (remote) => {
         if (active) setPaymentSettings(remote);
       });
@@ -737,17 +664,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       unsubFs();
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
     };
-  }, [store, priorityLocked]);
-
-  useEffect(() => {
-    if (!isPriorityOrderDefault && priorityLocked) {
-      setIsPriorityOrder(false);
-    } else if (priorityLocked) {
-      setIsPriorityOrder(false);
-    } else if (isPriorityOrderDefault) {
-      setIsPriorityOrder(true);
-    }
-  }, [isPriorityOrderDefault, priorityLocked]);
+  }, [store]);
 
   useEffect(() => {
     if (customerInfo) {
@@ -766,8 +683,8 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       sum + Math.max(0, Number(item.product?.storePrice) || 0) * Math.max(0, Number(item.quantity) || 0),
     0
   );
-  const priorityFee = cartItems.length > 0 && isPriorityOrder ? PRIORITY_ORDER_FEE : 0;
-  const totalAmount = itemsSubtotal + priorityFee;
+  const serviceFee = cartItems.length > 0 ? serviceFeeConfig.totalFee : 0;
+  const totalAmount = itemsSubtotal + serviceFee;
 
   const handleBiodataSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -825,7 +742,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     const receiptNo = onlineWaitingOrder.receiptNumber;
 
     let unsubFs = () => {};
-    if (isFirebaseConfigured && !isTrialStore(store)) {
+    if (isFirebaseConfigured) {
       unsubFs = subscribeSingleOrderInFirestore(store.id, receiptNo, (remoteOrder) => {
         if (!remoteOrder) return;
         setOnlineWaitingOrder((prev) => {
@@ -969,9 +886,12 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         whatsappNumber: customerInfo.whatsappNumber,
         note: (customerInfo.note || noteInput || '').trim().slice(0, 300),
         subtotalAmount: itemsSubtotal,
-        priorityFee,
+        serviceFee,
+        developerFeeShare: cartItems.length > 0 ? serviceFeeConfig.developerShare : 0,
+        storeFeeShare: cartItems.length > 0 ? serviceFeeConfig.storeShare : 0,
+        priorityFee: serviceFee,
         totalAmount,
-        isPriorityOrder: priorityFee > 0,
+        isPriorityOrder: false,
         createdAt: nowIso,
         items: cartItems.map((item) => ({
           productId: item.product.id,
@@ -1054,8 +974,26 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 {cashSubmittedOrder.receiptNumber}
               </span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#475569]">{copy.totalAmountLabel}</span>
+            {(cashSubmittedOrder.serviceFee ?? cashSubmittedOrder.priorityFee ?? 0) > 0 && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#475569]">{copy.subtotalProductsSimple}</span>
+                  <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                    {formatRupiah(cashSubmittedOrder.subtotalAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#475569]">{copy.serviceFeeRow}</span>
+                  <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                    {formatRupiah(
+                      Number(cashSubmittedOrder.serviceFee ?? cashSubmittedOrder.priorityFee ?? 0)
+                    )}
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="pt-2 border-t border-sky-200 flex items-center justify-between">
+              <span className="font-bold text-[#1E293B]">{copy.totalAmountLabel}</span>
               <span className="font-mono text-lg font-extrabold text-[#1E293B] tabular-nums">
                 {formatRupiah(cashSubmittedOrder.totalAmount)}
               </span>
@@ -1159,8 +1097,28 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                       </span>
                     </div>
                   )}
-                  <div className="flex items-center justify-between">
-                    <span className="text-[#475569]">{copy.totalAmountLabel}</span>
+                  {(onlineWaitingOrder.serviceFee ?? onlineWaitingOrder.priorityFee ?? 0) > 0 && (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#475569]">{copy.subtotalProductsSimple}</span>
+                        <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                          {formatRupiah(onlineWaitingOrder.subtotalAmount)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#475569]">{copy.serviceFeeRow}</span>
+                        <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                          {formatRupiah(
+                            Number(
+                              onlineWaitingOrder.serviceFee ?? onlineWaitingOrder.priorityFee ?? 0
+                            )
+                          )}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  <div className="pt-2 border-t border-emerald-200 flex items-center justify-between">
+                    <span className="font-bold text-emerald-950">{copy.totalAmountLabel}</span>
                     <span className="font-mono text-lg font-extrabold text-emerald-800 tabular-nums">
                       {formatRupiah(onlineWaitingOrder.totalAmount)}
                     </span>
@@ -1223,6 +1181,26 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                         {onlineWaitingOrder.paymentReference}
                       </span>
                     </div>
+                  )}
+                  {(onlineWaitingOrder.serviceFee ?? onlineWaitingOrder.priorityFee ?? 0) > 0 && (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-[#475569]">{copy.subtotalProductsSimple}</span>
+                        <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                          {formatRupiah(onlineWaitingOrder.subtotalAmount)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-[#475569]">{copy.serviceFeeRow}</span>
+                        <span className="font-mono font-semibold text-[#1E293B] tabular-nums">
+                          {formatRupiah(
+                            Number(
+                              onlineWaitingOrder.serviceFee ?? onlineWaitingOrder.priorityFee ?? 0
+                            )
+                          )}
+                        </span>
+                      </div>
+                    </>
                   )}
                   <div className="pt-2 border-t border-sky-200 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-bold text-[#1E293B]">{copy.totalAmountLabel}</span>
@@ -1484,66 +1462,6 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               </div>
             </div>
 
-            <div className="pt-1 space-y-2">
-              <div className="relative">
-                <button
-                  type="button"
-                  aria-disabled={priorityLocked}
-                  onClick={() => {
-                    if (priorityLocked) {
-                      setPriorityLockNotice(copy.priorityLockedNotice);
-                      return;
-                    }
-                    setPriorityLockNotice('');
-                    setIsPriorityOrder((prev) => !prev);
-                  }}
-                  className={`w-full min-h-[52px] pl-4 pr-10 py-3 rounded-2xl border text-left flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 transition-all ${
-                    priorityLocked
-                      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                      : isPriorityOrder
-                        ? 'bg-[#FFFBEB] border-[#FCD34D] cursor-pointer'
-                        : 'bg-[#F8FAFC] border-sky-200 hover:bg-[#F0F9FF] cursor-pointer'
-                  }`}
-                >
-                  <div className="min-w-0 flex items-center gap-2.5">
-                    {priorityLocked && <Lock className="w-4 h-4 text-slate-400 shrink-0" />}
-                    <div>
-                      <p
-                        className={`text-sm font-bold ${
-                          priorityLocked ? 'text-slate-500' : 'text-[#1E293B]'
-                        }`}
-                      >
-                        {copy.priorityTitle} {priorityLocked ? copy.lockedTag : ''}
-                      </p>
-                      <p className="text-xs text-[#475569]">
-                        {priorityLocked ? copy.lockedDesc : copy.priorityStep1Desc}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-mono text-xs sm:text-sm font-bold text-[#0369A1] tabular-nums shrink-0">
-                    {priorityLocked ? (
-                      <Lock className="w-4 h-4 text-slate-400" />
-                    ) : isPriorityOrder ? (
-                      `+${formatRupiah(PRIORITY_ORDER_FEE)}`
-                    ) : (
-                      copy.activateShort
-                    )}
-                  </span>
-                </button>
-                <TrialInfoBadge enabled={priorityLocked} featureKey="priority_order" />
-              </div>
-
-              {priorityLockNotice && (
-                <div
-                  role="status"
-                  className="px-3.5 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-xs font-semibold flex items-center gap-2"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                  <span>{priorityLockNotice}</span>
-                </div>
-              )}
-            </div>
-
             <div className="pt-2">
               <button
                 type="submit"
@@ -1561,7 +1479,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
   // STEP 2: Rincian Total Belanja -> Submit Order to Store
   return (
-    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-12 space-y-6">
+    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-28 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-enter">
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
           <button
@@ -1591,12 +1509,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
       {/* Purchase Cost Breakdown Card with Customer Info */}
       <section className="relative bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_18px_48px_rgba(148,163,184,0.18)] animate-pastel-enter stagger-1">
-        <TrialInfoBadge
-          enabled={priorityLocked}
-          featureKey="checkout_summary"
-          positionClass="top-3 right-3"
-        />
-        <div className="px-5 sm:px-6 py-4 pr-12 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200 text-[#1E293B] flex items-center justify-between gap-3">
+        <div className="px-5 sm:px-6 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200 text-[#1E293B] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ShoppingBag className="w-5 h-5 text-[#0284C7]" />
             <h2 className="font-display text-base sm:text-lg font-extrabold">
@@ -1732,82 +1645,29 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               })}
             </ul>
 
-            {/* Additional Fee Row: Orderan Prioritas (+Rp 10.000) */}
-            <div className="px-5 sm:px-6 py-4 bg-white border-t border-sky-100 space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-[#1E293B]">
-                    {copy.priorityRowTitle} {priorityLocked ? copy.lockedTag : ''}
-                  </p>
-                  <p className="text-xs text-[#475569]">
-                    {priorityLocked ? copy.priorityLockedShortDesc : copy.priorityStep2Desc}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  aria-disabled={priorityLocked}
-                  onClick={() => {
-                    if (priorityLocked) {
-                      setPriorityLockNotice(copy.priorityLockedNotice);
-                      return;
-                    }
-                    setPriorityLockNotice('');
-                    setIsPriorityOrder((prev) => !prev);
-                  }}
-                  className={`min-h-[44px] px-4 py-2 rounded-full border text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap shrink-0 btn-pastel-spring ${
-                    priorityLocked
-                      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                      : isPriorityOrder
-                        ? 'bg-[#FEF3C7] border-[#FCD34D] text-[#78350F] cursor-pointer'
-                        : 'bg-[#F8FAFC] border-sky-200 text-[#1E293B] hover:bg-sky-50 cursor-pointer'
-                  }`}
-                >
-                  {priorityLocked && <Lock className="w-4 h-4 shrink-0" />}
-                  <span>
-                    {priorityLocked
-                      ? copy.lockedTrialBtn
-                      : isPriorityOrder
-                        ? copy.activePriorityBtn
-                        : copy.activatePriorityBtn}
-                  </span>
-                </button>
-              </div>
-              {priorityLockNotice && (
-                <div
-                  role="status"
-                  className="px-3.5 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-xs font-semibold flex items-center gap-2"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                  <span>{priorityLockNotice}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="px-5 sm:px-6 py-5 bg-[#F0F9FF] border-t border-sky-200 space-y-3">
+            <div className="px-5 sm:px-6 py-5 bg-[#F0F9FF] border-t border-sky-200 space-y-2.5">
               <div className="flex items-center justify-between text-sm text-[#475569]">
                 <span>{copy.subtotalProducts.replace('{{count}}', String(totalItems))}</span>
-                <span className="font-mono font-semibold tabular-nums">
+                <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
                   {formatRupiah(itemsSubtotal)}
                 </span>
               </div>
 
-              {priorityFee > 0 && (
-                <div className="flex items-center justify-between text-sm text-[#0369A1]">
-                  <span className="font-semibold">{copy.priorityFeeRow}</span>
-                  <span className="font-mono font-bold tabular-nums">
-                    + {formatRupiah(priorityFee)}
-                  </span>
+              <div className="flex items-start justify-between gap-3 text-sm text-[#475569]">
+                <div>
+                  <span className="font-medium text-[#1E293B]">{copy.serviceFeeRow}</span>
+                  <p className="text-[11px] text-[#64748B]">{copy.serviceFeeDesc}</p>
                 </div>
-              )}
+                <span className="font-mono font-semibold tabular-nums text-[#1E293B] shrink-0">
+                  {formatRupiah(serviceFee)}
+                </span>
+              </div>
 
-              <div className="pt-2 border-t border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="pt-2.5 border-t border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-bold text-[#1E293B]">{copy.totalAmountLabel}</p>
                   <p className="text-xs text-[#475569]">
-                    {(isPriorityOrder ? copy.sentToPriority : copy.sentToIncoming).replace(
-                      '{{store}}',
-                      store.name
-                    )}
+                    {copy.sentToIncoming.replace('{{store}}', store.name)}
                   </p>
                 </div>
                 <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums">
@@ -1827,7 +1687,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               {copy.paySectionTitle}
             </h2>
             <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-              {priorityLocked ? copy.payTrialCashOnly : copy.paySectionSubtitle}
+              {copy.paySectionSubtitle}
             </p>
           </div>
 

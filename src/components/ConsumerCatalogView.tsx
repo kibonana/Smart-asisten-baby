@@ -1,16 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Film,
   Home,
   Package,
   PackageCheck,
   Search,
   ShoppingBag,
-  Sparkles,
   Star,
   Tag,
   X,
@@ -20,7 +17,7 @@ import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository, extractBrandsFromProducts } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
-import { isTrialStore, subscribeStoreReviewsInFirestore } from '../services/firestoreSync';
+import { subscribeStoreReviewsInFirestore } from '../services/firestoreSync';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import type {
   CategorySlug,
@@ -32,20 +29,12 @@ import type {
 } from '../types';
 import { TierBadgeIcon } from './MockupIcons';
 import { ProductVisual } from './ProductVisual';
-import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface ConsumerCatalogViewProps {
   store: StorePublicInfo;
   sessionId: string;
   isBarcodeConsumerMode?: boolean;
-  isTrialMode?: boolean;
-  selectedProducts: ProductRecord[];
   cartCount: number;
-  hasVideoAds?: boolean;
-  aiRewardUnlocked?: boolean;
-  onToggleSelectProduct: (product: ProductRecord) => void;
-  onResetSelection: () => void;
-  onStartAIComparison: () => void;
   onBuyProduct: (product: ProductRecord) => void;
   onOpenCheckout: () => void;
   onOpenRating: () => void;
@@ -796,7 +785,7 @@ function withFallbackTiers(list: ProductRecord[]): ProductRecord[] {
 
   const tierMap = new Map<number, PriceTier>();
   sorted.forEach((item, idx) => {
-    let tier = item.aiPriceTier ?? item.priceTier;
+    let tier = item.priceTier;
     if (!tier) {
       if (span <= 0) {
         tier = 'PLATINUM';
@@ -820,14 +809,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   store,
   sessionId,
   isBarcodeConsumerMode = false,
-  isTrialMode = false,
-  selectedProducts,
   cartCount,
-  hasVideoAds = false,
-  aiRewardUnlocked = false,
-  onToggleSelectProduct,
-  onResetSelection,
-  onStartAIComparison,
   onBuyProduct,
   onOpenCheckout,
   onOpenRating,
@@ -835,7 +817,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 }) => {
   const { language, getCategoryName, tr } = useI18n();
   const copy = CATALOG_COPY[language] || CATALOG_COPY.id;
-  const trialBadgeEnabled = Boolean(isTrialMode || store.isTrial);
 
   // 3-Menu Catalog Navigation: 'home' | 'search' | 'brand' | 'product'
   const [menuMode, setMenuMode] = useState<CatalogMenuMode>('home');
@@ -884,8 +865,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   useEffect(() => {
     setSkuPage(1);
   }, [menuMode, activeCategory, selectedBrand, tierFilter, activeSearchQuery, searchInput]);
-
-  const selectedIds = new Set(selectedProducts.map((p) => p.id));
 
   // Load store categories and in-stock storefront products immediately on mount
   useEffect(() => {
@@ -947,7 +926,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     };
     loadReviews();
     let unsubReviews: () => void = () => {};
-    if (isFirebaseConfigured && !isTrialStore(store)) {
+    if (isFirebaseConfigured) {
       unsubReviews = subscribeStoreReviewsInFirestore(store.id, () => {
         void loadReviews();
       });
@@ -963,7 +942,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       unsubReviews();
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [store.id, store.isTrial, detailProduct]);
+  }, [store.id, detailProduct]);
 
   useEffect(() => {
     if (!activeCategory && !activeSearchQuery) {
@@ -1181,7 +1160,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       const matching =
         t.key === 'ALL'
           ? baseShowcaseProducts
-          : baseShowcaseProducts.filter((p) => (p.aiPriceTier ?? p.priceTier) === t.key);
+          : baseShowcaseProducts.filter((p) => p.priceTier === t.key);
       const photoUrl =
         matching.find((p) => p.primaryPhotoUrl?.trim())?.primaryPhotoUrl?.trim() ||
         (activeCategory ? categoryPhotoMap.get(activeCategory) : undefined);
@@ -1202,7 +1181,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         if (brandKey !== selectedBrand.toLowerCase()) return false;
       }
       if (!hasSearchTerm && menuMode === 'product' && tierFilter !== 'ALL') {
-        const t = p.aiPriceTier ?? p.priceTier;
+        const t = p.priceTier;
         if (t !== tierFilter) return false;
       }
       return true;
@@ -1219,21 +1198,15 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
   // Compact 3-column SKU card (zero truncation, zero overlaps, clean thumbnails)
   const renderProductCard = (product: ProductRecord, cardIdx = 0) => {
-    const isSelected = selectedIds.has(product.id);
-    const maxReached = !isSelected && selectedProducts.length >= 3;
     const outOfStock = product.stockQty <= 0;
-    const effectiveTier = product.aiPriceTier ?? product.priceTier;
+    const effectiveTier = product.priceTier;
     const discountLabel = formatDiscountSummary(product, copy);
     const theme = PASTEL_CARD_THEMES[cardIdx % PASTEL_CARD_THEMES.length];
 
     return (
       <article
         key={product.id}
-        className={`relative h-full flex flex-col justify-between bg-white rounded-2xl sm:rounded-3xl border transition-all duration-200 overflow-hidden animate-pastel-enter ${
-          isSelected
-            ? 'border-[#FCD34D] ring-2 sm:ring-4 ring-[#BAE6FD]/70 shadow-[0_14px_30px_rgba(56,189,248,0.22)]'
-            : `${theme.border} ${theme.shadow}`
-        }`}
+        className={`relative h-full flex flex-col justify-between bg-white rounded-2xl sm:rounded-3xl border transition-all duration-200 overflow-hidden animate-pastel-enter ${theme.border} ${theme.shadow}`}
       >
         <div className="flex-1 flex flex-col">
           {/* Small clear SKU image */}
@@ -1311,41 +1284,13 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             <span>{outOfStock ? copy.outOfStock : copy.buyBtn}</span>
           </button>
 
-          <div className="flex flex-col sm:grid sm:grid-cols-2 gap-1 sm:gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleOpenDetail(product)}
-              className="w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-[10px] sm:text-xs leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
-            >
-              {copy.viewInfoBtn}
-            </button>
-
-            <button
-              type="button"
-              disabled={maxReached || outOfStock}
-              onClick={() => onToggleSelectProduct(product)}
-              className={`w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl font-bold text-[10px] sm:text-xs leading-tight text-center flex items-center justify-center gap-1 transition-all cursor-pointer btn-pastel-spring ${
-                isSelected
-                  ? 'bg-[#FEF3C7] text-[#78350F] border border-[#FCD34D] hover:bg-[#FDE68A]'
-                  : outOfStock || maxReached
-                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                    : 'bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD] hover:bg-[#BAE6FD]/60'
-              }`}
-            >
-              {isSelected ? (
-                <>
-                  <Check className="w-3 h-3 shrink-0" />
-                  <span>{copy.selectedForCompare}</span>
-                </>
-              ) : outOfStock ? (
-                copy.outOfStock
-              ) : maxReached ? (
-                copy.maxThreeProducts
-              ) : (
-                copy.selectToCompare
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => handleOpenDetail(product)}
+            className="w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-[10px] sm:text-xs leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
+          >
+            {copy.viewInfoBtn}
+          </button>
         </div>
       </article>
     );
@@ -1542,18 +1487,9 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             : copy.catalogHeading;
 
   return (
-    <main
-      className={`w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 pt-4 sm:pt-6 space-y-4 sm:space-y-5 overflow-x-clip ${
-        selectedProducts.length > 0 ? 'pb-60 sm:pb-48' : 'pb-24 sm:pb-28'
-      }`}
-    >
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 pt-4 sm:pt-6 pb-24 sm:pb-28 space-y-4 sm:space-y-5 overflow-x-clip">
       {/* Compact Catalog Top Header */}
-      <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 pr-11 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
-        <TrialInfoBadge
-          enabled={trialBadgeEnabled}
-          featureKey="catalog_search"
-          positionClass="top-2.5 right-2.5"
-        />
+      <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-4 sm:p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
@@ -2177,22 +2113,13 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <div>
                       <dt className="text-slate-500 text-xs">{copy.tierLabel}</dt>
                       <dd className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
-                        {(detailProduct.aiPriceTier ?? detailProduct.priceTier) && (
-                          <TierBadgeIcon
-                            tier={(detailProduct.aiPriceTier ?? detailProduct.priceTier)!}
-                            className="w-4 h-4"
-                          />
+                        {detailProduct.priceTier && (
+                          <TierBadgeIcon tier={detailProduct.priceTier} className="w-4 h-4" />
                         )}
-                        {detailProduct.aiPriceTier || detailProduct.priceTier || copy.storePriceTag}
+                        {detailProduct.priceTier || copy.storePriceTag}
                       </dd>
                     </div>
                   </dl>
-
-                  {detailProduct.competitorPriceNote && (
-                    <p className="text-xs text-slate-600 bg-sky-50/70 border border-sky-100 rounded-xl p-2.5">
-                      {detailProduct.competitorPriceNote}
-                    </p>
-                  )}
 
                   {detailProduct.description && (
                     <p className="text-sm text-slate-700 leading-relaxed pt-1">
@@ -2345,25 +2272,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={
-                      detailProduct.stockQty <= 0 ||
-                      (!selectedIds.has(detailProduct.id) && selectedProducts.length >= 3)
-                    }
-                    onClick={() => {
-                      onToggleSelectProduct(detailProduct);
-                      setDetailProduct(null);
-                    }}
-                    className="w-full sm:w-auto min-h-[48px] px-5 py-3 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:bg-slate-200 disabled:text-slate-500 text-[#0369A1] font-bold text-sm text-center transition-all cursor-pointer btn-pastel-spring"
-                  >
-                    {detailProduct.stockQty <= 0
-                      ? copy.outOfStock
-                      : selectedIds.has(detailProduct.id)
-                        ? copy.removeFromCompare
-                        : copy.selectToCompareModal}
-                  </button>
-
-                  <button
-                    type="button"
                     disabled={detailProduct.stockQty <= 0}
                     onClick={() => {
                       const target = detailProduct;
@@ -2377,64 +2285,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* B.3 STICKY BOTTOM COMPARISON BAR (Docked cleanly above Bottom Navigation Bar) */}
-      {selectedProducts.length > 0 && (
-        <div className="fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom))] sm:bottom-[68px] z-30 bg-white/95 backdrop-blur-md border-t border-sky-200 text-[#1E293B] shadow-[0_-8px_24px_rgba(148,163,184,0.16)]">
-          <div className="relative max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 py-3 pr-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
-            <TrialInfoBadge
-              enabled={trialBadgeEnabled}
-              featureKey="catalog_compare_bar"
-              positionClass="top-2 right-2"
-            />
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-[#1E293B] break-words leading-snug">
-                {copy.compareSelectedCount.replace('{{count}}', String(selectedProducts.length))}
-              </p>
-              <p className="text-[11px] sm:text-xs text-[#475569] break-words leading-snug">
-                {selectedProducts.length >= 2 && hasVideoAds
-                  ? aiRewardUnlocked
-                    ? copy.oneTimeAiReadyHint
-                    : copy.watchAdAiHint
-                  : selectedProducts.map((p) => p.name).join(' · ')}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={onResetSelection}
-                className="min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 text-[#1E293B] hover:bg-sky-100 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap btn-pastel-spring"
-              >
-                {copy.resetBtn}
-              </button>
-              <button
-                type="button"
-                disabled={selectedProducts.length < 2}
-                onClick={onStartAIComparison}
-                className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-[44px] px-4 sm:px-6 py-2 rounded-full border disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap btn-pastel-spring ${
-                  selectedProducts.length >= 2 && hasVideoAds && aiRewardUnlocked
-                    ? 'bg-gradient-to-r from-[#D1FAE5] via-[#A7F3D0] to-[#FEF08A] hover:brightness-[1.03] border-[#34D399] shadow-[0_6px_18px_rgba(16,185,129,0.28)]'
-                    : 'bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border-[#FCD34D] shadow-[0_6px_16px_rgba(251,191,36,0.22)]'
-                }`}
-              >
-                {selectedProducts.length >= 2 && hasVideoAds && !aiRewardUnlocked ? (
-                  <Film className="w-4 h-4 shrink-0" />
-                ) : (
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                )}
-                {selectedProducts.length < 2
-                  ? copy.selectMin2
-                  : !hasVideoAds
-                    ? copy.compareWithAi
-                    : aiRewardUnlocked
-                      ? copy.useOneTimeAi
-                      : copy.watchAdForAi}
-              </button>
             </div>
           </div>
         </div>

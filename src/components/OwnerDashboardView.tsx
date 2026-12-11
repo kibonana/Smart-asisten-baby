@@ -1,26 +1,47 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
+  AlertTriangle,
   Award,
+  Banknote,
+  Building2,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
+  CreditCard,
+  Crosshair,
   Eye,
-  GitCompare,
+  GitBranch,
   Info,
+  Loader2,
   PackageCheck,
+  Plus,
   Receipt,
+  RefreshCw,
   Search,
   ShoppingBag,
   Star,
+  Trash2,
+  UserCheck,
+  UserPlus,
   Users,
+  Wallet,
 } from 'lucide-react';
-import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
+import {
+  CATEGORY_MAP,
+  DEFAULT_BUSINESS_CATEGORIES,
+  formatRupiah,
+  INDONESIA_PROVINCES,
+  normalizeServiceFeeConfig,
+} from '../constants/categories';
 import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse } from '../services/apiClient';
+import { dataRepository } from '../services/dataRepository';
 import {
-  isTrialStore,
+  subscribeBillingSettlementInFirestore,
+  subscribeMultipleStoreOrdersInFirestore,
   subscribeStoreActivityInFirestore,
   subscribeStoreOrdersInFirestore,
   subscribeStoreProductsInFirestore,
@@ -30,11 +51,21 @@ import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
-import type { DashboardReport, ReportDateFilter } from '../types';
+import type {
+  BillingGroupSummary,
+  BusinessCategoryRecord,
+  DashboardReport,
+  ReportDateFilter,
+  ServiceFeeConfig,
+  StorePublicInfo,
+  StoreStaffAccount,
+} from '../types';
 
 interface OwnerDashboardViewProps {
   storeId: number;
+  store?: StorePublicInfo | null;
   staffToken?: string;
+  onSwitchStore?: (branch: StorePublicInfo) => void;
 }
 
 const OWNER_COPY: Record<
@@ -57,7 +88,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: string;
     kpiRevenueDesc: string;
     kpiTxTitle: string;
-    kpiTxPriority: (n: number) => string;
     kpiTxRegular: string;
     kpiTopBrandTitle: string;
     kpiTopBrandUnits: (n: number) => string;
@@ -86,11 +116,6 @@ const OWNER_COPY: Record<
     kpiSearchesDesc: string;
     kpiViewsTitle: string;
     kpiViewsDesc: string;
-    kpiComparesTitle: string;
-    kpiComparesDesc: string;
-    mostComparedTitle: string;
-    mostComparedEmpty: string;
-    comparedCount: (n: number) => string;
     zeroSearchTitle: string;
     zeroSearchEmpty: string;
     searchedCount: (n: number) => string;
@@ -109,7 +134,6 @@ const OWNER_COPY: Record<
     colStorePrice: string;
     colStock: string;
     colViews: string;
-    colCompares: string;
   }
 > = {
   id: {
@@ -123,7 +147,7 @@ const OWNER_COPY: Record<
     loadError: 'Gagal memuat laporan dashboard dari perangkat.',
     headerTitle: 'Dashboard Pemilik Toko',
     headerSubtitle:
-      'Laporan penjualan (sell-out) produk tiap brand, aktivitas konsumen, dan kepuasan aplikasi.',
+      'Kelola cabang, akun pegawai, penjualan (sell-out) tiap brand, dan kepuasan konsumen.',
     tabToday: 'Harian',
     tabWeek: 'Mingguan',
     tabMonth: 'Bulanan',
@@ -136,7 +160,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: 'Total Omzet Penjualan',
     kpiRevenueDesc: 'Nilai sell-out produk periode ini',
     kpiTxTitle: 'Total Transaksi Struk',
-    kpiTxPriority: (n) => `${n} Orderan Prioritas`,
     kpiTxRegular: 'Struk belanja konsumen',
     kpiTopBrandTitle: 'Brand Terlaris',
     kpiTopBrandUnits: (n) => `${n} unit terjual`,
@@ -165,12 +188,7 @@ const OWNER_COPY: Record<
     kpiSearchesTitle: 'Jumlah Pencarian Produk',
     kpiSearchesDesc: 'Kata kunci dicari',
     kpiViewsTitle: 'Jumlah Produk Dilihat',
-    kpiViewsDesc: 'Klik detail informasi',
-    kpiComparesTitle: 'Jumlah Perbandingan AI',
-    kpiComparesDesc: 'Analisis perbandingan dijalankan',
-    mostComparedTitle: 'Produk Paling Sering Dibandingkan',
-    mostComparedEmpty: 'Belum ada aktivitas perbandingan produk pada periode ini.',
-    comparedCount: (n) => `${n}x dibandingkan`,
+    kpiViewsDesc: 'Klik detail produk',
     zeroSearchTitle: 'Pencarian yang Tidak Menemukan Produk',
     zeroSearchEmpty: 'Semua pencarian konsumen pada periode ini menemukan produk yang cocok.',
     searchedCount: (n) => `${n}x dicari`,
@@ -183,14 +201,13 @@ const OWNER_COPY: Record<
     sec4Title: '4. Laporan Aktivitas Produk',
     importantNoteLabel: 'Catatan Penting:',
     importantNoteBody1:
-      'Data produk yang paling sering dilihat dan dibandingkan di bawah ini merupakan data interaksi penggunaan aplikasi. Untuk data penjualan aktual tiap merek, lihat bagian ',
+      'Data produk yang paling sering dilihat di bawah ini merupakan data interaksi penggunaan aplikasi. Untuk data penjualan aktual tiap merek, lihat bagian ',
     importantNoteRef: '1. Laporan Penjualan Brand (Sell-Out)',
     importantNoteBody2: ' di atas.',
     colProduct: 'Produk',
     colStorePrice: 'Harga Toko',
     colStock: 'Stok',
     colViews: 'Dilihat',
-    colCompares: 'Dibandingkan',
   },
   zh: {
     filterTitles: {
@@ -202,7 +219,7 @@ const OWNER_COPY: Record<
     customDateTitle: (date) => `日期 ${date}`,
     loadError: '从设备加载店主仪表盘报表失败。',
     headerTitle: '店主数据分析仪表盘',
-    headerSubtitle: '各品牌商品销售（Sell-Out）报表、顾客互动数据及应用满意度统计。',
+    headerSubtitle: '管理分店、店员账号、各品牌销售报表及顾客满意度。',
     tabToday: '每日',
     tabWeek: '每周',
     tabMonth: '每月',
@@ -215,7 +232,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: '总销售营业额',
     kpiRevenueDesc: '本时段商品销售总额',
     kpiTxTitle: '小票交易总笔数',
-    kpiTxPriority: (n) => `${n} 笔优先订单`,
     kpiTxRegular: '顾客购物小票',
     kpiTopBrandTitle: '最畅销品牌',
     kpiTopBrandUnits: (n) => `已售 ${n} 件`,
@@ -244,11 +260,6 @@ const OWNER_COPY: Record<
     kpiSearchesDesc: '搜索关键词次数',
     kpiViewsTitle: '商品浏览次数',
     kpiViewsDesc: '点击查看详情',
-    kpiComparesTitle: 'AI 对比次数',
-    kpiComparesDesc: '执行的对比分析次数',
-    mostComparedTitle: '最常被对比的商品',
-    mostComparedEmpty: '本时段暂无商品对比记录。',
-    comparedCount: (n) => `被对比 ${n} 次`,
     zeroSearchTitle: '未找到商品的搜索词',
     zeroSearchEmpty: '本时段所有顾客搜索均找到了匹配商品。',
     searchedCount: (n) => `被搜索 ${n} 次`,
@@ -260,14 +271,13 @@ const OWNER_COPY: Record<
     star1Label: '不太满意（1星）',
     sec4Title: '4. 商品互动报表',
     importantNoteLabel: '重要提示：',
-    importantNoteBody1: '下方最常被浏览和对比的商品数据仅代表应用内的互动统计。如需查看各品牌的实际销售业绩，请参阅上方第 ',
+    importantNoteBody1: '下方最常被浏览的商品数据仅代表应用内的互动统计。如需查看各品牌的实际销售业绩，请参阅上方第 ',
     importantNoteRef: '1. 品牌销售报表（Sell-Out）',
     importantNoteBody2: ' 部分。',
     colProduct: '商品',
     colStorePrice: '门店价格',
     colStock: '库存',
     colViews: '浏览',
-    colCompares: '对比',
   },
   en: {
     filterTitles: {
@@ -280,7 +290,7 @@ const OWNER_COPY: Record<
     loadError: 'Failed to load dashboard report from device.',
     headerTitle: 'Store Owner Dashboard',
     headerSubtitle:
-      'Product sell-out report by brand, consumer activity analytics, and app satisfaction.',
+      'Manage branches, staff accounts, product sell-out reports, and customer satisfaction.',
     tabToday: 'Daily',
     tabWeek: 'Weekly',
     tabMonth: 'Monthly',
@@ -293,7 +303,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: 'Total Sales Revenue',
     kpiRevenueDesc: 'Product sell-out value for this period',
     kpiTxTitle: 'Total Receipt Transactions',
-    kpiTxPriority: (n) => `${n} Priority Orders`,
     kpiTxRegular: 'Customer shopping receipts',
     kpiTopBrandTitle: 'Top Selling Brand',
     kpiTopBrandUnits: (n) => `${n} units sold`,
@@ -323,11 +332,6 @@ const OWNER_COPY: Record<
     kpiSearchesDesc: 'Keywords searched',
     kpiViewsTitle: 'Product Views',
     kpiViewsDesc: 'Product detail clicks',
-    kpiComparesTitle: 'AI Comparisons',
-    kpiComparesDesc: 'Comparison analyses run',
-    mostComparedTitle: 'Most Compared Products',
-    mostComparedEmpty: 'No product comparison activity in this period yet.',
-    comparedCount: (n) => `Compared ${n}x`,
     zeroSearchTitle: 'Searches With No Matching Products',
     zeroSearchEmpty: 'All customer searches in this period found matching products.',
     searchedCount: (n) => `Searched ${n}x`,
@@ -340,14 +344,13 @@ const OWNER_COPY: Record<
     sec4Title: '4. Product Activity Report',
     importantNoteLabel: 'Important Note:',
     importantNoteBody1:
-      'The most viewed and compared products below reflect in-app consumer interactions. For actual sales figures by brand, see section ',
+      'The most viewed products below reflect in-app consumer interactions. For actual sales figures by brand, see section ',
     importantNoteRef: '1. Brand Sales Report (Sell-Out)',
     importantNoteBody2: ' above.',
     colProduct: 'Product',
     colStorePrice: 'Store Price',
     colStock: 'Stock',
     colViews: 'Views',
-    colCompares: 'Compared',
   },
   pt: {
     filterTitles: {
@@ -360,7 +363,7 @@ const OWNER_COPY: Record<
     loadError: 'Falha ao carregar o relatório do painel a partir do dispositivo.',
     headerTitle: 'Painel do Proprietário da Loja',
     headerSubtitle:
-      'Relatório de vendas (sell-out) por marca, atividade dos clientes e satisfação com a aplicação.',
+      'Gerencie filiais, contas de funcionários, vendas por marca e satisfação dos clientes.',
     tabToday: 'Diário',
     tabWeek: 'Semanal',
     tabMonth: 'Mensal',
@@ -373,7 +376,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: 'Faturação Total de Vendas',
     kpiRevenueDesc: 'Valor de vendas do período',
     kpiTxTitle: 'Total de Transações',
-    kpiTxPriority: (n) => `${n} Pedidos Prioritários`,
     kpiTxRegular: 'Recibos de compras dos clientes',
     kpiTopBrandTitle: 'Marca Mais Vendida',
     kpiTopBrandUnits: (n) => `${n} unidades vendidas`,
@@ -403,11 +405,6 @@ const OWNER_COPY: Record<
     kpiSearchesDesc: 'Termos pesquisados',
     kpiViewsTitle: 'Visualizações de Produtos',
     kpiViewsDesc: 'Cliques nos detalhes',
-    kpiComparesTitle: 'Comparações IA',
-    kpiComparesDesc: 'Análises comparativas efetuadas',
-    mostComparedTitle: 'Produtos Mais Comparados',
-    mostComparedEmpty: 'Ainda sem comparações de produtos neste período.',
-    comparedCount: (n) => `Comparado ${n}x`,
     zeroSearchTitle: 'Pesquisas Sem Resultados',
     zeroSearchEmpty: 'Todas as pesquisas dos clientes encontraram produtos correspondentes.',
     searchedCount: (n) => `Pesquisado ${n}x`,
@@ -420,14 +417,13 @@ const OWNER_COPY: Record<
     sec4Title: '4. Relatório de Atividade dos Produtos',
     importantNoteLabel: 'Nota Importante:',
     importantNoteBody1:
-      'Os dados dos produtos mais vistos e comparados abaixo refletem apenas interações na aplicação. Para dados reais de vendas por marca, consulte a secção ',
+      'Os dados dos produtos mais vistos abaixo refletem apenas interações na aplicação. Para dados reais de vendas por marca, consulte a secção ',
     importantNoteRef: '1. Relatório de Vendas por Marca (Sell-Out)',
     importantNoteBody2: ' acima.',
     colProduct: 'Produto',
     colStorePrice: 'Preço da Loja',
     colStock: 'Stock',
     colViews: 'Vistos',
-    colCompares: 'Comparados',
   },
   ms: {
     filterTitles: {
@@ -440,7 +436,7 @@ const OWNER_COPY: Record<
     loadError: 'Gagal memuatkan laporan papan pemuka daripada peranti.',
     headerTitle: 'Papan Pemuka Pemilik Kedai',
     headerSubtitle:
-      'Laporan jualan (sell-out) produk setiap jenama, aktiviti pelanggan, dan kepuasan aplikasi.',
+      'Urus cawangan, akaun pekerja, laporan jualan setiap jenama dan kepuasan pelanggan.',
     tabToday: 'Harian',
     tabWeek: 'Mingguan',
     tabMonth: 'Bulanan',
@@ -453,7 +449,6 @@ const OWNER_COPY: Record<
     kpiRevenueTitle: 'Jumlah Hasil Jualan',
     kpiRevenueDesc: 'Nilai sell-out produk tempoh ini',
     kpiTxTitle: 'Jumlah Transaksi Resit',
-    kpiTxPriority: (n) => `${n} Pesanan Keutamaan`,
     kpiTxRegular: 'Resit belian pelanggan',
     kpiTopBrandTitle: 'Jenama Terlaris',
     kpiTopBrandUnits: (n) => `${n} unit terjual`,
@@ -483,11 +478,6 @@ const OWNER_COPY: Record<
     kpiSearchesDesc: 'Kata kunci dicari',
     kpiViewsTitle: 'Bilangan Produk Dilihat',
     kpiViewsDesc: 'Klik butiran maklumat',
-    kpiComparesTitle: 'Bilangan Perbandingan AI',
-    kpiComparesDesc: 'Analisis perbandingan dijalankan',
-    mostComparedTitle: 'Produk Paling Kerap Dibandingkan',
-    mostComparedEmpty: 'Belum ada aktiviti perbandingan produk pada tempoh ini.',
-    comparedCount: (n) => `${n}x dibandingkan`,
     zeroSearchTitle: 'Carian yang Tidak Menemui Produk',
     zeroSearchEmpty: 'Semua carian pelanggan pada tempoh ini menemui produk yang sesuai.',
     searchedCount: (n) => `${n}x dicari`,
@@ -500,20 +490,21 @@ const OWNER_COPY: Record<
     sec4Title: '4. Laporan Aktiviti Produk',
     importantNoteLabel: 'Catatan Penting:',
     importantNoteBody1:
-      'Data produk yang paling kerap dilihat dan dibandingkan di bawah merupakan data interaksi penggunaan aplikasi. Untuk data jualan sebenar setiap jenama, lihat bahagian ',
+      'Data produk yang paling kerap dilihat di bawah merupakan data interaksi penggunaan aplikasi. Untuk data jualan sebenar setiap jenama, lihat bahagian ',
     importantNoteRef: '1. Laporan Jualan Jenama (Sell-Out)',
     importantNoteBody2: ' di atas.',
     colProduct: 'Produk',
     colStorePrice: 'Harga Kedai',
     colStock: 'Stok',
     colViews: 'Dilihat',
-    colCompares: 'Dibandingkan',
   },
 };
 
 export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   storeId,
+  store,
   staffToken,
+  onSwitchStore,
 }) => {
   const { language, tr, getCategoryName } = useI18n();
   const copy = OWNER_COPY[language] || OWNER_COPY.id;
@@ -526,12 +517,97 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [expandedBrandKey, setExpandedBrandKey] = useState<string | null>(null);
   const [syncNonce, setSyncNonce] = useState(0);
 
+  // Branch management state
+  const [branches, setBranches] = useState<StorePublicInfo[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
+  const [showBranchForm, setShowBranchForm] = useState(false);
+  const [categories, setCategories] = useState<BusinessCategoryRecord[]>(
+    DEFAULT_BUSINESS_CATEGORIES
+  );
+  const [branchLabel, setBranchLabel] = useState('');
+  const [branchAddress, setBranchAddress] = useState('');
+  const [branchProvince, setBranchProvince] = useState(store?.province || 'DKI Jakarta');
+  const [branchCity, setBranchCity] = useState(store?.city || '');
+  const [branchCategory, setBranchCategory] = useState(
+    store?.businessCategory || DEFAULT_BUSINESS_CATEGORIES[0]?.name || 'Minimarket'
+  );
+  const [branchLat, setBranchLat] = useState('');
+  const [branchLng, setBranchLng] = useState('');
+  const [locatingBranchGps, setLocatingBranchGps] = useState(false);
+  const [creatingBranch, setCreatingBranch] = useState(false);
+  const [branchMsg, setBranchMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Staff accounts management state
+  const [staffAccounts, setStaffAccounts] = useState<StoreStaffAccount[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [showStaffForm, setShowStaffForm] = useState(false);
+  const [staffName, setStaffName] = useState('');
+  const [staffUserId, setStaffUserId] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [staffTargetStoreId, setStaffTargetStoreId] = useState<number>(storeId);
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [deletingStaffId, setDeletingStaffId] = useState<string | null>(null);
+  const [staffMsg, setStaffMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Biaya Aplikasi / Transaksi recap state (Main store + all branches)
+  const [feeConfig, setFeeConfig] = useState<ServiceFeeConfig>(() => normalizeServiceFeeConfig());
+  const [billingRecap, setBillingRecap] = useState<BillingGroupSummary | null>(null);
+  const [loadingBilling, setLoadingBilling] = useState(false);
+  const [settlementNoteInput, setSettlementNoteInput] = useState('');
+  const [confirmingSettlement, setConfirmingSettlement] = useState(false);
+  const [billingNotice, setBillingNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [billingSyncNonce, setBillingSyncNonce] = useState(0);
+
+  const rootStoreId = store?.parentStoreId || store?.id || storeId;
+  const ownedStoreIds = useMemo(() => {
+    const ids = new Set<number>([storeId]);
+    if (store?.id) ids.add(store.id);
+    for (const b of branches) ids.add(b.id);
+    return Array.from(ids);
+  }, [storeId, store?.id, branches]);
+
   useEffect(() => {
+    setStaffTargetStoreId(storeId);
+  }, [storeId]);
+
+  const loadBranchesAndStaff = useCallback(async () => {
+    const ownerUid = store?.ownerUserId || store?.userId || '';
+    if (!rootStoreId) return;
+
+    setLoadingBranches(true);
+    setLoadingStaff(true);
+    try {
+      const [branchList, staffList, catList] = await Promise.all([
+        dataRepository.listOwnerBranches(ownerUid, rootStoreId, staffToken).catch(() => []),
+        dataRepository.listStoreStaffAccounts(rootStoreId, staffToken).catch(() => []),
+        dataRepository.listBusinessCategories().catch(() => DEFAULT_BUSINESS_CATEGORIES),
+      ]);
+      setBranches(branchList);
+      setStaffAccounts(staffList);
+      if (catList.length > 0) setCategories(catList);
+    } finally {
+      setLoadingBranches(false);
+      setLoadingStaff(false);
+    }
+  }, [store?.ownerUserId, store?.userId, rootStoreId, staffToken]);
+
+  useEffect(() => {
+    void loadBranchesAndStaff();
+  }, [loadBranchesAndStaff]);
+
+  // Real-time listeners for orders across main + all branches, service fee config, and billing settlement
+  useEffect(() => {
+    const ownedSet = new Set(ownedStoreIds);
     const onSync = (ev: Event) => {
       const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
-      if (!detail || detail.storeId !== storeId) return;
-      if (detail.topic === 'orders' || detail.topic === 'ratings' || detail.topic === 'products') {
+      if (!detail) return;
+      if (detail.storeId === storeId && (detail.topic === 'orders' || detail.topic === 'ratings' || detail.topic === 'products')) {
         setSyncNonce((n) => n + 1);
+      }
+      if (ownedSet.has(detail.storeId) && detail.topic === 'orders') {
+        setBillingSyncNonce((n) => n + 1);
       }
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
@@ -540,12 +616,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     let unsubProducts: () => void = () => {};
     let unsubReviews: () => void = () => {};
     let unsubActivity: () => void = () => {};
-    if (isFirebaseConfigured && !isTrialStore({ id: storeId })) {
+    let unsubMultiOrders: (() => void) | null = null;
+    let unsubSettlement: (() => void) | null = null;
+    const unsubFee = dataRepository.subscribeServiceFeeConfig((cfg) => {
+      setFeeConfig(cfg);
+      setBillingSyncNonce((n) => n + 1);
+    });
+
+    if (isFirebaseConfigured) {
       const bump = () => setSyncNonce((n) => n + 1);
+      const bumpBilling = () => setBillingSyncNonce((n) => n + 1);
       unsubOrders = subscribeStoreOrdersInFirestore(storeId, bump);
       unsubProducts = subscribeStoreProductsInFirestore(storeId, bump);
       unsubReviews = subscribeStoreReviewsInFirestore(storeId, bump);
       unsubActivity = subscribeStoreActivityInFirestore(storeId, bump);
+      unsubMultiOrders = subscribeMultipleStoreOrdersInFirestore(ownedStoreIds, bumpBilling);
+      unsubSettlement = subscribeBillingSettlementInFirestore(rootStoreId, bumpBilling);
     }
 
     return () => {
@@ -554,8 +640,40 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       unsubProducts();
       unsubReviews();
       unsubActivity();
+      unsubMultiOrders?.();
+      unsubSettlement?.();
+      unsubFee?.();
     };
-  }, [storeId]);
+  }, [storeId, rootStoreId, ownedStoreIds]);
+
+  const loadOwnerBillingRecap = useCallback(async () => {
+    const ownerStoreRef: StorePublicInfo = store || {
+      id: storeId,
+      store_id: storeId,
+      userId: 'owner',
+      name: `Toko #${storeId}`,
+      isActive: true,
+      isRegistered: true,
+      isSubscriptionValid: true,
+      adMode: 'developer',
+      isAdPackageValid: true,
+      blockReason: '',
+    };
+    setLoadingBilling(true);
+    try {
+      const res = await dataRepository.fetchOwnerBillingRecap(ownerStoreRef, branches, staffToken);
+      setFeeConfig(res.config);
+      setBillingRecap(res.recap);
+    } catch {
+      // keep existing recap on transient failure
+    } finally {
+      setLoadingBilling(false);
+    }
+  }, [store, storeId, branches, staffToken]);
+
+  useEffect(() => {
+    void loadOwnerBillingRecap();
+  }, [loadOwnerBillingRecap, billingSyncNonce]);
 
   useEffect(() => {
     let cancelled = false;
@@ -605,15 +723,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 deviceReport.consumerActivity.totalProductViews,
                 serverReport.consumerActivity.totalProductViews
               ),
-              totalComparisons: Math.max(
-                deviceReport.consumerActivity.totalComparisons,
-                serverReport.consumerActivity.totalComparisons
-              ),
-              mostComparedProducts:
-                serverReport.consumerActivity.mostComparedProducts.length >=
-                deviceReport.consumerActivity.mostComparedProducts.length
-                  ? serverReport.consumerActivity.mostComparedProducts
-                  : deviceReport.consumerActivity.mostComparedProducts,
               zeroResultSearches:
                 serverReport.consumerActivity.zeroResultSearches.length >=
                 deviceReport.consumerActivity.zeroResultSearches.length
@@ -649,6 +758,164 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     };
   }, [storeId, filter, customDate, staffToken, syncNonce, tr, copy.loadError]);
 
+  const handleCaptureBranchGps = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setBranchMsg({ type: 'err', text: 'GPS tidak tersedia pada perangkat ini.' });
+      return;
+    }
+    setLocatingBranchGps(true);
+    setBranchMsg(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setBranchLat(pos.coords.latitude.toFixed(6));
+        setBranchLng(pos.coords.longitude.toFixed(6));
+        setLocatingBranchGps(false);
+      },
+      () => {
+        setBranchMsg({
+          type: 'err',
+          text: 'Gagal mengambil lokasi GPS. Silakan isi koordinat manual.',
+        });
+        setLocatingBranchGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 12000 }
+    );
+  };
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!store || !staffToken) return;
+    setBranchMsg(null);
+    const lat = Number(branchLat.replace(',', '.'));
+    const lng = Number(branchLng.replace(',', '.'));
+    if (!branchLabel.trim() || !branchAddress.trim() || !branchCity.trim()) {
+      setBranchMsg({ type: 'err', text: 'Nama cabang, alamat, dan kota wajib diisi.' });
+      return;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      setBranchMsg({ type: 'err', text: 'Koordinat lokasi cabang (Latitude & Longitude) wajib diisi valid.' });
+      return;
+    }
+    setCreatingBranch(true);
+    try {
+      const parentRef = branches.find((b) => !b.isBranch) || store;
+      const newBranch = await dataRepository.createOwnerBranch(parentRef, staffToken, {
+        branchLabel: branchLabel.trim(),
+        address: branchAddress.trim(),
+        province: branchProvince,
+        city: branchCity.trim(),
+        businessCategory: branchCategory,
+        latitude: lat,
+        longitude: lng,
+      });
+      setBranches((prev) => [...prev, newBranch]);
+      setBranchLabel('');
+      setBranchAddress('');
+      setBranchLat('');
+      setBranchLng('');
+      setShowBranchForm(false);
+      setBranchMsg({ type: 'ok', text: `Cabang "${newBranch.name}" berhasil ditambahkan.` });
+    } catch (err: any) {
+      setBranchMsg({ type: 'err', text: err?.message || 'Gagal menambah cabang toko.' });
+    } finally {
+      setCreatingBranch(false);
+    }
+  };
+
+  const handleCreateStaffAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffToken) return;
+    setStaffMsg(null);
+    if (staffName.trim().length < 2 || staffUserId.trim().length < 3 || staffPassword.length < 4) {
+      setStaffMsg({
+        type: 'err',
+        text: 'Nama pegawai (min 2 karakter), User ID (min 3 karakter), dan Password (min 4 karakter) wajib diisi.',
+      });
+      return;
+    }
+    setSavingStaff(true);
+    try {
+      const created = await dataRepository.createStoreStaffAccount(
+        {
+          storeId: staffTargetStoreId || storeId,
+          parentStoreId: store?.parentStoreId || store?.id || storeId,
+          name: staffName.trim(),
+          userId: staffUserId.trim(),
+          password: staffPassword,
+        },
+        staffToken
+      );
+      setStaffAccounts((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+      setStaffName('');
+      setStaffUserId('');
+      setStaffPassword('');
+      setShowStaffForm(false);
+      setStaffMsg({ type: 'ok', text: `Akun pegawai "${created.name}" (${created.userId}) berhasil dibuat.` });
+    } catch (err: any) {
+      setStaffMsg({ type: 'err', text: err?.message || 'Gagal membuat akun pegawai toko.' });
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleDeleteStaffAccount = async (acc: StoreStaffAccount) => {
+    if (!staffToken) return;
+    setDeletingStaffId(acc.id);
+    setStaffMsg(null);
+    try {
+      await dataRepository.deleteStoreStaffAccount(acc.id, staffToken);
+      setStaffAccounts((prev) => prev.filter((s) => s.id !== acc.id));
+      setStaffMsg({ type: 'ok', text: `Akun pegawai "${acc.name}" dihapus.` });
+    } catch (err: any) {
+      setStaffMsg({ type: 'err', text: err?.message || 'Gagal menghapus akun pegawai.' });
+    } finally {
+      setDeletingStaffId(null);
+    }
+  };
+
+  const handleConfirmOwnerSettlement = async () => {
+    if (!billingRecap || confirmingSettlement) return;
+    setConfirmingSettlement(true);
+    setBillingNotice(null);
+    try {
+      const saved = await dataRepository.confirmOwnerBillingSettlement(
+        rootStoreId,
+        storeId,
+        staffToken || 'offline-owner',
+        {
+          totalTransactions: billingRecap.totalTransactions,
+          totalServiceFee: billingRecap.totalServiceFee,
+          totalDeveloperShare: billingRecap.totalDeveloperShare,
+          totalStoreShare: billingRecap.totalStoreShare,
+          settledUntilAt: billingRecap.settlement?.settledUntilAt || '',
+        },
+        settlementNoteInput
+      );
+      setBillingRecap((prev) =>
+        prev
+          ? {
+              ...prev,
+              settlementStatus: saved.status,
+              settlement: saved,
+            }
+          : prev
+      );
+      setSettlementNoteInput('');
+      setBillingNotice({
+        type: 'ok',
+        text: 'Konfirmasi pelunasan dikirim ke Pengembang untuk verifikasi.',
+      });
+      setBillingSyncNonce((n) => n + 1);
+    } catch (err: any) {
+      setBillingNotice({
+        type: 'err',
+        text: err?.message || 'Gagal mengirim konfirmasi pelunasan.',
+      });
+    } finally {
+      setConfirmingSettlement(false);
+    }
+  };
+
   const filteredBrandRows = useMemo(() => {
     const rows = report?.brandSalesReport || [];
     const q = brandQuery.trim().toLowerCase();
@@ -664,16 +931,697 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     filter === 'custom' && customDate ? copy.customDateTitle(customDate) : copy.filterTitles[filter];
 
   return (
-    <div className="space-y-8 pb-8">
+    <div className="space-y-7 pb-12">
+      {/* CABANG TOKO & AKUN PEGAWAI TOKO */}
+      {store && staffToken && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          {/* Panel Cabang Toko */}
+          <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
+                  <GitBranch className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+                    Cabang Toko ({branches.length || 1})
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    Buka cabang baru & pindah kelola stok per cabang
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBranchForm((v) => !v)}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{showBranchForm ? 'Tutup Form' : 'Tambah Cabang'}</span>
+              </button>
+            </div>
+
+            {branchMsg && (
+              <div
+                className={`p-3 rounded-2xl border text-xs font-semibold ${
+                  branchMsg.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {branchMsg.text}
+              </div>
+            )}
+
+            {showBranchForm && (
+              <form
+                onSubmit={handleCreateBranch}
+                className="rounded-2xl bg-[#F0F9FF]/70 border border-sky-200 p-4 space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Nama / Label Cabang
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={branchLabel}
+                      onChange={(e) => setBranchLabel(e.target.value)}
+                      placeholder="Contoh: Cabang Sudirman"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Kategori Usaha
+                    </label>
+                    <select
+                      value={branchCategory}
+                      onChange={(e) => setBranchCategory(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.name}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">Provinsi</label>
+                    <select
+                      value={branchProvince}
+                      onChange={(e) => setBranchProvince(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {INDONESIA_PROVINCES.map((prov) => (
+                        <option key={prov} value={prov}>
+                          {prov}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Kota / Kabupaten
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={branchCity}
+                      onChange={(e) => setBranchCity(e.target.value)}
+                      placeholder="Contoh: Jakarta Selatan"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Alamat Cabang
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={branchAddress}
+                    onChange={(e) => setBranchAddress(e.target.value)}
+                    placeholder="Jl. Raya..."
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#1E293B]">Lokasi GPS Cabang</span>
+                    <button
+                      type="button"
+                      disabled={locatingBranchGps}
+                      onClick={handleCaptureBranchGps}
+                      className="min-h-[36px] px-3 py-1 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {locatingBranchGps ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Crosshair className="w-3.5 h-3.5" />
+                      )}
+                      Ambil Lokasi Saat Ini (GPS)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={branchLat}
+                      onChange={(e) => setBranchLat(e.target.value)}
+                      placeholder="Latitude (-6.200000)"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={branchLng}
+                      onChange={(e) => setBranchLng(e.target.value)}
+                      placeholder="Longitude (106.816666)"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="submit"
+                    disabled={creatingBranch}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {creatingBranch && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Simpan Cabang Baru
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {loadingBranches && branches.length === 0 ? (
+                <p className="text-xs text-[#475569] py-2">Memuat daftar cabang...</p>
+              ) : (
+                (branches.length > 0 ? branches : [store]).map((branch) => {
+                  const isCurrent = branch.id === storeId;
+                  return (
+                    <div
+                      key={branch.id}
+                      className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2.5 ${
+                        isCurrent
+                          ? 'bg-[#E0F2FE]/70 border-sky-300'
+                          : 'bg-[#F8FAFC] border-sky-100'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Building2 className="w-4 h-4 text-[#0284C7] shrink-0" />
+                          <span className="font-display font-extrabold text-sm text-[#1E293B]">
+                            {branch.name}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+                            {branch.isBranch ? 'Cabang' : 'Pusat'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#475569] mt-0.5">
+                          {[branch.city, branch.province, branch.businessCategory]
+                            .filter(Boolean)
+                            .join(' · ') || 'Lokasi toko'}
+                        </p>
+                      </div>
+                      {onSwitchStore && !isCurrent ? (
+                        <button
+                          type="button"
+                          onClick={() => onSwitchStore(branch)}
+                          className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-xs font-bold text-[#0369A1] cursor-pointer"
+                        >
+                          Kelola Cabang Ini
+                        </button>
+                      ) : (
+                        <span className="text-xs font-extrabold text-emerald-700 px-2.5">
+                          Sedang Dibuka
+                        </span>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
+          {/* Panel Akun Pegawai Toko */}
+          <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+                    Akun Pegawai Toko ({staffAccounts.length})
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    Pegawai login melalui portal Konsumen / Toko dan langsung masuk kasir toko
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStaffForm((v) => !v)}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Pegawai'}</span>
+              </button>
+            </div>
+
+            {staffMsg && (
+              <div
+                className={`p-3 rounded-2xl border text-xs font-semibold ${
+                  staffMsg.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {staffMsg.text}
+              </div>
+            )}
+
+            {showStaffForm && (
+              <form
+                onSubmit={handleCreateStaffAccount}
+                className="rounded-2xl bg-[#ECFDF5]/70 border border-emerald-200 p-4 space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Nama Pegawai
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffName}
+                      onChange={(e) => setStaffName(e.target.value)}
+                      placeholder="Contoh: Budi Kasir"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Tugas di Cabang / Toko
+                    </label>
+                    <select
+                      value={staffTargetStoreId}
+                      onChange={(e) => setStaffTargetStoreId(Number(e.target.value))}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {(branches.length > 0 ? branches : [store]).map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      User ID Login Pegawai
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffUserId}
+                      onChange={(e) => setStaffUserId(e.target.value)}
+                      placeholder="Contoh: kasir_budi"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Password Login Pegawai
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Minimal 4 karakter"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingStaff}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Simpan Akun Pegawai
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {loadingStaff && staffAccounts.length === 0 ? (
+                <p className="text-xs text-[#475569] py-2">Memuat daftar pegawai...</p>
+              ) : staffAccounts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-sky-200 bg-[#F8FAFC] p-4 text-xs text-[#475569]">
+                  Belum ada akun pegawai tambahan. Anda bisa menambahkan kasir/pegawai toko dengan
+                  tombol <strong>Tambah Pegawai</strong> di atas.
+                </div>
+              ) : (
+                staffAccounts.map((acc) => {
+                  const targetBranch =
+                    branches.find((b) => b.id === acc.storeId)?.name || store.name;
+                  return (
+                    <div
+                      key={acc.id}
+                      className="rounded-2xl border border-sky-100 bg-[#F8FAFC] p-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-display font-bold text-sm text-[#1E293B]">
+                          {acc.name}
+                        </p>
+                        <p className="text-xs text-[#475569]">
+                          User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
+                          {targetBranch}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingStaffId === acc.id}
+                        onClick={() => handleDeleteStaffAccount(acc)}
+                        className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Hapus
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* BIAYA APLIKASI / TRANSAKSI (TOKO UTAMA + SELURUH CABANG) */}
+      <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#E0F2FE] to-[#FEF3C7] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
+              <Wallet className="w-5 h-5" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
+                  Biaya Aplikasi / Transaksi
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+                  {billingRecap
+                    ? `${billingRecap.branches.length} Lokasi (Utama + Cabang)`
+                    : `${Math.max(1, branches.length)} Lokasi`}
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
+                Rekap transaksi masuk (Cash, Bank & E-Wallet) sebesar{' '}
+                <strong>{formatRupiah(feeConfig.totalFee)}/transaksi</strong> (Pengembang{' '}
+                {formatRupiah(feeConfig.developerShare)} + Keuntungan Toko{' '}
+                {formatRupiah(feeConfig.storeShare)}).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={loadingBilling}
+            onClick={() => void loadOwnerBillingRecap()}
+            className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingBilling ? 'animate-spin' : ''}`} />
+            <span>Segarkan Tagihan</span>
+          </button>
+        </div>
+
+        {/* Batas Maksimal Keterlambatan 30 Hari */}
+        {billingRecap && (
+          <div
+            className={`rounded-2xl border p-4 space-y-2 ${
+              billingRecap.dueStatus === 'overdue'
+                ? 'bg-rose-50 border-rose-300 text-rose-950'
+                : billingRecap.dueStatus === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : billingRecap.totalTransactions === 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-[#F0F9FF] border-sky-200 text-[#1E293B]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-display text-sm font-extrabold">
+                {billingRecap.dueStatus === 'overdue' ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                ) : billingRecap.dueStatus === 'warning' ? (
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span>
+                  {billingRecap.dueStatus === 'overdue'
+                    ? `Peringatan: Melewati Batas ${billingRecap.maxLateDays} Hari (${billingRecap.daysElapsed} hari berjalan)`
+                    : billingRecap.dueStatus === 'warning'
+                      ? `Mendekati Batas ${billingRecap.maxLateDays} Hari (Sisa ${billingRecap.daysRemaining} hari lagi)`
+                      : billingRecap.totalTransactions === 0
+                        ? 'Tidak ada tagihan biaya aplikasi berjalan'
+                        : `Batas Maksimal Pelunasan ${billingRecap.maxLateDays} Hari (${billingRecap.daysElapsed} / ${billingRecap.maxLateDays} hari · Sisa ${billingRecap.daysRemaining} hari)`}
+                </span>
+              </div>
+
+              {billingRecap.oldestUnpaidAt && (
+                <span className="text-xs font-mono font-semibold opacity-80">
+                  Periode:{' '}
+                  {new Date(billingRecap.oldestUnpaidAt).toLocaleDateString('id-ID', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                  {billingRecap.latestUnpaidAt &&
+                  billingRecap.latestUnpaidAt !== billingRecap.oldestUnpaidAt
+                    ? ` – ${new Date(billingRecap.latestUnpaidAt).toLocaleDateString('id-ID', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}`
+                    : ''}
+                </span>
+              )}
+            </div>
+
+            {billingRecap.totalTransactions > 0 && (
+              <div className="w-full h-2.5 rounded-full bg-white/80 border border-black/10 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    billingRecap.dueStatus === 'overdue'
+                      ? 'bg-rose-500'
+                      : billingRecap.dueStatus === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-sky-500'
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (billingRecap.daysElapsed / Math.max(1, billingRecap.maxLateDays)) * 100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {billingNotice && (
+          <div
+            className={`p-3 rounded-2xl border text-xs sm:text-sm font-semibold ${
+              billingNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {billingNotice.text}
+          </div>
+        )}
+
+        {billingRecap && (
+          <>
+            {/* 4 KPI Rekap Biaya Aplikasi */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
+                  <span>Total Transaksi Order</span>
+                  <Receipt className="w-4 h-4 text-[#0284C7]" />
+                </div>
+                <p className="font-mono text-2xl font-extrabold text-[#1E293B] tabular-nums">
+                  {billingRecap.totalTransactions}
+                </p>
+                <p className="text-[11px] text-[#475569]">
+                  Cash: <strong>{billingRecap.cashCount}</strong> · Bank:{' '}
+                  <strong>{billingRecap.bankCount}</strong> · E-Wallet:{' '}
+                  <strong>{billingRecap.ewalletCount}</strong>
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#0369A1]">
+                  <span>Total Biaya Aplikasi</span>
+                  <CreditCard className="w-4 h-4 text-[#0284C7]" />
+                </div>
+                <p className="font-mono text-2xl font-extrabold text-[#0369A1] tabular-nums">
+                  {formatRupiah(billingRecap.totalServiceFee)}
+                </p>
+                <p className="text-[11px] text-[#475569]">
+                  {formatRupiah(feeConfig.totalFee)} × {billingRecap.totalTransactions} transaksi
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#FFFDF5] border border-amber-200 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#92400E]">
+                  <span>Bagian Pengembang</span>
+                  <Banknote className="w-4 h-4 text-amber-600" />
+                </div>
+                <p className="font-mono text-2xl font-extrabold text-[#92400E] tabular-nums">
+                  {formatRupiah(billingRecap.totalDeveloperShare)}
+                </p>
+                <p className="text-[11px] text-[#78350F]">
+                  {formatRupiah(feeConfig.developerShare)} / transaksi
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-4 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-emerald-800">
+                  <span>Keuntungan / Insentif Toko</span>
+                  <Award className="w-4 h-4 text-emerald-600" />
+                </div>
+                <p className="font-mono text-2xl font-extrabold text-emerald-800 tabular-nums">
+                  {formatRupiah(billingRecap.totalStoreShare)}
+                </p>
+                <p className="text-[11px] text-emerald-700">
+                  {formatRupiah(feeConfig.storeShare)} / transaksi
+                </p>
+              </div>
+            </div>
+
+            {/* Rincian Per Lokasi (Toko Utama + Seluruh Cabang) */}
+            {billingRecap.branches.length > 0 && (
+              <div className="overflow-x-auto rounded-2xl border border-sky-200">
+                <table className="w-full min-w-[700px] text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="bg-[#F0F9FF] border-b border-sky-200 text-xs font-bold text-[#1E293B]">
+                      <th className="py-2.5 px-3.5">Lokasi Toko / Cabang</th>
+                      <th className="py-2.5 px-3 text-right">Cash</th>
+                      <th className="py-2.5 px-3 text-right">Bank</th>
+                      <th className="py-2.5 px-3 text-right">E-Wallet</th>
+                      <th className="py-2.5 px-3 text-right">Total Tx</th>
+                      <th className="py-2.5 px-3.5 text-right">Biaya Aplikasi</th>
+                      <th className="py-2.5 px-3.5 text-right">Bagian Pengembang</th>
+                      <th className="py-2.5 px-3.5 text-right">Bagian Toko</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-sky-100">
+                    {billingRecap.branches.map((br) => (
+                      <tr key={br.storeId} className="hover:bg-[#F8FAFC]">
+                        <td className="py-2.5 px-3.5 font-semibold text-[#1E293B]">
+                          <span>{br.storeName}</span>
+                          <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-600">
+                            {br.isBranch ? 'Cabang' : 'Utama'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {br.cashCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {br.bankCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {br.ewalletCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#1E293B]">
+                          {br.totalTransactions}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono font-bold tabular-nums text-[#0369A1]">
+                          {formatRupiah(br.totalServiceFee)}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono font-semibold tabular-nums text-[#92400E]">
+                          {formatRupiah(br.totalDeveloperShare)}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono font-semibold tabular-nums text-emerald-700">
+                          {formatRupiah(br.totalStoreShare)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* Status & Konfirmasi Pelunasan Owner */}
+            <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              {billingRecap.settlementStatus === 'pending_verification' ? (
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-extrabold">
+                    <Clock className="w-3.5 h-3.5" />
+                    Menunggu Verifikasi Pelunasan oleh Pengembang
+                  </span>
+                  <p className="text-xs text-[#475569]">
+                    Dikonfirmasi pada{' '}
+                    {billingRecap.settlement?.confirmedAt
+                      ? new Date(billingRecap.settlement.confirmedAt).toLocaleString('id-ID')
+                      : '-'}
+                    {billingRecap.settlement?.ownerNote
+                      ? ` · Catatan: "${billingRecap.settlement.ownerNote}"`
+                      : ''}
+                  </p>
+                </div>
+              ) : billingRecap.totalTransactions === 0 ? (
+                <div className="space-y-0.5">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Lunas · Belum Ada Tagihan Baru
+                  </span>
+                  {billingRecap.settlement?.verifiedAt && (
+                    <p className="text-xs text-[#475569]">
+                      Terakhir diverifikasi Pengembang pada{' '}
+                      {new Date(billingRecap.settlement.verifiedAt).toLocaleString('id-ID')}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex-1 space-y-1">
+                    <p className="text-xs font-bold text-[#1E293B]">
+                      Pelunasan Bagian Pengembang ({formatRupiah(billingRecap.totalDeveloperShare)})
+                    </p>
+                    <input
+                      type="text"
+                      value={settlementNoteInput}
+                      onChange={(e) => setSettlementNoteInput(e.target.value)}
+                      placeholder="Catatan transfer / referensi pelunasan (opsional)..."
+                      maxLength={250}
+                      className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm text-[#1E293B]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={confirmingSettlement}
+                    onClick={() => void handleConfirmOwnerSettlement()}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shrink-0 btn-pastel-spring"
+                  >
+                    {confirmingSettlement ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>Konfirmasi Pelunasan</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
       {/* Filter Header (Harian / Mingguan / Bulanan / Tanggal Pilihan) */}
       <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
         <div>
           <h2 className="font-display text-xl font-extrabold text-[#1E293B]">
             {copy.headerTitle}
           </h2>
-          <p className="text-sm text-[#475569]">
-            {copy.headerSubtitle}
-          </p>
+          <p className="text-sm text-[#475569]">{copy.headerSubtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -754,7 +1702,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </label>
             </div>
 
-            {/* 4-Column Brand Sell-Out KPI Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 2xl:gap-5">
               <div className="bg-white/95 rounded-3xl border border-emerald-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
                 <div className="flex items-center justify-between text-[#475569] mb-2">
@@ -786,11 +1733,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <p className="font-mono text-3xl font-bold text-[#1E293B] tabular-nums">
                   {report.brandSalesSummary.totalTransactions}
                 </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  {report.brandSalesSummary.totalPriorityOrders > 0
-                    ? copy.kpiTxPriority(report.brandSalesSummary.totalPriorityOrders)
-                    : copy.kpiTxRegular}
-                </p>
+                <p className="text-xs text-slate-500 mt-1">{copy.kpiTxRegular}</p>
               </div>
 
               <div className="bg-[#FFFDF5] rounded-3xl border border-[#FDE68A] p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
@@ -809,7 +1752,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
             </div>
 
-            {/* Brand Sell-Out Table */}
             <div className="bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
               {filteredBrandRows.length === 0 ? (
                 <div className="p-8 sm:p-10 text-center space-y-2">
@@ -947,13 +1889,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           </section>
 
-          {/* 2. AKTIVITAS KONSUMEN - KPI GRID */}
+          {/* 2. AKTIVITAS KONSUMEN - 3 KPI CARDS */}
           <section className="space-y-4">
             <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
               {copy.sec2Title}
             </h3>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 2xl:gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 2xl:gap-5">
               <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
                 <div className="flex items-center justify-between text-[#475569] mb-2">
                   <span className="text-xs font-semibold">{copy.kpiSessionsTitle}</span>
@@ -986,78 +1928,32 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{copy.kpiViewsDesc}</p>
               </div>
-
-              <div className="bg-white/95 rounded-3xl border border-amber-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <div className="flex items-center justify-between text-[#475569] mb-2">
-                  <span className="text-xs font-semibold">{copy.kpiComparesTitle}</span>
-                  <GitCompare className="w-4 h-4 text-amber-600" />
-                </div>
-                <p className="font-mono text-3xl font-bold text-[#1E293B] tabular-nums">
-                  {report.consumerActivity.totalComparisons}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">{copy.kpiComparesDesc}</p>
-              </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Most Compared Products */}
-              <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <h4 className="font-display font-bold text-[#1E293B] mb-3 flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-[#0284C7]" />
-                  {copy.mostComparedTitle}
-                </h4>
-                {report.consumerActivity.mostComparedProducts.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-4">
-                    {copy.mostComparedEmpty}
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-sky-100">
-                    {report.consumerActivity.mostComparedProducts.map((item) => (
-                      <li
-                        key={item.productId}
-                        className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-semibold text-[#1E293B] break-words">{item.name}</p>
-                          <p className="text-xs text-slate-500">{item.brand}</p>
-                        </div>
-                        <span className="font-mono font-bold text-[#0369A1] tabular-nums shrink-0">
-                          {copy.comparedCount(item.compareCount)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Zero-Result Searches */}
-              <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <h4 className="font-display font-bold text-[#1E293B] mb-3 flex items-center gap-2">
-                  <Search className="w-4 h-4 text-amber-600" />
-                  {copy.zeroSearchTitle}
-                </h4>
-                {report.consumerActivity.zeroResultSearches.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-4">
-                    {copy.zeroSearchEmpty}
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-sky-100">
-                    {report.consumerActivity.zeroResultSearches.map((item, idx) => (
-                      <li
-                        key={idx}
-                        className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <span className="font-medium text-[#1E293B] break-words">
-                          &ldquo;{item.queryText}&rdquo;
-                        </span>
-                        <span className="font-mono text-xs text-amber-800 font-semibold tabular-nums shrink-0">
-                          {copy.searchedCount(item.searchCount)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+            <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+              <h4 className="font-display font-bold text-[#1E293B] mb-3 flex items-center gap-2">
+                <Search className="w-4 h-4 text-amber-600" />
+                {copy.zeroSearchTitle}
+              </h4>
+              {report.consumerActivity.zeroResultSearches.length === 0 ? (
+                <p className="text-sm text-slate-500 py-2">{copy.zeroSearchEmpty}</p>
+              ) : (
+                <ul className="divide-y divide-sky-100">
+                  {report.consumerActivity.zeroResultSearches.map((item, idx) => (
+                    <li
+                      key={idx}
+                      className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                    >
+                      <span className="font-medium text-[#1E293B] break-words">
+                        &ldquo;{item.queryText}&rdquo;
+                      </span>
+                      <span className="font-mono text-xs text-amber-800 font-semibold tabular-nums shrink-0">
+                        {copy.searchedCount(item.searchCount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </section>
 
@@ -1130,13 +2026,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           </section>
 
-          {/* 4. LAPORAN PRODUK */}
+          {/* 4. LAPORAN AKTIVITAS PRODUK */}
           <section className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                {copy.sec4Title}
-              </h3>
-            </div>
+            <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
+              {copy.sec4Title}
+            </h3>
 
             <div className="bg-[#F0F9FF] border border-sky-200 rounded-2xl p-4 flex items-start gap-2.5 text-sm text-[#1E293B]">
               <Info className="w-5 h-5 text-[#0284C7] shrink-0 mt-0.5" />
@@ -1149,7 +2043,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] text-left border-collapse text-sm">
+                <table className="w-full min-w-[600px] text-left border-collapse text-sm">
                   <thead>
                     <tr className="bg-[#F0F9FF] border-b border-sky-200 text-xs font-semibold text-[#1E293B]">
                       <th className="py-3 px-4">{copy.colProduct}</th>
@@ -1157,7 +2051,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <th className="py-3 px-4 text-right">{copy.colStorePrice}</th>
                       <th className="py-3 px-4 text-right">{copy.colStock}</th>
                       <th className="py-3 px-4 text-right">{copy.colViews}</th>
-                      <th className="py-3 px-4 text-right">{copy.colCompares}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-sky-100">
@@ -1168,7 +2061,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           <p className="text-xs text-slate-500">{row.brand}</p>
                         </td>
                         <td className="py-3 px-4 text-[#475569]">
-                          {getCategoryName(row.categorySlug, CATEGORY_MAP[row.categorySlug]?.name || row.categorySlug)}
+                          {getCategoryName(
+                            row.categorySlug,
+                            CATEGORY_MAP[row.categorySlug]?.name || row.categorySlug
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-medium tabular-nums text-[#1E293B]">
                           {formatRupiah(row.storePrice)}
@@ -1178,9 +2074,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums text-sky-700">
                           {row.viewCount}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums text-emerald-700">
-                          {row.compareCount}
                         </td>
                       </tr>
                     ))}

@@ -3,7 +3,7 @@ import { ArrowRight, Download, ShieldAlert, Sparkles } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppVersionInfoDoc } from '../services/firestoreSync';
 import { isSafeApkDownloadUrl } from '../services/firestoreSync';
-import { LoginBabyFaceIcon } from './MockupIcons';
+import { DuluinLogoMark } from './MockupIcons';
 
 interface AppUpdateModalProps {
   open: boolean;
@@ -17,7 +17,7 @@ const UPDATE_LABELS = {
   id: {
     forceBadge: 'Update Wajib',
     forceTitle: 'Pembaruan Aplikasi Wajib',
-    apkSubtitle: 'Smart Baby Assistant · Paket APK Terbaru',
+    apkSubtitle: 'Duluin · Paket APK Terbaru',
     deviceVer: 'Versi Perangkat',
     latestVer: 'Versi Terbaru',
     defaultNotes: 'Peningkatan performa, stabilitas sinkronisasi multi-perangkat, dan perbaikan bug.',
@@ -26,7 +26,7 @@ const UPDATE_LABELS = {
   zh: {
     forceBadge: '强制更新',
     forceTitle: '需安装重要应用更新',
-    apkSubtitle: 'Smart Baby Assistant · 最新 APK 安装包',
+    apkSubtitle: 'Duluin · 最新 APK 安装包',
     deviceVer: '当前设备版本',
     latestVer: '最新版本',
     defaultNotes: '性能优化、多设备同步稳定性提升及问题修复。',
@@ -35,7 +35,7 @@ const UPDATE_LABELS = {
   en: {
     forceBadge: 'Mandatory Update',
     forceTitle: 'Required App Update',
-    apkSubtitle: 'Smart Baby Assistant · Latest APK Package',
+    apkSubtitle: 'Duluin · Latest APK Package',
     deviceVer: 'Device Version',
     latestVer: 'Latest Version',
     defaultNotes: 'Performance improvements, multi-device sync stability, and bug fixes.',
@@ -44,7 +44,7 @@ const UPDATE_LABELS = {
   pt: {
     forceBadge: 'Atualização Obrigatória',
     forceTitle: 'Atualização Obrigatória da App',
-    apkSubtitle: 'Smart Baby Assistant · Pacote APK Mais Recente',
+    apkSubtitle: 'Duluin · Pacote APK Mais Recente',
     deviceVer: 'Versão no Dispositivo',
     latestVer: 'Versão Mais Recente',
     defaultNotes: 'Melhorias de desempenho, estabilidade de sincronização e correções.',
@@ -53,7 +53,7 @@ const UPDATE_LABELS = {
   ms: {
     forceBadge: 'Kemas Kini Wajib',
     forceTitle: 'Kemas Kini Aplikasi Wajib',
-    apkSubtitle: 'Smart Baby Assistant · Pakej APK Terkini',
+    apkSubtitle: 'Duluin · Pakej APK Terkini',
     deviceVer: 'Versi Peranti',
     latestVer: 'Versi Terkini',
     defaultNotes: 'Peningkatan prestasi, kestabilan penyegerakan berbilang peranti dan pembaikan pepijat.',
@@ -85,9 +85,9 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
       aria-labelledby="app-update-modal-title"
     >
       <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto bg-white rounded-3xl border border-sky-200 shadow-[0_24px_54px_rgba(148,163,184,0.32)] animate-pastel-enter">
-        <div className="relative bg-gradient-to-br from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] px-5 sm:px-6 pt-6 pb-6 text-[#1E293B] text-center border-b border-sky-200">
-          <div className="mx-auto mb-3 w-16 h-16 rounded-2xl bg-white/90 border border-sky-200 flex items-center justify-center shadow-sm animate-mascot-nod">
-            <LoginBabyFaceIcon className="w-12 h-12 drop-shadow-xs" />
+        <div className="relative bg-gradient-to-br from-[#E0F2FE] via-[#ECFDF5] to-[#F8FAFC] px-5 sm:px-6 pt-6 pb-6 text-[#0F172A] text-center border-b border-sky-200">
+          <div className="mx-auto mb-3 w-16 h-16 rounded-2xl bg-white/95 border border-sky-200 flex items-center justify-center shadow-sm">
+            <DuluinLogoMark className="w-12 h-12" />
           </div>
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] text-[11px] font-extrabold tracking-wide uppercase mb-2 shadow-xs">
@@ -106,7 +106,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
           <h2
             id="app-update-modal-title"
-            className="font-display text-xl sm:text-2xl font-extrabold text-[#1E293B] leading-snug"
+            className="font-display text-xl sm:text-2xl font-extrabold text-[#0F172A] leading-snug"
           >
             {versionInfo.force_update
               ? ui.forceTitle
@@ -121,7 +121,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               <span className="block text-[10px] font-bold uppercase tracking-wider text-[#475569]">
                 {ui.deviceVer}
               </span>
-              <span className="block text-sm font-extrabold text-[#1E293B] tabular-nums">
+              <span className="block text-sm font-extrabold text-[#0F172A] tabular-nums">
                 v{currentVersion}{' '}
                 <span className="text-[11px] font-semibold text-[#475569]">
                   (#{currentVersionCode})
@@ -147,7 +147,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
           </div>
 
           <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200/80 p-4 space-y-1.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#1E293B]">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-[#0F172A]">
               {t('update.notesTitle')}
             </p>
             <p className="text-sm text-[#475569] leading-relaxed whitespace-pre-line max-h-40 overflow-y-auto">
@@ -167,7 +167,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 href={safeDownloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 min-h-[48px] px-5 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(125,211,252,0.35)] btn-pastel-spring"
+                className="flex-1 min-h-[48px] px-5 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(125,211,252,0.35)] btn-pastel-spring"
               >
                 <Download className="w-4 h-4 shrink-0" />
                 <span>{t('update.updateBtn')}</span>
@@ -187,7 +187,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               <button
                 type="button"
                 onClick={onDismissLater}
-                className="sm:w-32 min-h-[48px] px-5 py-3 rounded-full border border-sky-200 bg-white hover:bg-sky-50 text-[#1E293B] font-display font-bold text-sm inline-flex items-center justify-center cursor-pointer btn-pastel-spring"
+                className="sm:w-32 min-h-[48px] px-5 py-3 rounded-full border border-sky-200 bg-white hover:bg-sky-50 text-[#0F172A] font-display font-bold text-sm inline-flex items-center justify-center cursor-pointer btn-pastel-spring"
               >
                 {t('update.laterBtn')}
               </button>

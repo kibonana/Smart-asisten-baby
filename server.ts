@@ -5,22 +5,20 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
-  classifyProductTierWithAI,
-  compareProductsWithAI,
-  lookupProductInfoWithAI,
-} from './server/ai.ts';
-import {
-  activateStoreAdPlan,
-  assignDeveloperAdMode,
   BANNER_UPLOAD_DIR,
+  buildBillingRecapGroups,
+  bulkUpsertProducts,
+  createBranchStore,
+  createBusinessCategory,
   createPaymentIntentRecord,
   createProduct,
+  createStoreStaffAccount,
   deleteAdBannerSlot,
-  deleteAdBrandCampaign,
   deleteAdVideoSlot,
+  deleteBusinessCategory,
   deleteProduct,
   deleteStorePermanently,
-  expireStoreSubscriptionNow,
+  deleteStoreStaffAccount,
   exportDeveloperStoreBackupRows,
   getAllProducts,
   getDashboardReport,
@@ -31,7 +29,7 @@ import {
   getPaymentIntentSecret,
   getProductById,
   getProductsByCategory,
-  getProductsByIds,
+  getServiceFeeConfig,
   getStoreById,
   getStoreCustomBackground,
   getStorePaymentSettings,
@@ -39,46 +37,50 @@ import {
   hasSessionRated,
   initDatabase,
   listAdBanners,
-  listAdBrandCampaigns,
   listAdVideos,
   listAllStoresForAdmin,
+  listBusinessCategories,
+  listOwnerBranches,
   listPublicStores,
   listStoreOrdersByStatus,
+  listStoreStaffAccounts,
   logActivity,
-  logComparisonHistory,
   logSearchHistory,
   markStoreOrderPrinted,
-  normalizeAdPackageMonths,
-  purgeExpiredAds,
   recordStoreSale,
-  registerStoreWithPlan,
-  renewStoreSubscription,
+  registerConsumer,
+  registerFreeStore,
   reprovisionStoreFromDeviceIfAbsent,
   resolveSafeBannerPath,
   resolveSafeVideoPath,
   restoreDeveloperStoreRows,
   restoreSingleStoreBackupIfAbsent,
   saveCustomerRating,
+  saveServiceFeeConfig,
   searchProducts,
   setStoreActiveStatus,
   setStoreCustomBackground,
   settleOnlinePaymentRecord,
+  updateAdBannerTargeting,
+  updateAdVideoTargeting,
   updateDeveloperState,
   updateProduct,
   updateProductInventory,
   updateStoreDetails,
   updateStoreStaffPassword,
   upsertAdBanner,
-  upsertAdBrandCampaign,
   upsertAdVideo,
+  upsertBillingSettlement,
   upsertStorePaymentSettings,
+  verifyConsumerLogin,
   verifyDeveloperPassword,
   verifyStoreOwnerLogin,
   verifyStoreStaffLogin,
-  verifyTrialAccountLogin,
+  verifyUniversalLogin,
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
 import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
+import { normalizeServiceFeeConfig, resolveOrderServiceFeeBreakdown } from './src/constants/categories.ts';
 import { normalizeAdBrandKey } from './src/utils/adBrandUtils.ts';
 import type {
   CategorySlug,
@@ -87,51 +89,25 @@ import type {
   OrderPaymentStatus,
   OrderStatus,
   PaymentMethodId,
-  PriceTier,
-  ProductRecord,
   ReportDateFilter,
   StorePaymentSettings,
-  SubscriptionPlanId,
 } from './src/types.ts';
 
 dotenv.config();
 
 initDatabase();
-setInterval(() => {
-  try {
-    purgeExpiredAds();
-  } catch {
-    // ignore background ad expiry cleanup errors
-  }
-}, 60 * 60 * 1000);
 
 const PORT = 3000;
 const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() || getOrCreateSessionSecret();
 
-const VALID_CATEGORIES = new Set<CategorySlug>([
-  'susu-bayi',
-  'popok',
-  'skincare-bayi',
-  'botol-susu',
-  'dot-bayi',
-  'perlengkapan-makan',
-  'perlengkapan-ibu-bayi',
-  'perlengkapan-jalan-bayi',
-]);
+const CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
 
-const VALID_PLANS = new Set<SubscriptionPlanId>(['3_months', '6_months', '12_months']);
-
-const CATEGORY_LABELS: Record<CategorySlug, string> = {
-  'susu-bayi': 'Susu Bayi',
-  popok: 'Popok',
-  'skincare-bayi': 'Skincare Bayi',
-  'botol-susu': 'Botol Susu',
-  'dot-bayi': 'Dot Bayi',
-  'perlengkapan-makan': 'Perlengkapan Makan Bayi',
-  'perlengkapan-ibu-bayi': 'Perlengkapan Ibu dan Bayi',
-  'perlengkapan-jalan-bayi': 'Perlengkapan Jalan Bayi',
-};
+function normalizeCategorySlugInput(raw: unknown): CategorySlug {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean && CATEGORY_SLUG_REGEX.test(clean)) return clean;
+  return 'umum';
+}
 
 interface StaffRequest extends Request {
   staffStoreId?: number;
@@ -259,81 +235,13 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
     return;
   }
   const store = getStoreById(Number(data.storeId));
-  if (!store || !store.isSubscriptionValid) {
+  if (!store || !store.isActive) {
     res.status(403).json({
-      error: store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+      error: store?.blockReason || 'Akses toko saat ini sedang tidak aktif.',
     });
     return;
   }
   req.staffStoreId = store.id;
-  next();
-}
-
-function requireStaffOrFirestoreAiAuth(
-  req: StaffRequest,
-  res: Response,
-  next: NextFunction
-): void {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) {
-    res.status(401).json({ error: 'Sesi pegawai tidak ditemukan. Silakan masuk terlebih dahulu.' });
-    return;
-  }
-
-  const data = verifyToken(token);
-  if (
-    data &&
-    (data.role === 'staff' || data.role === 'owner') &&
-    Number.isInteger(data.storeId)
-  ) {
-    const store = getStoreById(Number(data.storeId));
-    if (!store || !store.isSubscriptionValid) {
-      res.status(403).json({
-        error: store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
-      });
-      return;
-    }
-    req.staffStoreId = store.id;
-    next();
-    return;
-  }
-
-  const isCloudOrTrialSession =
-    token.startsWith('firestore-staff-') ||
-    token.startsWith('firestore-owner-') ||
-    token === 'offline-staff' ||
-    token === 'offline-owner' ||
-    token === 'offline-trial' ||
-    token === 'trial-token';
-
-  if (!isCloudOrTrialSession) {
-    res.status(401).json({ error: 'Sesi pegawai telah berakhir. Silakan masuk kembali.' });
-    return;
-  }
-
-  const rawStoreId = Number(req.body?.storeId ?? req.body?.store_id);
-  const resolvedStoreId =
-    Number.isInteger(rawStoreId) && rawStoreId > 0
-      ? rawStoreId
-      : token === 'offline-trial' || token === 'trial-token'
-        ? 999901
-        : 0;
-
-  if (!resolvedStoreId) {
-    res.status(400).json({ error: 'ID toko tidak valid untuk permintaan AI.' });
-    return;
-  }
-
-  const store = getStoreById(resolvedStoreId);
-  if (store && !store.isSubscriptionValid) {
-    res.status(403).json({
-      error: store.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
-    });
-    return;
-  }
-
-  req.staffStoreId = resolvedStoreId;
   next();
 }
 
@@ -344,20 +252,16 @@ function requireOwnerAuth(req: OwnerRequest, res: Response, next: NextFunction):
     return;
   }
   const data = verifyToken(header.slice(7).trim());
-  if (!data || data.isTrial || data.role !== 'owner' || !Number.isInteger(data.storeId)) {
+  if (!data || data.role !== 'owner' || !Number.isInteger(data.storeId)) {
     res.status(403).json({
-      error: data?.isTrial
-        ? 'Fitur ubah password pegawai terkunci pada mode Trial Account.'
-        : 'Hanya akun Menu Owner toko yang diizinkan mengubah password login pegawai.',
+      error: 'Hanya akun Owner toko yang diizinkan mengakses pengaturan ini.',
     });
     return;
   }
   const store = getStoreById(Number(data.storeId));
-  if (!store || !store.isSubscriptionValid || store.isTrial) {
+  if (!store || !store.isActive) {
     res.status(403).json({
-      error: store?.isTrial
-        ? 'Password Trial Account tidak dapat diubah.'
-        : store?.blockReason || 'Akses toko saat ini tidak aktif atau paket telah habis.',
+      error: store?.blockReason || 'Akses toko saat ini sedang tidak aktif.',
     });
     return;
   }
@@ -372,11 +276,9 @@ function requireDevAuth(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   const data = verifyToken(header.slice(7).trim());
-  if (!data || data.isTrial || data.role !== 'developer') {
+  if (!data || data.role !== 'developer') {
     res.status(403).json({
-      error: data?.isTrial
-        ? 'Fitur Pengembang diblokir pada mode Trial Account.'
-        : 'Sesi Pengembang telah berakhir. Silakan masuk kembali.',
+      error: 'Sesi Pengembang telah berakhir. Silakan masuk kembali.',
     });
     return;
   }
@@ -394,11 +296,43 @@ function validateStoreForConsumer(rawStoreId: unknown, res: Response): number | 
     res.status(404).json({ error: 'Toko tidak ditemukan.' });
     return null;
   }
-  if (!store.isSubscriptionValid) {
-    res.status(403).json({ error: store.blockReason });
+  if (!store.isActive) {
+    res.status(403).json({ error: store.blockReason || 'Toko sedang tidak aktif.' });
     return null;
   }
   return store.id;
+}
+
+function parseAdTargetingInput(raw: any): {
+  brandName: string;
+  brandKey: string;
+  targetCategory: string;
+  targetProvince: string;
+  targetCity: string;
+  targetStoreIds: number[];
+} {
+  const brandName = String(raw?.brandName || '').trim().slice(0, 80);
+  const brandKey = normalizeAdBrandKey(typeof raw?.brandKey === 'string' ? raw.brandKey : '', brandName);
+  const targetCategory = String(raw?.targetCategory || '').trim().slice(0, 100);
+  const targetProvince = String(raw?.targetProvince || '').trim().slice(0, 100);
+  const targetCity = String(raw?.targetCity || '').trim().slice(0, 100);
+  const targetStoreIds = Array.isArray(raw?.targetStoreIds)
+    ? Array.from(
+        new Set<number>(
+          (raw.targetStoreIds as unknown[])
+            .map((x: unknown) => Number(x))
+            .filter((n: number): n is number => Number.isInteger(n) && n > 0)
+        )
+      )
+    : [];
+  return {
+    brandName,
+    brandKey,
+    targetCategory,
+    targetProvince,
+    targetCity,
+    targetStoreIds,
+  };
 }
 
 async function startServer() {
@@ -444,16 +378,14 @@ async function startServer() {
     exists: boolean;
     isActive: boolean;
     name: string;
-    isTrial?: boolean;
     blockReason?: string;
   }> {
     const localStore = getStoreById(storeId);
     if (localStore) {
       return {
         exists: true,
-        isActive: Boolean(localStore.isSubscriptionValid),
+        isActive: Boolean(localStore.isActive),
         name: localStore.name,
-        isTrial: localStore.isTrial,
         blockReason: localStore.blockReason,
       };
     }
@@ -461,9 +393,8 @@ async function startServer() {
     if (fsStore && Number(fsStore.store_id) === storeId) {
       return {
         exists: true,
-        isActive: Boolean(fsStore.isActive) && Boolean(fsStore.isSubscriptionValid),
+        isActive: Boolean(fsStore.isActive),
         name: String(fsStore.name || `Toko #${storeId}`),
-        isTrial: false,
         blockReason: String(fsStore.blockReason || ''),
       };
     }
@@ -570,7 +501,16 @@ async function startServer() {
     return timingSafeComparePlain(webhookSig, expectedCanonicalHmac);
   }
 
-  // --- PUBLIC STORES & HOME ADS ---
+  // --- PUBLIC CATEGORIES, STORES & HOME ADS ---
+
+  app.get('/api/categories', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ categories: listBusinessCategories() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat kategori usaha.' });
+    }
+  });
 
   app.get('/api/stores', (_req, res) => {
     try {
@@ -578,6 +518,117 @@ async function startServer() {
       res.json({ stores: listPublicStores() });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat daftar toko.' });
+    }
+  });
+
+  app.get('/api/stores/discover', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const stores = listPublicStores({
+        province: typeof req.query.province === 'string' ? req.query.province : '',
+        city: typeof req.query.city === 'string' ? req.query.city : '',
+        businessCategory: typeof req.query.category === 'string' ? req.query.category : '',
+        query: typeof req.query.q === 'string' ? req.query.q : '',
+      });
+      res.json({ stores });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mencari toko.' });
+    }
+  });
+
+  app.post('/api/stores/register', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const store = registerFreeStore({
+        name: String(body.name || ''),
+        ownerName: String(body.ownerName || ''),
+        address: String(body.address || ''),
+        province: String(body.province || ''),
+        city: String(body.city || ''),
+        businessCategory: String(body.businessCategory || ''),
+        userId: String(body.userId || ''),
+        password: String(body.password || ''),
+        latitude: Number(body.latitude),
+        longitude: Number(body.longitude),
+      });
+      const token = signToken({
+        role: 'owner',
+        storeId: store.id,
+        userId: store.ownerUserId || store.userId,
+      });
+      res.status(201).json({ role: 'owner', token, store });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
+    }
+  });
+
+  app.post('/api/consumers/register', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const consumer = registerConsumer({
+        name: String(body.name || ''),
+        phone: String(body.phone || ''),
+        userId: String(body.userId || ''),
+        password: String(body.password || ''),
+      });
+      const token = signToken({
+        role: 'consumer',
+        consumerId: consumer.id,
+        userId: consumer.userId,
+      });
+      res.status(201).json({ role: 'consumer', token, consumer });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal mendaftarkan akun konsumen.' });
+    }
+  });
+
+  app.post('/api/consumers/login', (req, res) => {
+    try {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!userId || !password) {
+        res.status(400).json({ error: 'User ID dan password wajib diisi.' });
+        return;
+      }
+      const unified = verifyUniversalLogin(userId, password, 'consumer');
+      if (!unified.ok) {
+        res.status(401).json({
+          error: unified.error || 'User ID atau password salah.',
+          code: unified.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
+        });
+        return;
+      }
+      if (unified.role === 'staff' && unified.store) {
+        const token = signToken({
+          role: 'staff',
+          storeId: unified.store.id,
+          userId: unified.staffAccount?.userId || unified.store.userId,
+        });
+        res.json({
+          role: 'staff',
+          token,
+          store: unified.store,
+          staffAccount: unified.staffAccount,
+        });
+        return;
+      }
+      if (unified.role === 'owner' && unified.store) {
+        const token = signToken({
+          role: 'owner',
+          storeId: unified.store.id,
+          userId: unified.store.ownerUserId || unified.store.userId,
+        });
+        res.json({ role: 'owner', token, store: unified.store });
+        return;
+      }
+      const token = signToken({
+        role: 'consumer',
+        consumerId: unified.consumer?.id,
+        userId: unified.consumer?.userId,
+      });
+      res.json({ role: 'consumer', token, consumer: unified.consumer });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memproses login konsumen.' });
     }
   });
 
@@ -789,13 +840,10 @@ async function startServer() {
       }
 
       if (category) {
-        if (!VALID_CATEGORIES.has(category as CategorySlug)) {
-          res.status(400).json({ error: 'Kategori tidak valid.' });
-          return;
-        }
-        const products = getProductsByCategory(storeId, category, false);
+        const cleanCategory = normalizeCategorySlugInput(category);
+        const products = getProductsByCategory(storeId, cleanCategory, false);
         if (sessionId) {
-          logActivity(storeId, sessionId, 'browse_category', null, { category });
+          logActivity(storeId, sessionId, 'browse_category', null, { category: cleanCategory });
         }
         res.json({ products });
         return;
@@ -842,151 +890,6 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mencatat aktivitas.' });
-    }
-  });
-
-  app.post('/api/ai/compare', async (req, res) => {
-    try {
-      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
-      const rawProducts = Array.isArray(req.body?.products) ? req.body.products : null;
-
-      let storeId: number | null = null;
-      let storeExistsInSqlite = false;
-
-      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 10) {
-        const parsedId = Number(req.body?.storeId ?? req.body?.store_id);
-        if (!Number.isInteger(parsedId) || parsedId <= 0) {
-          res.status(400).json({ error: 'Toko belum dipilih atau ID toko tidak valid.' });
-          return;
-        }
-        const sqliteStore = getStoreById(parsedId);
-        if (sqliteStore) {
-          storeExistsInSqlite = true;
-          if (!sqliteStore.isSubscriptionValid) {
-            res.status(403).json({
-              error: sqliteStore.blockReason || 'Paket layanan toko telah habis.',
-            });
-            return;
-          }
-        }
-        storeId = parsedId;
-      } else {
-        storeId = validateStoreForConsumer(req.body?.storeId, res);
-        if (!storeId) return;
-        storeExistsInSqlite = true;
-      }
-
-      const compactStr = (val: unknown, maxLen = 220): string => {
-        const clean = String(val || '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!clean) return '';
-        return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
-      };
-
-      let products: ProductRecord[] = [];
-      let productIds: number[] = [];
-
-      if (rawProducts && rawProducts.length >= 2 && rawProducts.length <= 10) {
-        products = rawProducts
-          .filter((p: any) => {
-            const itemStoreId = p?.store_id ?? p?.storeId;
-            if (itemStoreId !== undefined && itemStoreId !== null && Number(itemStoreId) !== storeId) {
-              return false;
-            }
-            if (p?.isActive === false) return false;
-            return Math.max(0, Number(p?.stockQty) || 0) > 0;
-          })
-          .slice(0, 10)
-          .map((p: any, idx: number) => ({
-            id: Number(p?.id) || idx + 1,
-            storeId,
-            store_id: storeId,
-            categorySlug: String(p?.categorySlug || 'susu-bayi') as CategorySlug,
-            name: compactStr(p?.name || 'Produk', 100),
-            brand: compactStr(p?.brand || '-', 60),
-            variant: compactStr(p?.variant || '', 60),
-            sizeVolume: compactStr(p?.sizeVolume || '', 40),
-            barcode: compactStr(p?.barcode || '', 40),
-            isActive: true,
-            createdAt: '',
-            updatedAt: '',
-            description: compactStr(p?.description || ''),
-            composition: compactStr(p?.composition || ''),
-            specifications: compactStr(p?.specifications || ''),
-            benefits: compactStr(p?.benefits || ''),
-            usageInstructions: compactStr(p?.usageInstructions || ''),
-            ageRecommendation: compactStr(p?.ageRecommendation || '', 80),
-            verifiedSource: compactStr(p?.verifiedSource || '', 80),
-            aiVerified: Boolean(p?.aiVerified),
-            aiPriceTier: (p?.aiPriceTier || p?.priceTier || null) as PriceTier | null,
-            competitorPriceNote: compactStr(p?.competitorPriceNote || '', 140),
-            primaryPhotoUrl: '',
-            frontPackagingUrl: '',
-            backPackagingUrl: '',
-            storePrice: Math.max(0, Number(p?.storePrice) || 0),
-            stockQty: Math.max(0, Number(p?.stockQty) || 0),
-            priceTier: (p?.priceTier || p?.aiPriceTier || undefined) as PriceTier | undefined,
-          }));
-        if (products.length < 2) {
-          res.status(400).json({
-            error:
-              'Pilih minimal 2 produk aktif dengan stok tersedia di toko ini untuk dibandingkan.',
-          });
-          return;
-        }
-        productIds = products.map((p) => p.id);
-      } else {
-        const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
-        productIds = Array.from(
-          new Set(rawIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0))
-        ).slice(0, 10) as number[];
-
-        if (productIds.length < 2 || productIds.length > 10) {
-          res.status(400).json({ error: 'Pilih minimal 2 dan maksimal 10 produk untuk dibandingkan.' });
-          return;
-        }
-        products = getProductsByIds(storeId, productIds)
-          .filter((p) => p.storeId === storeId && p.isActive !== false && p.stockQty > 0)
-          .slice(0, 10);
-        if (products.length < 2) {
-          res.status(400).json({
-            error: 'Produk yang dipilih tidak ditemukan atau stok habis pada toko ini.',
-          });
-          return;
-        }
-      }
-
-      const priorities = Array.isArray(req.body?.priorities)
-        ? req.body.priorities.filter((x: unknown): x is string => typeof x === 'string')
-        : [];
-      const customNeed = typeof req.body?.customNeed === 'string' ? req.body.customNeed : '';
-
-      const result = await compareProductsWithAI(products, priorities, customNeed);
-
-      if (sessionId && !rawProducts && storeExistsInSqlite) {
-        logComparisonHistory(
-          storeId,
-          sessionId,
-          productIds,
-          { priorities, customNeed },
-          result.recommendedProductName
-        );
-        logActivity(storeId, sessionId, 'compare_ai', result.recommendedProductId, {
-          productIds,
-          priorities,
-        });
-      }
-
-      res.json({ comparison: result });
-    } catch (err: any) {
-      const msg = String(err?.message || 'Gagal memproses perbandingan AI. Silakan coba lagi.');
-      const statusCode = /GEMINI_API_KEY/i.test(msg)
-        ? 503
-        : /429|batas|limit|sibuk/i.test(msg)
-          ? 429
-          : 500;
-      res.status(statusCode).json({ error: msg });
     }
   });
 
@@ -1045,7 +948,7 @@ async function startServer() {
         return {
           productId: Math.max(0, Math.round(Number(it?.productId) || 0)),
           productName: String(it?.productName || 'Produk').trim().slice(0, 160),
-          brand: String(it?.brand || 'Tanpa Merek').trim().slice(0, 100) || 'Tanpa Merek',
+          brand: String(it?.brand || 'Umum').trim().slice(0, 100) || 'Umum',
           variant: String(it?.variant || '').trim().slice(0, 120),
           categorySlug: String(it?.categorySlug || '').trim().slice(0, 60),
           quantity: qty,
@@ -1061,15 +964,26 @@ async function startServer() {
             items.reduce((sum: number, item: any) => sum + item.lineTotal, 0)
         )
       );
-      const priorityFee = Math.max(0, Math.round(Number(req.body?.priorityFee) || 0));
-      const isPriorityReq = Boolean(req.body?.isPriorityOrder) || priorityFee > 0;
-      const activeStore = getStoreById(storeId);
-      if (activeStore?.isTrial && isPriorityReq) {
-        res.status(403).json({
-          error: 'Fitur Orderan Prioritas terkunci pada mode Trial Account.',
-        });
-        return;
-      }
+      const feeCfg = getServiceFeeConfig();
+      const feeParts = resolveOrderServiceFeeBreakdown(
+        {
+          serviceFee:
+            typeof req.body?.serviceFee === 'number' ? Number(req.body.serviceFee) : undefined,
+          developerFeeShare:
+            typeof req.body?.developerFeeShare === 'number'
+              ? Number(req.body.developerFeeShare)
+              : undefined,
+          storeFeeShare:
+            typeof req.body?.storeFeeShare === 'number'
+              ? Number(req.body.storeFeeShare)
+              : undefined,
+          priorityFee:
+            typeof req.body?.priorityFee === 'number' ? Number(req.body.priorityFee) : undefined,
+        },
+        feeCfg
+      );
+      const priorityFee = feeParts.serviceFee;
+      const isPriorityReq = Boolean(req.body?.isPriorityOrder);
 
       const rawMethod = String(req.body?.paymentMethod || 'cash').trim();
       const paymentMethod: PaymentMethodId =
@@ -1084,7 +998,10 @@ async function startServer() {
             ? 'paid'
             : 'pending_online';
 
-      const totalAmount = Math.max(0, Math.round(Number(req.body?.totalAmount) || subtotalAmount + priorityFee));
+      const totalAmount = Math.max(
+        0,
+        Math.round(Number(req.body?.totalAmount) || subtotalAmount + feeParts.serviceFee)
+      );
       const createdAt =
         typeof req.body?.createdAt === 'string' && !Number.isNaN(Date.parse(req.body.createdAt))
           ? new Date(req.body.createdAt).toISOString()
@@ -1099,6 +1016,9 @@ async function startServer() {
         note: typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : '',
         subtotalAmount,
         priorityFee,
+        serviceFee: feeParts.serviceFee,
+        developerFeeShare: feeParts.developerShare,
+        storeFeeShare: feeParts.storeShare,
         totalAmount,
         isPriorityOrder: isPriorityReq,
         status: 'incoming',
@@ -1164,10 +1084,6 @@ async function startServer() {
       }
       if (!storeCheck.isActive) {
         res.status(403).json({ error: storeCheck.blockReason || 'Toko sedang tidak aktif.' });
-        return;
-      }
-      if (storeCheck.isTrial) {
-        res.status(403).json({ error: 'Pembayaran online tidak tersedia pada akun Trial.' });
         return;
       }
 
@@ -1444,41 +1360,15 @@ async function startServer() {
     }
   });
 
-  // --- UNIFIED STARTUP AUTH & STAFF AUTHENTICATION (USER ID + PASSWORD) ---
+  // --- UNIFIED STARTUP AUTH & ROLE-AUTO-DETECTION ---
 
   app.post('/api/auth/login', (req, res) => {
     try {
       const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const contextHint = req.body?.context === 'consumer' ? 'consumer' : 'store';
       if (!userId || !password) {
         res.status(400).json({ error: 'User ID dan password wajib diisi.' });
-        return;
-      }
-
-      if (userId.toLowerCase() === 'trial account') {
-        const trialResult = verifyTrialAccountLogin(userId, password);
-        if (!trialResult.ok || !trialResult.store) {
-          res.status(401).json({
-            error: trialResult.error || 'Password Trial Account salah.',
-            code: 'AUTH_FAILED',
-          });
-          return;
-        }
-        const token = signToken(
-          {
-            role: 'staff',
-            storeId: trialResult.store.id,
-            userId: 'trial account',
-            isTrial: true,
-          },
-          30 * 60 * 1000
-        );
-        res.json({
-          role: 'trial',
-          token,
-          store: trialResult.store,
-          expiresInSeconds: 30 * 60,
-        });
         return;
       }
 
@@ -1498,59 +1388,71 @@ async function startServer() {
         return;
       }
 
-      let resolvedRole: 'staff' | 'owner' = 'staff';
-      let authResult: { ok: boolean; notFound?: boolean; role?: 'staff' | 'owner'; store?: any; error?: string } =
-        verifyStoreStaffLogin(userId, password);
+      let unified = verifyUniversalLogin(userId, password, contextHint);
 
-      if (!authResult.ok && authResult.notFound) {
-        const ownerResult = verifyStoreOwnerLogin(userId, password);
-        if (ownerResult.ok || !ownerResult.notFound) {
-          authResult = { ...ownerResult, role: 'owner' };
-          resolvedRole = 'owner';
-        }
-      }
-
-      if (!authResult.ok && authResult.notFound) {
+      if (!unified.ok && unified.notFound) {
         if (req.body?.deviceBackupRow && typeof req.body.deviceBackupRow === 'object') {
           const backupRow = req.body.deviceBackupRow;
           const isOwnerIdMatch =
             typeof backupRow.owner_user_id === 'string' &&
             backupRow.owner_user_id.trim().toLowerCase() === userId.toLowerCase();
           const roleHint = isOwnerIdMatch ? 'owner' : 'staff';
-          authResult = restoreSingleStoreBackupIfAbsent(backupRow, password, roleHint);
-          if (authResult.role) resolvedRole = authResult.role;
+          const restored = restoreSingleStoreBackupIfAbsent(backupRow, password, roleHint);
+          if (restored.ok && restored.store) {
+            unified = { ok: true, role: restored.role || roleHint, store: restored.store };
+          }
         } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
           const storeObj = req.body.deviceStoreInfo as any;
           const isOwnerMatch =
             typeof storeObj.ownerUserId === 'string' &&
             storeObj.ownerUserId.trim().toLowerCase() === userId.toLowerCase();
           const roleHint = isOwnerMatch ? 'owner' : 'staff';
-          authResult = reprovisionStoreFromDeviceIfAbsent(storeObj, password, roleHint);
-          if (authResult.role) resolvedRole = authResult.role;
+          const restored = reprovisionStoreFromDeviceIfAbsent(storeObj, password, roleHint);
+          if (restored.ok && restored.store) {
+            unified = { ok: true, role: restored.role || roleHint, store: restored.store };
+          }
         }
       }
 
-      if (!authResult.ok || !authResult.store) {
-        const status =
-          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
-            ? 403
-            : 401;
+      if (!unified.ok) {
+        const status = unified.error?.includes('dinonaktifkan') ? 403 : 401;
         res.status(status).json({
-          error: authResult.error || 'User ID atau password salah.',
-          code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
+          error: unified.error || 'User ID atau password salah.',
+          code: unified.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
         });
         return;
       }
 
-      const token = signToken({
-        role: resolvedRole,
-        storeId: authResult.store.id,
-        userId:
-          resolvedRole === 'owner'
-            ? authResult.store.ownerUserId || authResult.store.userId
-            : authResult.store.userId,
-      });
-      res.json({ role: resolvedRole, token, store: authResult.store });
+      if (unified.role === 'consumer' && unified.consumer) {
+        const token = signToken({
+          role: 'consumer',
+          consumerId: unified.consumer.id,
+          userId: unified.consumer.userId,
+        });
+        res.json({ role: 'consumer', token, consumer: unified.consumer });
+        return;
+      }
+
+      if (unified.store) {
+        const role = unified.role === 'owner' ? 'owner' : 'staff';
+        const token = signToken({
+          role,
+          storeId: unified.store.id,
+          userId:
+            role === 'owner'
+              ? unified.store.ownerUserId || unified.store.userId
+              : unified.staffAccount?.userId || unified.store.userId,
+        });
+        res.json({
+          role,
+          token,
+          store: unified.store,
+          staffAccount: unified.staffAccount,
+        });
+        return;
+      }
+
+      res.status(401).json({ error: 'User ID atau password salah.' });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memproses login.' });
     }
@@ -1572,10 +1474,7 @@ async function startServer() {
 
       const authResult = verifyStoreOwnerLogin(userId, password, expectedStoreId);
       if (!authResult.ok || !authResult.store) {
-        const status =
-          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
-            ? 403
-            : 401;
+        const status = authResult.error?.includes('dinonaktifkan') ? 403 : 401;
         res.status(status).json({
           error: authResult.error || 'User ID atau password Owner salah.',
           code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
@@ -1591,6 +1490,77 @@ async function startServer() {
       res.json({ role: 'owner', token, store: authResult.store });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi Owner.' });
+    }
+  });
+
+  // --- OWNER BRANCHES, STAFF ACCOUNTS & PAYMENT SETTINGS ---
+
+  app.get('/api/owner/branches', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const branches = listOwnerBranches(req.ownerStoreId!);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ branches });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat daftar cabang toko.' });
+    }
+  });
+
+  app.post('/api/owner/branches', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const body = req.body ?? {};
+      const branch = createBranchStore(req.ownerStoreId!, {
+        branchLabel: String(body.branchLabel || ''),
+        address: String(body.address || ''),
+        province: String(body.province || ''),
+        city: String(body.city || ''),
+        businessCategory: String(body.businessCategory || ''),
+        latitude: Number(body.latitude),
+        longitude: Number(body.longitude),
+      });
+      res.status(201).json({ branch, branches: listOwnerBranches(req.ownerStoreId!) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal menambahkan cabang toko.' });
+    }
+  });
+
+  app.get('/api/owner/staff-accounts', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const staffAccounts = listStoreStaffAccounts(req.ownerStoreId!);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ staffAccounts });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat akun pegawai toko.' });
+    }
+  });
+
+  app.post('/api/owner/staff-accounts', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const body = req.body ?? {};
+      const created = createStoreStaffAccount(req.ownerStoreId!, {
+        storeId: body.storeId ? Number(body.storeId) : req.ownerStoreId!,
+        userId: String(body.userId || ''),
+        password: String(body.password || ''),
+        name: String(body.name || ''),
+      });
+      res.status(201).json({
+        staffAccount: created,
+        staffAccounts: listStoreStaffAccounts(req.ownerStoreId!),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal membuat akun pegawai toko.' });
+    }
+  });
+
+  app.delete('/api/owner/staff-accounts/:id', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const deleted = deleteStoreStaffAccount(req.ownerStoreId!, String(req.params.id || ''));
+      if (!deleted) {
+        res.status(404).json({ error: 'Akun pegawai tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, staffAccounts: listStoreStaffAccounts(req.ownerStoreId!) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus akun pegawai.' });
     }
   });
 
@@ -1617,7 +1587,9 @@ async function startServer() {
 
   app.put('/api/owner/payment-settings', requireOwnerAuth, async (req: OwnerRequest, res) => {
     try {
-      const storeId = req.ownerStoreId!;
+      const storeId = Number(req.body?.storeId || req.ownerStoreId!);
+      const branches = listOwnerBranches(req.ownerStoreId!);
+      const targetStoreId = branches.some((b) => b.id === storeId) ? storeId : req.ownerStoreId!;
       const body = req.body ?? {};
       const cashEnabled = Boolean(body.cashEnabled);
       const bankTransferEnabled = Boolean(body.bankTransferEnabled);
@@ -1675,7 +1647,7 @@ async function startServer() {
         return;
       }
 
-      const saved = upsertStorePaymentSettings(storeId, {
+      const saved = upsertStorePaymentSettings(targetStoreId, {
         cashEnabled,
         bankTransferEnabled,
         ewalletQrisEnabled,
@@ -1692,10 +1664,70 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       });
 
-      broadcastStoreEvent(storeId, 'payment_settings');
+      broadcastStoreEvent(targetStoreId, 'payment_settings');
       res.json({ ok: true, settings: saved });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menyimpan pengaturan pembayaran toko.' });
+    }
+  });
+
+  // --- SERVICE FEE CONFIG & OWNER / DEVELOPER BILLING RECAP ---
+
+  app.get('/api/config/service-fee', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ config: getServiceFeeConfig() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat konfigurasi biaya layanan.' });
+    }
+  });
+
+  app.get('/api/owner/billing-recap', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const branches = listOwnerBranches(req.ownerStoreId!);
+      const mainStore = branches.find((b) => !b.isBranch) || branches[0];
+      const rootStoreId = mainStore?.parentStoreId || mainStore?.id || req.ownerStoreId!;
+      const result = buildBillingRecapGroups({ rootStoreId });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        config: result.config,
+        recap: result.groups[0] || null,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat rekap biaya aplikasi toko.' });
+    }
+  });
+
+  app.post('/api/owner/billing-settle', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const branches = listOwnerBranches(req.ownerStoreId!);
+      const mainStore = branches.find((b) => !b.isBranch) || branches[0];
+      const rootStoreId = mainStore?.parentStoreId || mainStore?.id || req.ownerStoreId!;
+      const current = buildBillingRecapGroups({ rootStoreId }).groups[0];
+      const nowIso = new Date().toISOString();
+      const ownerNote =
+        typeof req.body?.ownerNote === 'string' ? req.body.ownerNote.trim().slice(0, 300) : '';
+
+      const settlement = upsertBillingSettlement({
+        rootStoreId,
+        storeId: req.ownerStoreId!,
+        status: 'pending_verification',
+        lastOrderCount: current?.totalTransactions ?? Math.round(Number(req.body?.orderCount) || 0),
+        lastTotalFee: current?.totalServiceFee ?? Math.round(Number(req.body?.totalFee) || 0),
+        lastDeveloperShare:
+          current?.totalDeveloperShare ?? Math.round(Number(req.body?.developerShare) || 0),
+        lastStoreShare: current?.totalStoreShare ?? Math.round(Number(req.body?.storeShare) || 0),
+        ownerNote,
+        confirmedAt: nowIso,
+      });
+      const updated = buildBillingRecapGroups({ rootStoreId });
+      res.json({
+        ok: true,
+        settlement,
+        recap: updated.groups[0] || null,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengirim konfirmasi pelunasan.' });
     }
   });
 
@@ -1704,24 +1736,23 @@ async function startServer() {
       const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       if (!userId || !password) {
-        res.status(400).json({ error: 'User ID toko dan password wajib diisi.' });
+        res.status(400).json({ error: 'User ID dan password wajib diisi.' });
         return;
       }
 
       let authResult = verifyStoreStaffLogin(userId, password);
       if (!authResult.ok && authResult.notFound) {
         if (req.body?.deviceBackupRow && typeof req.body.deviceBackupRow === 'object') {
-          authResult = restoreSingleStoreBackupIfAbsent(req.body.deviceBackupRow, password);
+          const restored = restoreSingleStoreBackupIfAbsent(req.body.deviceBackupRow, password, 'staff');
+          authResult = { ...restored };
         } else if (req.body?.deviceStoreInfo && typeof req.body.deviceStoreInfo === 'object') {
-          authResult = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password);
+          const restored = reprovisionStoreFromDeviceIfAbsent(req.body.deviceStoreInfo, password, 'staff');
+          authResult = { ...restored };
         }
       }
 
       if (!authResult.ok || !authResult.store) {
-        const status =
-          authResult.error?.includes('habis') || authResult.error?.includes('dinonaktifkan')
-            ? 403
-            : 401;
+        const status = authResult.error?.includes('dinonaktifkan') ? 403 : 401;
         res.status(status).json({
           error: authResult.error || 'Gagal masuk.',
           code: authResult.notFound ? 'USER_NOT_FOUND' : 'AUTH_FAILED',
@@ -1732,9 +1763,9 @@ async function startServer() {
       const token = signToken({
         role: 'staff',
         storeId: authResult.store.id,
-        userId: authResult.store.userId,
+        userId: authResult.staffAccount?.userId || authResult.store.userId,
       });
-      res.json({ token, store: authResult.store });
+      res.json({ token, store: authResult.store, staffAccount: authResult.staffAccount });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi pegawai.' });
     }
@@ -1784,16 +1815,12 @@ async function startServer() {
     try {
       const storeId = req.staffStoreId!;
       const body = req.body ?? {};
-      const categorySlug = String(body.categorySlug || '').trim() as CategorySlug;
+      const categorySlug = normalizeCategorySlugInput(body.categorySlug);
       const name = String(body.name || '').trim();
-      const brand = String(body.brand || '').trim();
+      const brand = String(body.brand || 'Umum').trim() || 'Umum';
 
-      if (!VALID_CATEGORIES.has(categorySlug)) {
-        res.status(400).json({ error: 'Kategori produk tidak valid.' });
-        return;
-      }
-      if (!name || !brand) {
-        res.status(400).json({ error: 'Nama produk dan merek wajib diisi.' });
+      if (!name) {
+        res.status(400).json({ error: 'Nama produk wajib diisi.' });
         return;
       }
 
@@ -1807,12 +1834,6 @@ async function startServer() {
       const discountValue = Math.max(0, Math.round(Number(body.discountValue) || 0));
       const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
       const stockQty = Math.max(0, Math.round(Number(body.stockQty) || 0));
-
-      const rawTier = String(body.aiPriceTier || '').trim().toUpperCase();
-      const aiPriceTier: PriceTier | null =
-        rawTier === 'GOLD' || rawTier === 'PLATINUM' || rawTier === 'PREMIUM'
-          ? (rawTier as PriceTier)
-          : null;
 
       const created = createProduct({
         storeId,
@@ -1829,9 +1850,6 @@ async function startServer() {
         usageInstructions: String(body.usageInstructions || '').trim(),
         ageRecommendation: String(body.ageRecommendation || '').trim(),
         verifiedSource: String(body.verifiedSource || '').trim(),
-        aiVerified: Boolean(body.aiVerified),
-        aiPriceTier,
-        competitorPriceNote: String(body.competitorPriceNote || '').trim(),
         primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
         frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
         backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
@@ -1849,6 +1867,27 @@ async function startServer() {
     }
   });
 
+  app.post('/api/staff/products/bulk', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const rawRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (rawRows.length === 0) {
+        res.status(400).json({ error: 'Tidak ada baris produk yang dikirim untuk diimpor.' });
+        return;
+      }
+      const rows = rawRows.slice(0, 2000).map((r: any) => ({
+        name: String(r?.name || '').trim(),
+        barcode: String(r?.barcode || '').trim(),
+        price: Math.max(0, Math.round(Number(r?.price) || 0)),
+      }));
+      const products = bulkUpsertProducts(storeId, rows);
+      broadcastStoreEvent(storeId, 'products');
+      res.status(201).json({ count: products.length, products });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengimpor produk Excel.' });
+    }
+  });
+
   app.put('/api/staff/products/:id', requireStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
@@ -1858,20 +1897,14 @@ async function startServer() {
         return;
       }
       const body = req.body ?? {};
-      const categorySlug = String(body.categorySlug || '').trim() as CategorySlug;
+      const categorySlug = normalizeCategorySlugInput(body.categorySlug);
       const name = String(body.name || '').trim();
-      const brand = String(body.brand || '').trim();
+      const brand = String(body.brand || 'Umum').trim() || 'Umum';
 
-      if (!VALID_CATEGORIES.has(categorySlug) || !name || !brand) {
-        res.status(400).json({ error: 'Kategori, nama produk, dan merek wajib diisi.' });
+      if (!name) {
+        res.status(400).json({ error: 'Nama produk wajib diisi.' });
         return;
       }
-
-      const rawTier = String(body.aiPriceTier || '').trim().toUpperCase();
-      const aiPriceTier: PriceTier | undefined =
-        rawTier === 'GOLD' || rawTier === 'PLATINUM' || rawTier === 'PREMIUM'
-          ? (rawTier as PriceTier)
-          : undefined;
 
       const originalPrice =
         body.originalPrice !== undefined
@@ -1897,12 +1930,6 @@ async function startServer() {
         usageInstructions: String(body.usageInstructions || '').trim(),
         ageRecommendation: String(body.ageRecommendation || '').trim(),
         verifiedSource: String(body.verifiedSource || '').trim(),
-        aiVerified: Boolean(body.aiVerified),
-        aiPriceTier,
-        competitorPriceNote:
-          typeof body.competitorPriceNote === 'string'
-            ? body.competitorPriceNote.trim()
-            : undefined,
         primaryPhotoUrl: sanitizePhotoUrl(body.primaryPhotoUrl),
         frontPackagingUrl: sanitizePhotoUrl(body.frontPackagingUrl),
         backPackagingUrl: sanitizePhotoUrl(body.backPackagingUrl),
@@ -1979,230 +2006,60 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/staff-lookup', requireStaffOrFirestoreAiAuth, async (req: StaffRequest, res) => {
-    try {
-      const body = req.body ?? {};
-      const name = String(body.name || '').trim();
-      const brand = String(body.brand || '').trim();
-      const categorySlug = String(body.categorySlug || 'susu-bayi') as CategorySlug;
-      const categoryName = CATEGORY_LABELS[categorySlug] || 'Perlengkapan Bayi';
-      const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
-
-      const extractBase64 = (dataUrl: unknown): { base64?: string; mime?: string } => {
-        if (typeof dataUrl !== 'string') return {};
-        const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
-        if (!match) return {};
-        const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
-        return { mime, base64: match[2] };
-      };
-
-      const primary = extractBase64(body.primaryPhotoUrl);
-      const front = extractBase64(body.frontPackagingUrl);
-      const back = extractBase64(body.backPackagingUrl);
-
-      if (!name && !brand && !primary.base64 && !front.base64 && !back.base64) {
-        res.status(400).json({
-          error:
-            'Masukkan nama/merek produk atau unggah foto produk/kemasan terlebih dahulu.',
-        });
-        return;
-      }
-
-      const result = await lookupProductInfoWithAI({
-        name,
-        brand,
-        variant: String(body.variant || '').trim(),
-        categoryName,
-        barcode: String(body.barcode || '').trim(),
-        storePrice,
-        primaryPhotoBase64: primary.base64,
-        primaryPhotoMime: primary.mime,
-        frontPackagingBase64: front.base64,
-        frontPackagingMime: front.mime,
-        backPackagingBase64: back.base64,
-        backPackagingMime: back.mime,
-      });
-
-      res.json({ lookup: result });
-    } catch (err: any) {
-      const msg = String(err?.message || 'Pencarian informasi AI gagal. Silakan coba lagi.');
-      const statusCode = /GEMINI_API_KEY/i.test(msg)
-        ? 503
-        : /429|batas|limit|sibuk/i.test(msg)
-          ? 429
-          : 500;
-      res.status(statusCode).json({ error: msg });
-    }
-  });
-
-  app.post('/api/ai/classify-tier', requireStaffOrFirestoreAiAuth, async (req: StaffRequest, res) => {
-    try {
-      const body = req.body ?? {};
-      const name = String(body.name || '').trim();
-      const brand = String(body.brand || '').trim();
-      const categorySlug = String(body.categorySlug || 'susu-bayi') as CategorySlug;
-      const categoryName = CATEGORY_LABELS[categorySlug] || 'Perlengkapan Bayi';
-      const storePrice = Math.max(0, Math.round(Number(body.storePrice) || 0));
-
-      if (!name || !brand) {
-        res.status(400).json({ error: 'Nama produk dan merek diperlukan untuk klasifikasi AI.' });
-        return;
-      }
-
-      const classification = await classifyProductTierWithAI({
-        name,
-        brand,
-        categoryName,
-        sizeVolume: String(body.sizeVolume || '').trim(),
-        storePrice,
-      });
-      res.json({ classification });
-    } catch (err: any) {
-      const msg = String(err?.message || 'Klasifikasi tier harga kompetitor AI gagal.');
-      const statusCode = /GEMINI_API_KEY/i.test(msg)
-        ? 503
-        : /429|batas|limit|sibuk/i.test(msg)
-          ? 429
-          : 500;
-      res.status(statusCode).json({ error: msg });
-    }
-  });
-
-  // --- STAFF PAID ADS (IKLAN BERBAYAR TOKO - 10 SLOTS) ---
-
-  app.get('/api/staff/ads/videos', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({
-        videos: listAdVideos('store', store.id),
-        brands: listAdBrandCampaigns('store', store.id),
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal memuat video iklan toko.' });
-    }
-  });
-
-  app.get('/api/staff/ads/brands', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ brands: listAdBrandCampaigns('store', store.id) });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal memuat daftar brand iklan toko.' });
-    }
-  });
-
-  app.post('/api/staff/ads/brands', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
-        return;
-      }
-      const brandName = String(req.body?.brandName || '').trim().slice(0, 80);
-      const brandKey = typeof req.body?.brandKey === 'string' ? req.body.brandKey.trim() : '';
-      const packageMonths = normalizeAdPackageMonths(req.body?.packageMonths);
-      const expiresAt = typeof req.body?.expiresAt === 'string' ? req.body.expiresAt.trim() : undefined;
-      const brand = upsertAdBrandCampaign({
-        ownerType: 'store',
-        storeId: store.id,
-        brandKey,
-        brandName,
-        packageMonths,
-        expiresAt,
-      });
-      broadcastStoreEvent(store.id, 'ads');
-      const targetBrandKey = brand.brandKey;
-      res.json({
-        brand,
-        brands: listAdBrandCampaigns('store', store.id),
-        videos: listAdVideos('store', store.id).filter(
-          (v) => normalizeAdBrandKey(v.brandKey, v.brandName) === targetBrandKey
-        ),
-        banners: listAdBanners('store', store.id).filter(
-          (b) => normalizeAdBrandKey(b.brandKey, b.brandName) === targetBrandKey
-        ),
-      });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'Gagal menyimpan pengaturan iklan brand.' });
-    }
-  });
-
-  app.delete('/api/staff/ads/brands/:brandKey', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
-        return;
-      }
-      const brandKey = String(req.params.brandKey || '').trim();
-      deleteAdBrandCampaign('store', store.id, brandKey);
-      broadcastStoreEvent(store.id, 'ads');
-      res.json({ ok: true, brands: listAdBrandCampaigns('store', store.id) });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal menghapus brand iklan toko.' });
-    }
-  });
-
   const videoUploadParser = express.raw({
     type: ['video/*', 'application/octet-stream'],
     limit: '100mb',
   });
 
+  const bannerUploadParser = express.raw({
+    type: ['image/*', 'application/octet-stream'],
+    limit: '15mb',
+  });
+
   function parseAdUploadMetadata(req: Request): {
     brandKey: string;
     brandName: string;
-    packageMonths: number;
-    expiresAt: string | undefined;
+    targetCategory: string;
+    targetProvince: string;
+    targetCity: string;
+    targetStoreIds: number[];
   } {
-    const packageMonths = normalizeAdPackageMonths(req.headers['x-package-months']);
-    const rawBrand = String(req.headers['x-brand-name'] || '');
-    let brandName = rawBrand;
-    try {
-      brandName = decodeURIComponent(rawBrand);
-    } catch {
-      brandName = rawBrand;
-    }
-    brandName = brandName.trim().slice(0, 80);
-
-    const rawBrandKey = String(req.headers['x-brand-key'] || '');
-    let decodedBrandKey = rawBrandKey;
-    try {
-      decodedBrandKey = decodeURIComponent(rawBrandKey);
-    } catch {
-      decodedBrandKey = rawBrandKey;
-    }
-    const brandKey = normalizeAdBrandKey(decodedBrandKey, brandName);
-
-    const rawExpiresAt = String(req.headers['x-expires-at'] || '').trim();
-    let expiresAt: string | undefined;
-    if (rawExpiresAt) {
-      const parsed = Date.parse(rawExpiresAt);
-      if (!Number.isNaN(parsed)) {
-        expiresAt = new Date(parsed).toISOString();
+    const decodeHeader = (hName: string): string => {
+      const raw = String(req.headers[hName] || '');
+      try {
+        return decodeURIComponent(raw).trim();
+      } catch {
+        return raw.trim();
       }
-    }
-    return { brandKey, brandName, packageMonths, expiresAt };
+    };
+
+    const brandName = decodeHeader('x-brand-name').slice(0, 80);
+    const brandKey = normalizeAdBrandKey(decodeHeader('x-brand-key'), brandName);
+    const targetCategory = decodeHeader('x-target-category').slice(0, 100);
+    const targetProvince = decodeHeader('x-target-province').slice(0, 100);
+    const targetCity = decodeHeader('x-target-city').slice(0, 100);
+    const rawStoreIds = decodeHeader('x-target-store-ids');
+    const targetStoreIds = rawStoreIds
+      ? rawStoreIds
+          .split(',')
+          .map((x) => Number(x.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+
+    return {
+      brandKey,
+      brandName,
+      targetCategory,
+      targetProvince,
+      targetCity,
+      targetStoreIds,
+    };
   }
 
-  function handleVideoUpload(
-    ownerType: 'store' | 'developer',
-    storeId: number | null,
-    req: Request,
-    res: Response
-  ) {
+  function handleVideoUpload(req: Request, res: Response) {
     const slotNumber = Number(req.params.slot);
-    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 10) {
-      res.status(400).json({ error: 'Nomor baris video harus antara 1 sampai 10.' });
+    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 200) {
+      res.status(400).json({ error: 'Nomor slot video harus antara 1 sampai 200.' });
       return;
     }
 
@@ -2234,9 +2091,9 @@ async function startServer() {
     }
     title = title.trim().slice(0, 100) || `Video Iklan ${slotNumber}`;
 
-    const { brandKey, brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+    const meta = parseAdUploadMetadata(req);
 
-    const fileName = `${ownerType}-${storeId ?? 'dev'}-${brandKey}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const fileName = `developer-${meta.brandKey}-slot${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(VIDEO_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(VIDEO_UPLOAD_DIR + path.sep)) {
       res.status(400).json({ error: 'Nama file tidak valid.' });
@@ -2247,18 +2104,20 @@ async function startServer() {
 
     try {
       const record = upsertAdVideo({
-        ownerType,
-        storeId,
-        brandKey,
+        ownerType: 'developer',
+        storeId: null,
+        brandKey: meta.brandKey,
         slotNumber,
         title,
         fileName,
         mimeType,
         durationSeconds: Math.round(durationSeconds * 10) / 10,
         fileSizeBytes: buffer.length,
-        brandName,
-        packageMonths,
-        expiresAt,
+        brandName: meta.brandName,
+        targetCategory: meta.targetCategory,
+        targetProvince: meta.targetProvince,
+        targetCity: meta.targetCity,
+        targetStoreIds: meta.targetStoreIds,
       });
 
       res.status(201).json({ video: record });
@@ -2274,41 +2133,10 @@ async function startServer() {
     }
   }
 
-  app.post(
-    '/api/staff/ads/upload/:slot',
-    requireStaffAuth,
-    videoUploadParser,
-    (req: StaffRequest, res) => {
-      try {
-        const store = getStoreById(req.staffStoreId!);
-        if (!store || !store.isAdPackageValid) {
-          res.status(403).json({ error: 'Paket Iklan Toko belum aktif untuk mengunggah video.' });
-          return;
-        }
-        handleVideoUpload('store', store.id, req, res);
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          broadcastStoreEvent(store.id, 'ads');
-        }
-      } catch (err: any) {
-        res.status(500).json({ error: err?.message || 'Gagal mengunggah video iklan toko.' });
-      }
-    }
-  );
-
-  const bannerUploadParser = express.raw({
-    type: ['image/*', 'application/octet-stream'],
-    limit: '15mb',
-  });
-
-  function handleBannerUpload(
-    ownerType: 'store' | 'developer',
-    storeId: number | null,
-    req: Request,
-    res: Response
-  ) {
+  function handleBannerUpload(req: Request, res: Response) {
     const slotNumber = Number(req.params.slot);
-    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 10) {
-      res.status(400).json({ error: 'Nomor baris banner harus antara 1 sampai 10.' });
+    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 200) {
+      res.status(400).json({ error: 'Nomor slot banner harus antara 1 sampai 200.' });
       return;
     }
 
@@ -2327,9 +2155,9 @@ async function startServer() {
       : 'image/jpeg';
     const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
 
-    const { brandKey, brandName, packageMonths, expiresAt } = parseAdUploadMetadata(req);
+    const meta = parseAdUploadMetadata(req);
 
-    const fileName = `${ownerType}-${storeId ?? 'dev'}-${brandKey}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
+    const fileName = `developer-${meta.brandKey}-banner${slotNumber}-${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(BANNER_UPLOAD_DIR, fileName);
     if (!targetPath.startsWith(BANNER_UPLOAD_DIR + path.sep)) {
       res.status(400).json({ error: 'Nama file banner tidak valid.' });
@@ -2340,16 +2168,18 @@ async function startServer() {
 
     try {
       const record = upsertAdBanner({
-        ownerType,
-        storeId,
-        brandKey,
+        ownerType: 'developer',
+        storeId: null,
+        brandKey: meta.brandKey,
         slotNumber,
         fileName,
         mimeType,
         fileSizeBytes: buffer.length,
-        brandName,
-        packageMonths,
-        expiresAt,
+        brandName: meta.brandName,
+        targetCategory: meta.targetCategory,
+        targetProvince: meta.targetProvince,
+        targetCity: meta.targetCity,
+        targetStoreIds: meta.targetStoreIds,
       });
 
       res.status(201).json({ banner: record });
@@ -2364,83 +2194,6 @@ async function startServer() {
       res.status(400).json({ error: err?.message || 'Gagal menyimpan banner iklan.' });
     }
   }
-
-  app.get('/api/staff/ads/banners', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Berbayar toko belum aktif.' });
-        return;
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ banners: listAdBanners('store', store.id) });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal memuat banner iklan toko.' });
-    }
-  });
-
-  app.post(
-    '/api/staff/ads/banners/upload/:slot',
-    requireStaffAuth,
-    bannerUploadParser,
-    (req: StaffRequest, res) => {
-      try {
-        const store = getStoreById(req.staffStoreId!);
-        if (!store || !store.isAdPackageValid) {
-          res.status(403).json({ error: 'Paket Iklan Toko belum aktif untuk mengunggah banner.' });
-          return;
-        }
-        handleBannerUpload('store', store.id, req, res);
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          broadcastStoreEvent(store.id, 'ads');
-        }
-      } catch (err: any) {
-        res.status(500).json({ error: err?.message || 'Gagal mengunggah banner iklan toko.' });
-      }
-    }
-  );
-
-  app.delete('/api/staff/ads/banners/:slot', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
-        return;
-      }
-      const slot = Number(req.params.slot);
-      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
-        res.status(400).json({ error: 'Nomor baris tidak valid.' });
-        return;
-      }
-      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
-      deleteAdBannerSlot('store', store.id, slot, brandKey);
-      broadcastStoreEvent(store.id, 'ads');
-      res.json({ ok: true });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal menghapus banner iklan.' });
-    }
-  });
-
-  app.delete('/api/staff/ads/videos/:slot', requireStaffAuth, (req: StaffRequest, res) => {
-    try {
-      const store = getStoreById(req.staffStoreId!);
-      if (!store || !store.isAdPackageValid) {
-        res.status(403).json({ error: 'Paket Iklan Toko belum aktif.' });
-        return;
-      }
-      const slot = Number(req.params.slot);
-      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
-        res.status(400).json({ error: 'Nomor baris tidak valid.' });
-        return;
-      }
-      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
-      deleteAdVideoSlot('store', store.id, slot, brandKey);
-      broadcastStoreEvent(store.id, 'ads');
-      res.json({ ok: true });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal menghapus video iklan.' });
-    }
-  });
 
   app.get('/api/dashboard/report', requireStaffAuth, (req: StaffRequest, res) => {
     try {
@@ -2563,7 +2316,6 @@ async function startServer() {
         return;
       }
 
-      // Sync fallback if order originated offline and was passed in snapshot
       if (!updated && req.body?.orderSnapshot && typeof req.body.orderSnapshot === 'object') {
         const snap = req.body.orderSnapshot;
         const snapItems = Array.isArray(snap.items) ? snap.items : [];
@@ -2592,7 +2344,17 @@ async function startServer() {
             whatsappNumber: typeof snap.whatsappNumber === 'string' ? snap.whatsappNumber.trim().slice(0, 40) : '',
             note: typeof snap.note === 'string' ? snap.note.trim().slice(0, 300) : '',
             subtotalAmount: Math.max(0, Math.round(Number(snap.subtotalAmount) || 0)),
-            priorityFee: Math.max(0, Math.round(Number(snap.priorityFee) || 0)),
+            priorityFee: Math.max(0, Math.round(Number(snap.serviceFee ?? snap.priorityFee) || 0)),
+            serviceFee:
+              typeof snap.serviceFee === 'number' ? Math.max(0, Math.round(snap.serviceFee)) : undefined,
+            developerFeeShare:
+              typeof snap.developerFeeShare === 'number'
+                ? Math.max(0, Math.round(snap.developerFeeShare))
+                : undefined,
+            storeFeeShare:
+              typeof snap.storeFeeShare === 'number'
+                ? Math.max(0, Math.round(snap.storeFeeShare))
+                : undefined,
             totalAmount: Math.max(0, Math.round(Number(snap.totalAmount) || 0)),
             isPriorityOrder: Boolean(snap.isPriorityOrder),
             status: 'printed',
@@ -2614,7 +2376,7 @@ async function startServer() {
             items: snapItems.slice(0, 100).map((it: any) => ({
               productId: Math.max(0, Math.round(Number(it?.productId) || 0)),
               productName: String(it?.productName || 'Produk').trim().slice(0, 160),
-              brand: String(it?.brand || 'Tanpa Merek').trim().slice(0, 100) || 'Tanpa Merek',
+              brand: String(it?.brand || 'Umum').trim().slice(0, 100) || 'Umum',
               variant: String(it?.variant || '').trim().slice(0, 120),
               categorySlug: String(it?.categorySlug || '').trim().slice(0, 60),
               quantity: Math.max(1, Math.min(999, Math.round(Number(it?.quantity) || 1))),
@@ -2669,6 +2431,7 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         stores: listAllStoresForAdmin(),
+        categories: listBusinessCategories(),
         videos: listAdVideos('developer', null),
         banners: listAdBanners('developer', null),
         state: getDeveloperState(),
@@ -2731,76 +2494,6 @@ async function startServer() {
     }
   });
 
-  app.post('/api/dev/stores/register', requireDevAuth, (req, res) => {
-    try {
-      const name = String(req.body?.name || '').trim();
-      const userId = String(req.body?.userId || '').trim();
-      const staffPassword = String(req.body?.staffPassword || '').trim();
-      const ownerUserId = String(req.body?.ownerUserId || '').trim();
-      const ownerPassword = String(req.body?.ownerPassword || '').trim();
-      const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
-
-      if (!name || !userId || !staffPassword) {
-        res.status(400).json({ error: 'Nama toko, User ID pegawai, dan password pegawai wajib diisi.' });
-        return;
-      }
-      if (staffPassword.length < 4) {
-        res.status(400).json({ error: 'Password pegawai minimal 4 karakter.' });
-        return;
-      }
-      if (!ownerUserId || !ownerPassword) {
-        res.status(400).json({ error: 'User ID Menu Owner dan password Menu Owner wajib diisi.' });
-        return;
-      }
-      if (ownerPassword.length < 4) {
-        res.status(400).json({ error: 'Password Menu Owner minimal 4 karakter.' });
-        return;
-      }
-      if (!VALID_PLANS.has(planId)) {
-        res.status(400).json({ error: 'Pilih paket berlangganan yang valid (3, 6, atau 12 bulan).' });
-        return;
-      }
-
-      const subscriptionPriceOverride =
-        typeof req.body?.subscriptionPriceOverride === 'number' &&
-        Number.isFinite(req.body.subscriptionPriceOverride) &&
-        req.body.subscriptionPriceOverride >= 0
-          ? req.body.subscriptionPriceOverride
-          : undefined;
-      const adModeRaw = String(req.body?.adMode || 'none').trim();
-      const adMode: 'none' | 'store' | 'developer' =
-        adModeRaw === 'store' || adModeRaw === 'developer' ? adModeRaw : 'none';
-      const adPlanRaw = String(req.body?.adPlan || '').trim() as SubscriptionPlanId;
-      const adPlan = VALID_PLANS.has(adPlanRaw) ? adPlanRaw : null;
-      const adPriceOverride =
-        typeof req.body?.adPriceOverride === 'number' &&
-        Number.isFinite(req.body.adPriceOverride) &&
-        req.body.adPriceOverride >= 0
-          ? req.body.adPriceOverride
-          : undefined;
-
-      const store = registerStoreWithPlan({
-        name,
-        userId,
-        staffPassword,
-        ownerUserId,
-        ownerPassword,
-        planId,
-        subscriptionPriceOverride,
-        adMode,
-        adPlan,
-        adPriceOverride,
-      });
-      const state = updateDeveloperState({
-        lastTab: 'pelanggan',
-        lastActivityText: `Mendaftarkan toko baru "${store.name}" (${store.userId})`,
-      });
-      res.status(201).json({ store, state });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
-    }
-  });
-
   app.put('/api/dev/stores/:id', requireDevAuth, (req, res) => {
     try {
       const storeId = Number(req.params.id);
@@ -2809,19 +2502,14 @@ async function startServer() {
         return;
       }
       const name = String(req.body?.name || '').trim();
-      const userId = String(req.body?.userId || '').trim();
-      const newStaffPassword =
-        typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : '';
-      const ownerUserId =
-        typeof req.body?.ownerUserId === 'string' ? req.body.ownerUserId.trim() : undefined;
-      const newOwnerPassword =
-        typeof req.body?.newOwnerPassword === 'string' ? req.body.newOwnerPassword.trim() : '';
-      const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
-
-      if (!name || !userId) {
-        res.status(400).json({ error: 'Nama toko dan User ID pegawai wajib diisi.' });
+      if (!name) {
+        res.status(400).json({ error: 'Nama toko wajib diisi.' });
         return;
       }
+      const newStaffPassword =
+        typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : '';
+      const newOwnerPassword =
+        typeof req.body?.newOwnerPassword === 'string' ? req.body.newOwnerPassword.trim() : '';
       if (newStaffPassword && newStaffPassword.length < 4) {
         res.status(400).json({ error: 'Password pegawai baru minimal 4 karakter.' });
         return;
@@ -2833,11 +2521,22 @@ async function startServer() {
 
       const updated = updateStoreDetails(storeId, {
         name,
-        userId,
+        userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
         newStaffPassword,
-        ownerUserId,
+        ownerUserId:
+          typeof req.body?.ownerUserId === 'string' ? req.body.ownerUserId.trim() : undefined,
         newOwnerPassword,
-        isActive,
+        ownerName: typeof req.body?.ownerName === 'string' ? req.body.ownerName.trim() : undefined,
+        address: typeof req.body?.address === 'string' ? req.body.address.trim() : undefined,
+        province: typeof req.body?.province === 'string' ? req.body.province.trim() : undefined,
+        city: typeof req.body?.city === 'string' ? req.body.city.trim() : undefined,
+        businessCategory:
+          typeof req.body?.businessCategory === 'string'
+            ? req.body.businessCategory.trim()
+            : undefined,
+        latitude: req.body?.latitude,
+        longitude: req.body?.longitude,
+        isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined,
       });
       if (!updated) {
         res.status(404).json({ error: 'Toko tidak ditemukan.' });
@@ -2845,7 +2544,7 @@ async function startServer() {
       }
       const state = updateDeveloperState({
         lastTab: 'pelanggan',
-        lastActivityText: `Memperbarui data toko "${updated.name}" (${updated.userId})`,
+        lastActivityText: `Memperbarui data toko "${updated.name}"`,
       });
       broadcastStoreEvent(storeId, 'store');
       res.json({ store: updated, state });
@@ -2879,122 +2578,34 @@ async function startServer() {
     }
   });
 
-  app.post('/api/dev/stores/:id/expire', requireDevAuth, (req, res) => {
+  app.post('/api/dev/categories', requireDevAuth, (req, res) => {
     try {
-      const storeId = Number(req.params.id);
-      if (!Number.isInteger(storeId) || storeId <= 0) {
-        res.status(400).json({ error: 'ID toko tidak valid.' });
-        return;
-      }
-      const updated = expireStoreSubscriptionNow(storeId);
-      if (!updated) {
-        res.status(404).json({ error: 'Toko tidak ditemukan.' });
-        return;
-      }
+      const name = String(req.body?.name || '').trim();
+      const category = createBusinessCategory(name);
       const state = updateDeveloperState({
-        lastTab: 'berhenti',
-        lastActivityText: `Menghentikan masa paket berlangganan "${updated.name}"`,
+        lastTab: 'kategori',
+        lastActivityText: `Menambahkan kategori usaha "${category.name}"`,
       });
-      res.json({ store: updated, state });
+      res.status(201).json({ category, categories: listBusinessCategories(), state });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal menghentikan paket langganan.' });
+      res.status(400).json({ error: err?.message || 'Gagal menambah kategori usaha.' });
     }
   });
 
-  app.post('/api/dev/stores/:id/renew', requireDevAuth, (req, res) => {
+  app.delete('/api/dev/categories/:id', requireDevAuth, (req, res) => {
     try {
-      const storeId = Number(req.params.id);
-      if (!Number.isInteger(storeId) || storeId <= 0) {
-        res.status(400).json({ error: 'ID toko tidak valid.' });
-        return;
-      }
-      const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
-      if (!VALID_PLANS.has(planId)) {
-        res.status(400).json({ error: 'Pilih paket perpanjangan yang valid.' });
-        return;
-      }
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
-      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined;
-      const newStaffPassword =
-        typeof req.body?.newStaffPassword === 'string' ? req.body.newStaffPassword.trim() : undefined;
-      const ownerUserId =
-        typeof req.body?.ownerUserId === 'string' ? req.body.ownerUserId.trim() : undefined;
-      const newOwnerPassword =
-        typeof req.body?.newOwnerPassword === 'string' ? req.body.newOwnerPassword.trim() : undefined;
-
-      if (newStaffPassword && newStaffPassword.length < 4) {
-        res.status(400).json({ error: 'Password pegawai baru minimal 4 karakter.' });
-        return;
-      }
-      if (newOwnerPassword && newOwnerPassword.length < 4) {
-        res.status(400).json({ error: 'Password Menu Owner baru minimal 4 karakter.' });
-        return;
-      }
-
-      const updated = renewStoreSubscription(storeId, {
-        name,
-        userId,
-        newStaffPassword,
-        ownerUserId,
-        newOwnerPassword,
-        planId,
-      });
-      if (!updated) {
-        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+      const deleted = deleteBusinessCategory(String(req.params.id || ''));
+      if (!deleted) {
+        res.status(404).json({ error: 'Kategori usaha tidak ditemukan.' });
         return;
       }
       const state = updateDeveloperState({
-        lastTab: 'berlangganan',
-        lastActivityText: `Memperpanjang langganan toko "${updated.name}"`,
+        lastTab: 'kategori',
+        lastActivityText: `Menghapus kategori usaha`,
       });
-      res.json({ store: updated, state });
+      res.json({ ok: true, categories: listBusinessCategories(), state });
     } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'Gagal memperpanjang berlangganan.' });
-    }
-  });
-
-  app.post('/api/dev/stores/:id/ad-plan', requireDevAuth, (req, res) => {
-    try {
-      const storeId = Number(req.params.id);
-      if (!Number.isInteger(storeId) || storeId <= 0) {
-        res.status(400).json({ error: 'ID toko tidak valid.' });
-        return;
-      }
-      const mode = String(req.body?.mode || '').trim();
-      if (mode === 'developer') {
-        const updated = assignDeveloperAdMode(storeId);
-        if (!updated) {
-          res.status(404).json({ error: 'Toko tidak ditemukan.' });
-          return;
-        }
-        const state = updateDeveloperState({
-          lastTab: 'iklan',
-          lastActivityText: `Mengaktifkan Iklan Pengembang untuk "${updated.name}"`,
-        });
-        res.json({ store: updated, state });
-        return;
-      }
-      if (mode === 'store') {
-        const planId = String(req.body?.planId || '').trim() as SubscriptionPlanId;
-        if (!VALID_PLANS.has(planId)) {
-          res.status(400).json({ error: 'Pilih paket iklan toko 3, 6, atau 12 bulan.' });
-          return;
-        }
-        const updated = activateStoreAdPlan(storeId, planId);
-        if (!updated) {
-          res.status(404).json({ error: 'Toko tidak ditemukan.' });
-          return;
-        }
-        const state = updateDeveloperState({
-          lastTab: 'iklan',
-          lastActivityText: `Mengaktifkan paket Iklan Toko untuk "${updated.name}"`,
-        });
-        res.json({ store: updated, state });
-        return;
-      }
-      res.status(400).json({ error: 'Pilihan mode iklan harus store atau developer.' });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'Gagal mengatur paket iklan berbayar.' });
+      res.status(500).json({ error: err?.message || 'Gagal menghapus kategori usaha.' });
     }
   });
 
@@ -3003,80 +2614,19 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         videos: listAdVideos('developer', null),
-        brands: listAdBrandCampaigns('developer', null),
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memuat video iklan pengembang.' });
     }
   });
 
-  app.get('/api/dev/ads/brands', requireDevAuth, (_req, res) => {
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ brands: listAdBrandCampaigns('developer', null) });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal memuat daftar brand iklan pengembang.' });
-    }
-  });
-
-  app.post('/api/dev/ads/brands', requireDevAuth, (req, res) => {
-    try {
-      const brandName = String(req.body?.brandName || '').trim().slice(0, 80);
-      const brandKey = typeof req.body?.brandKey === 'string' ? req.body.brandKey.trim() : '';
-      const packageMonths = normalizeAdPackageMonths(req.body?.packageMonths);
-      const expiresAt = typeof req.body?.expiresAt === 'string' ? req.body.expiresAt.trim() : undefined;
-      const brand = upsertAdBrandCampaign({
-        ownerType: 'developer',
-        storeId: null,
-        brandKey,
-        brandName,
-        packageMonths,
-        expiresAt,
-      });
-      const state = updateDeveloperState({
-        lastTab: 'iklan',
-        lastActivityText: `Menyimpan pengaturan iklan brand "${brand.brandName}" (${brand.packageMonths} bulan)`,
-      });
-      broadcastAllStoresEvent('ads');
-      const targetBrandKey = brand.brandKey;
-      res.json({
-        brand,
-        brands: listAdBrandCampaigns('developer', null),
-        videos: listAdVideos('developer', null).filter(
-          (v) => normalizeAdBrandKey(v.brandKey, v.brandName) === targetBrandKey
-        ),
-        banners: listAdBanners('developer', null).filter(
-          (b) => normalizeAdBrandKey(b.brandKey, b.brandName) === targetBrandKey
-        ),
-        state,
-      });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'Gagal menyimpan pengaturan iklan brand.' });
-    }
-  });
-
-  app.delete('/api/dev/ads/brands/:brandKey', requireDevAuth, (req, res) => {
-    try {
-      const brandKey = String(req.params.brandKey || '').trim();
-      deleteAdBrandCampaign('developer', null, brandKey);
-      const state = updateDeveloperState({
-        lastTab: 'iklan',
-        lastActivityText: `Menghapus campaign brand iklan "${brandKey}"`,
-      });
-      broadcastAllStoresEvent('ads');
-      res.json({ ok: true, brands: listAdBrandCampaigns('developer', null), state });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gagal menghapus campaign brand iklan.' });
-    }
-  });
-
   app.post('/api/dev/ads/upload/:slot', requireDevAuth, videoUploadParser, (req, res) => {
     try {
-      handleVideoUpload('developer', null, req, res);
+      handleVideoUpload(req, res);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         updateDeveloperState({
           lastTab: 'iklan',
-          lastActivityText: `Mengunggah video Iklan Pengembang baris #${Number(req.params.slot)}`,
+          lastActivityText: `Mengunggah video Iklan Aplikasi slot #${Number(req.params.slot)}`,
         });
         broadcastAllStoresEvent('ads');
       }
@@ -3085,18 +2635,37 @@ async function startServer() {
     }
   });
 
+  app.put('/api/dev/ads/videos/:slot/targeting', requireDevAuth, (req, res) => {
+    try {
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 200) {
+        res.status(400).json({ error: 'Nomor slot tidak valid.' });
+        return;
+      }
+      const targeting = parseAdTargetingInput(req.body ?? {});
+      const updated = updateAdVideoTargeting(slot, targeting);
+      if (!updated) {
+        res.status(404).json({ error: 'Slot video iklan belum terisi.' });
+        return;
+      }
+      broadcastAllStoresEvent('ads');
+      res.json({ video: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui target video iklan.' });
+    }
+  });
+
   app.delete('/api/dev/ads/videos/:slot', requireDevAuth, (req, res) => {
     try {
       const slot = Number(req.params.slot);
-      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+      if (!Number.isInteger(slot) || slot < 1 || slot > 200) {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
-      deleteAdVideoSlot('developer', null, slot, brandKey);
+      deleteAdVideoSlot('developer', null, slot);
       const state = updateDeveloperState({
         lastTab: 'iklan',
-        lastActivityText: `Menghapus video Iklan Pengembang baris #${slot}`,
+        lastActivityText: `Menghapus video Iklan Aplikasi slot #${slot}`,
       });
       broadcastAllStoresEvent('ads');
       res.json({ ok: true, state });
@@ -3116,11 +2685,11 @@ async function startServer() {
 
   app.post('/api/dev/ads/banners/upload/:slot', requireDevAuth, bannerUploadParser, (req, res) => {
     try {
-      handleBannerUpload('developer', null, req, res);
+      handleBannerUpload(req, res);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         updateDeveloperState({
           lastTab: 'iklan',
-          lastActivityText: `Mengunggah banner Iklan Pengembang baris #${Number(req.params.slot)}`,
+          lastActivityText: `Mengunggah banner Iklan Aplikasi slot #${Number(req.params.slot)}`,
         });
         broadcastAllStoresEvent('ads');
       }
@@ -3129,18 +2698,37 @@ async function startServer() {
     }
   });
 
+  app.put('/api/dev/ads/banners/:slot/targeting', requireDevAuth, (req, res) => {
+    try {
+      const slot = Number(req.params.slot);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 200) {
+        res.status(400).json({ error: 'Nomor slot tidak valid.' });
+        return;
+      }
+      const targeting = parseAdTargetingInput(req.body ?? {});
+      const updated = updateAdBannerTargeting(slot, targeting);
+      if (!updated) {
+        res.status(404).json({ error: 'Slot banner iklan belum terisi.' });
+        return;
+      }
+      broadcastAllStoresEvent('ads');
+      res.json({ banner: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui target banner iklan.' });
+    }
+  });
+
   app.delete('/api/dev/ads/banners/:slot', requireDevAuth, (req, res) => {
     try {
       const slot = Number(req.params.slot);
-      if (!Number.isInteger(slot) || slot < 1 || slot > 10) {
+      if (!Number.isInteger(slot) || slot < 1 || slot > 200) {
         res.status(400).json({ error: 'Nomor baris tidak valid.' });
         return;
       }
-      const brandKey = typeof req.query.brandKey === 'string' ? req.query.brandKey : undefined;
-      deleteAdBannerSlot('developer', null, slot, brandKey);
+      deleteAdBannerSlot('developer', null, slot);
       const state = updateDeveloperState({
         lastTab: 'iklan',
-        lastActivityText: `Menghapus banner Iklan Pengembang baris #${slot}`,
+        lastActivityText: `Menghapus banner Iklan Aplikasi slot #${slot}`,
       });
       broadcastAllStoresEvent('ads');
       res.json({ ok: true, state });
@@ -3172,6 +2760,118 @@ async function startServer() {
     }
   });
 
+  app.get('/api/dev/service-fee', requireDevAuth, (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ config: getServiceFeeConfig() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat konfigurasi biaya layanan.' });
+    }
+  });
+
+  app.put('/api/dev/service-fee', requireDevAuth, (req, res) => {
+    try {
+      const totalFee = Math.round(Number(req.body?.totalFee));
+      const developerShare = Math.round(Number(req.body?.developerShare));
+      const storeShare = Math.round(Number(req.body?.storeShare));
+      const maxLateDays = Math.round(Number(req.body?.maxLateDays ?? 30));
+
+      if (!Number.isFinite(totalFee) || totalFee < 0) {
+        res.status(400).json({ error: 'Total biaya layanan tidak valid.' });
+        return;
+      }
+      if (!Number.isFinite(developerShare) || developerShare < 0 || !Number.isFinite(storeShare) || storeShare < 0) {
+        res.status(400).json({ error: 'Rincian pembagian pengembang dan toko tidak valid.' });
+        return;
+      }
+      if (developerShare + storeShare !== totalFee) {
+        res.status(400).json({
+          error: `Total pembagian (Rp${developerShare.toLocaleString('id-ID')} + Rp${storeShare.toLocaleString('id-ID')}) harus sama dengan Total Biaya Layanan (Rp${totalFee.toLocaleString('id-ID')}).`,
+        });
+        return;
+      }
+      if (!Number.isInteger(maxLateDays) || maxLateDays < 1 || maxLateDays > 365) {
+        res.status(400).json({ error: 'Batas keterlambatan harus antara 1 sampai 365 hari.' });
+        return;
+      }
+
+      const saved = saveServiceFeeConfig(
+        normalizeServiceFeeConfig({
+          totalFee,
+          developerShare,
+          storeShare,
+          maxLateDays,
+        })
+      );
+      const state = updateDeveloperState({
+        lastTab: 'tagihan',
+        lastActivityText: `Memperbarui tarif biaya layanan: Rp${saved.totalFee.toLocaleString('id-ID')} (Pengembang Rp${saved.developerShare.toLocaleString('id-ID')} + Toko Rp${saved.storeShare.toLocaleString('id-ID')})`,
+      });
+      res.json({ ok: true, config: saved, state });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan konfigurasi biaya layanan.' });
+    }
+  });
+
+  app.get('/api/dev/billing-recap', requireDevAuth, (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(buildBillingRecapGroups());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat rekap tagihan toko.' });
+    }
+  });
+
+  app.post('/api/dev/billing-settle', requireDevAuth, (req, res) => {
+    try {
+      const rootStoreId = Number(req.body?.rootStoreId);
+      if (!Number.isInteger(rootStoreId) || rootStoreId <= 0) {
+        res.status(400).json({ error: 'ID toko utama tidak valid.' });
+        return;
+      }
+      const action = req.body?.action === 'reopen' ? 'reopen' : 'mark_paid';
+      const nowIso = new Date().toISOString();
+      const current = buildBillingRecapGroups({ rootStoreId }).groups[0];
+
+      const settlement =
+        action === 'mark_paid'
+          ? upsertBillingSettlement({
+              rootStoreId,
+              storeId: current?.mainStore?.id ?? rootStoreId,
+              status: 'paid',
+              settledUntilAt: nowIso,
+              lastOrderCount: current?.totalTransactions ?? 0,
+              lastTotalFee: current?.totalServiceFee ?? 0,
+              lastDeveloperShare: current?.totalDeveloperShare ?? 0,
+              lastStoreShare: current?.totalStoreShare ?? 0,
+              verifiedAt: nowIso,
+            })
+          : upsertBillingSettlement({
+              rootStoreId,
+              storeId: current?.mainStore?.id ?? rootStoreId,
+              status: 'unpaid',
+              verifiedAt: null,
+            });
+
+      const refreshed = buildBillingRecapGroups({ rootStoreId });
+      const state = updateDeveloperState({
+        lastTab: 'tagihan',
+        lastActivityText:
+          action === 'mark_paid'
+            ? `Menandai lunas biaya aplikasi untuk "${current?.mainStore?.name || `Toko #${rootStoreId}`}"`
+            : `Membuka kembali status tagihan "${current?.mainStore?.name || `Toko #${rootStoreId}`}"`,
+      });
+      res.json({
+        ok: true,
+        settlement,
+        recap: refreshed.groups[0] || null,
+        state,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui status pelunasan toko.' });
+    }
+  });
+
   // --- VITE / STATIC FRONTEND SERVING ---
 
   if (process.env.NODE_ENV !== 'production') {
@@ -3189,7 +2889,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Smart Baby Assistant multi-store server listening on http://localhost:${PORT}`);
+    console.log(`Duluin multi-store server listening on http://localhost:${PORT}`);
   });
 }
 

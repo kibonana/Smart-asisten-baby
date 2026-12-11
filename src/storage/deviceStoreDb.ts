@@ -1,47 +1,39 @@
-import { CATEGORY_MAP } from '../constants/categories';
+import { CATEGORY_MAP, resolveCategoryName } from '../constants/categories';
 import { safeParseJsonResponse } from '../services/apiClient';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   fetchDeveloperAdsFromFirestore,
   fetchStoreActivityFromFirestore,
-  fetchStoreAdsFromFirestore,
   fetchStoreOrdersFromFirestore,
   fetchStoreReviewsFromFirestore,
-  isTrialStore,
 } from '../services/firestoreSync';
-import {
-  MAX_AD_BRANDS,
-  type AdBannerRecord,
-  type AdBrandCampaignSummary,
-  type AdVideoRecord,
-  type BrandSalesRow,
-  type BrandSalesSummary,
-  type CategorySlug,
-  type DashboardReport,
-  type DiscountType,
-  type HomeAdsPayload,
-  type PriceTier,
-  type ProductRecord,
-  type ReportDateFilter,
-  type SalesOrderRecord,
-  type StorePublicInfo,
+import type {
+  AdBannerRecord,
+  AdVideoRecord,
+  BrandSalesRow,
+  BrandSalesSummary,
+  CategorySlug,
+  DashboardReport,
+  DiscountType,
+  HomeAdsPayload,
+  PriceTier,
+  ProductRecord,
+  ReportDateFilter,
+  SalesOrderRecord,
+  StorePublicInfo,
 } from '../types';
 import {
-  computeAdExpiryIsoClient,
+  doesDeveloperAdMatchStore,
   interleaveAdsFairlyByBrand,
   normalizeAdBrandKey,
-  normalizeAdMonthsClient,
   resolveRecordBrandKey,
-  summarizeAdBrandCampaigns,
 } from '../utils/adBrandUtils';
 
-const DB_NAME = 'SmartBabyAssistantDeviceDB';
-const DB_VERSION = 3;
+const DB_NAME = 'DuluinDeviceDB';
+const DB_VERSION = 1;
 
 const STORE_META = 'meta';
 const STORE_PRODUCTS = 'products';
-const STORE_AD_VIDEOS = 'adVideos';
-const STORE_AD_BANNERS = 'adBanners';
 const STORE_ACTIVITY = 'activityLogs';
 const STORE_SEARCHES = 'searchLogs';
 const STORE_RATINGS = 'ratings';
@@ -64,70 +56,17 @@ interface DeviceMetaRecord {
     videos: AdVideoRecord[];
     banners: AdBannerRecord[];
   };
-  storeAdBrands?: Record<number, AdBrandCampaignSummary[]>;
   customBackgrounds?: Record<number, string>;
   offlineAuth?: OfflineAuthVerifier;
   offlineOwnerAuth?: OfflineAuthVerifier;
   updatedAt: string;
 }
 
-interface DeviceAdVideoRow {
-  adKey: string;
-  brandKey: string;
-  slotNumber: number;
-  storeId: number;
-  blob: Blob;
-  mimeType: string;
-  durationSeconds: number;
-  fileSizeBytes: number;
-  brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface DeviceAdBannerRow {
-  adKey: string;
-  brandKey: string;
-  slotNumber: number;
-  storeId: number;
-  blob: Blob;
-  mimeType: string;
-  fileSizeBytes: number;
-  brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-function normalizeMonths(months?: number): number {
-  return normalizeAdMonthsClient(months);
-}
-
-function makeDeviceAdKey(storeId: number, brandKey: string, slotNumber: number): string {
-  return `${storeId}::${normalizeAdBrandKey(brandKey)}::${slotNumber}`;
-}
-
-function computeClientAdExpiryIso(months?: number): string {
-  const m = normalizeMonths(months);
-  const d = new Date();
-  d.setMonth(d.getMonth() + m);
-  return d.toISOString();
-}
-
-function isAdExpired(expiresAt?: string | null): boolean {
-  if (!expiresAt) return false;
-  const ts = Date.parse(expiresAt);
-  return !Number.isNaN(ts) && ts <= Date.now();
-}
-
 interface DeviceActivityRow {
   id?: number;
   storeId: number;
   sessionId: string;
-  eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai';
+  eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view';
   productId: number | null;
   metadataJson: string;
   createdAt: string;
@@ -152,39 +91,9 @@ interface DeviceRatingRow {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-const blobObjectUrlCache = new WeakMap<Blob, string>();
-const keyedObjectUrls = new Map<string, string>();
 
 export function revokeDeviceMediaUrls(): void {
-  for (const url of keyedObjectUrls.values()) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore revoke error
-    }
-  }
-  keyedObjectUrls.clear();
-}
-
-function trackObjectUrl(blob: Blob, cacheKey?: string): string {
-  if (cacheKey) {
-    const existingKeyedUrl = keyedObjectUrls.get(cacheKey);
-    if (existingKeyedUrl) {
-      blobObjectUrlCache.set(blob, existingKeyedUrl);
-      return existingKeyedUrl;
-    }
-  }
-  const existingBlobUrl = blobObjectUrlCache.get(blob);
-  if (existingBlobUrl) {
-    if (cacheKey) keyedObjectUrls.set(cacheKey, existingBlobUrl);
-    return existingBlobUrl;
-  }
-  const url = URL.createObjectURL(blob);
-  blobObjectUrlCache.set(blob, url);
-  if (cacheKey) {
-    keyedObjectUrls.set(cacheKey, url);
-  }
-  return url;
+  // Maintained as no-op hook for cleanup lifecycle compatibility
 }
 
 function openDeviceDb(): Promise<IDBDatabase> {
@@ -197,7 +106,6 @@ function openDeviceDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      const upgradeTx = req.transaction;
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
       }
@@ -205,34 +113,6 @@ function openDeviceDb(): Promise<IDBDatabase> {
         const ps = db.createObjectStore(STORE_PRODUCTS, { keyPath: 'id', autoIncrement: true });
         ps.createIndex('byCategory', 'categorySlug', { unique: false });
         ps.createIndex('byStoreId', 'storeId', { unique: false });
-      }
-      for (const adStoreName of [STORE_AD_VIDEOS, STORE_AD_BANNERS]) {
-        if (db.objectStoreNames.contains(adStoreName) && upgradeTx) {
-          const existingOs = upgradeTx.objectStore(adStoreName);
-          if (existingOs.keyPath !== 'adKey') {
-            const readReq = existingOs.getAll();
-            readReq.onsuccess = () => {
-              const rows = Array.isArray(readReq.result) ? readReq.result : [];
-              db.deleteObjectStore(adStoreName);
-              const nextOs = db.createObjectStore(adStoreName, { keyPath: 'adKey' });
-              for (const row of rows as Array<Record<string, unknown>>) {
-                const sid = Number(row.storeId) || 0;
-                const slot = Number(row.slotNumber) || 1;
-                const bKey = normalizeAdBrandKey(
-                  typeof row.brandKey === 'string' ? row.brandKey : undefined,
-                  typeof row.brandName === 'string' ? row.brandName : undefined
-                );
-                nextOs.put({
-                  ...row,
-                  brandKey: bKey,
-                  adKey: makeDeviceAdKey(sid, bKey, slot),
-                });
-              }
-            };
-          }
-        } else if (!db.objectStoreNames.contains(adStoreName)) {
-          db.createObjectStore(adStoreName, { keyPath: 'adKey' });
-        }
       }
       if (!db.objectStoreNames.contains(STORE_ACTIVITY)) {
         const act = db.createObjectStore(STORE_ACTIVITY, { keyPath: 'id', autoIncrement: true });
@@ -291,7 +171,11 @@ export async function getDeviceMeta(): Promise<DeviceMetaRecord> {
 async function saveDeviceMeta(meta: DeviceMetaRecord): Promise<void> {
   const db = await openDeviceDb();
   const tx = db.transaction(STORE_META, 'readwrite');
-  tx.objectStore(STORE_META).put({ ...meta, key: 'device_binding', updatedAt: new Date().toISOString() });
+  tx.objectStore(STORE_META).put({
+    ...meta,
+    key: 'device_binding',
+    updatedAt: new Date().toISOString(),
+  });
   await txDone(tx);
 }
 
@@ -302,12 +186,10 @@ export async function clearStoreDataOnDevice(): Promise<void> {
   revokeDeviceMediaUrls();
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
   tx.objectStore(STORE_PRODUCTS).clear();
-  tx.objectStore(STORE_AD_VIDEOS).clear();
-  tx.objectStore(STORE_AD_BANNERS).clear();
   tx.objectStore(STORE_ACTIVITY).clear();
   tx.objectStore(STORE_SEARCHES).clear();
   tx.objectStore(STORE_RATINGS).clear();
@@ -316,42 +198,7 @@ export async function clearStoreDataOnDevice(): Promise<void> {
 }
 
 /**
- * Cleans up Trial Account session data from IndexedDB so no lingering trial session remains after logout/expiry.
- */
-export async function clearTrialDeviceSession(trialStoreId?: number): Promise<void> {
-  const meta = await getDeviceMeta().catch(() => null);
-  const matchesTrial =
-    Boolean(meta?.storeInfo?.isTrial) ||
-    (typeof trialStoreId === 'number' && meta?.boundStoreId === trialStoreId);
-
-  if (matchesTrial || typeof trialStoreId === 'number') {
-    await clearStoreDataOnDevice().catch(() => {});
-  }
-
-  if (meta && matchesTrial) {
-    const nextBgs = { ...(meta.customBackgrounds || {}) };
-    if (typeof trialStoreId === 'number') {
-      delete nextBgs[trialStoreId];
-    }
-    if (meta.boundStoreId !== null) {
-      delete nextBgs[meta.boundStoreId];
-    }
-    await saveDeviceMeta({
-      key: 'device_binding',
-      boundStoreId: null,
-      storeInfo: null,
-      seededStoreIds: [],
-      customBackgrounds: nextBgs,
-      cachedDevAds: meta.cachedDevAds,
-      updatedAt: new Date().toISOString(),
-    }).catch(() => {});
-  }
-}
-
-/**
  * Binds this device exclusively to `store`.
- * If the device was previously bound to another store ID, all previous store data is wiped cleanly
- * so Toko A's device only holds Toko A's data and Toko B's device only holds Toko B's data.
  */
 export async function bindDeviceToStore(
   store: StorePublicInfo,
@@ -366,8 +213,6 @@ export async function bindDeviceToStore(
 
   const nextSeededIds = isSwitchingStore ? [] : [...(meta.seededStoreIds || [])];
   const alreadySeeded = nextSeededIds.includes(store.id);
-
-  // Check if this device currently has zero products for this store
   const existingProducts = await getAllDeviceProducts(store.id, true);
 
   if (options?.seedFromServerIfEmpty !== false && !alreadySeeded && existingProducts.length === 0) {
@@ -381,14 +226,14 @@ export async function bindDeviceToStore(
           const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
           const os = tx.objectStore(STORE_PRODUCTS);
           for (const item of serverProducts) {
-            os.put({ ...item, storeId: store.id });
+            os.put({ ...item, storeId: store.id, store_id: store.id });
           }
           await txDone(tx);
         }
       }
       nextSeededIds.push(store.id);
     } catch {
-      // Offline on first bind — keep working seamlessly with local empty catalog
+      // Offline on first bind — keep working seamlessly
     }
   } else if (!alreadySeeded) {
     nextSeededIds.push(store.id);
@@ -469,7 +314,6 @@ async function computeSaltedVerifier(
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Iterative salted mixing fallback for non-secure contexts
   let acc = `${salt}:${password}`;
   for (let round = 0; round < 500; round += 1) {
     let h1 = 0x811c9dc5;
@@ -488,7 +332,8 @@ async function computeSaltedVerifier(
 
 export async function saveOfflineStoreVerifier(
   store: StorePublicInfo,
-  plainPassword: string
+  plainPassword: string,
+  overrideUserId?: string
 ): Promise<void> {
   const randomBytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -512,7 +357,7 @@ export async function saveOfflineStoreVerifier(
     storeInfo: store,
     offlineAuth: {
       storeId: store.id,
-      userId: store.userId,
+      userId: (overrideUserId || store.userId).trim(),
       salt,
       hash,
       algo,
@@ -550,10 +395,10 @@ export async function verifyOfflineStoreLogin(
   if (diff !== 0) {
     return { ok: false, error: 'Password toko salah.' };
   }
-  if (!store.isSubscriptionValid) {
+  if (store.isActive === false) {
     return {
       ok: false,
-      error: store.blockReason || 'Masa paket toko tidak aktif.',
+      error: store.blockReason || 'Toko sedang dinonaktifkan.',
     };
   }
   return { ok: true, store };
@@ -633,10 +478,10 @@ export async function verifyOfflineOwnerLogin(
   if (diff !== 0) {
     return { ok: false, error: 'Password Owner salah.' };
   }
-  if (!store.isSubscriptionValid) {
+  if (store.isActive === false) {
     return {
       ok: false,
-      error: store.blockReason || 'Masa paket toko tidak aktif.',
+      error: store.blockReason || 'Toko sedang dinonaktifkan.',
     };
   }
   return { ok: true, store };
@@ -668,7 +513,7 @@ export async function syncServerProductsToDevice(
     os.delete(oldItem.id);
   }
   for (const p of serverProducts) {
-    os.put({ ...p, storeId });
+    os.put({ ...p, storeId, store_id: storeId });
   }
   await txDone(tx);
 }
@@ -690,7 +535,7 @@ function assignTierLabels(products: ProductRecord[]): ProductRecord[] {
     }
     return {
       ...p,
-      priceTier: p.aiPriceTier || fallbackTier,
+      priceTier: p.priceTier || fallbackTier,
     };
   });
 }
@@ -703,7 +548,7 @@ export async function getAllDeviceProducts(
   const tx = db.transaction(STORE_PRODUCTS, 'readonly');
   const all = (await reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll())) as ProductRecord[];
   const filtered = all.filter(
-    (p) => p.storeId === storeId && (includeInactive || p.isActive !== false)
+    (p) => (p.storeId ?? p.store_id) === storeId && (includeInactive || p.isActive !== false)
   );
   return filtered.sort((a, b) => a.storePrice - b.storePrice || a.id - b.id);
 }
@@ -725,7 +570,7 @@ export async function searchDeviceProducts(
   if (!q) return [];
   const all = await getAllDeviceProducts(storeId, false);
   const matched = all.filter((p) => {
-    const catName = (CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
+    const catName = (CATEGORY_MAP[p.categorySlug]?.name || resolveCategoryName(p.categorySlug)).toLowerCase();
     return (
       p.name.toLowerCase().includes(q) ||
       p.brand.toLowerCase().includes(q) ||
@@ -755,9 +600,6 @@ export interface UpsertDeviceProductInput {
   usageInstructions: string;
   ageRecommendation: string;
   verifiedSource: string;
-  aiVerified: boolean;
-  aiPriceTier: PriceTier | null;
-  competitorPriceNote: string;
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
@@ -837,9 +679,10 @@ export async function upsertDeviceProduct(
   const record: ProductRecord = {
     id,
     storeId: input.storeId,
-    categorySlug: input.categorySlug,
+    store_id: input.storeId,
+    categorySlug: (input.categorySlug || 'umum').trim().toLowerCase() || 'umum',
     name: input.name.trim(),
-    brand: input.brand.trim(),
+    brand: input.brand.trim() || 'Umum',
     variant: input.variant.trim(),
     sizeVolume: input.sizeVolume.trim(),
     barcode: input.barcode.trim(),
@@ -853,9 +696,6 @@ export async function upsertDeviceProduct(
     usageInstructions: input.usageInstructions.trim(),
     ageRecommendation: input.ageRecommendation.trim(),
     verifiedSource: input.verifiedSource.trim(),
-    aiVerified: Boolean(input.aiVerified),
-    aiPriceTier: input.aiPriceTier || null,
-    competitorPriceNote: input.competitorPriceNote.trim(),
     primaryPhotoUrl: input.primaryPhotoUrl.trim(),
     frontPackagingUrl: input.frontPackagingUrl.trim(),
     backPackagingUrl: input.backPackagingUrl.trim(),
@@ -870,6 +710,91 @@ export async function upsertDeviceProduct(
   tx.objectStore(STORE_PRODUCTS).put(record);
   await txDone(tx);
   return record;
+}
+
+export async function bulkUpsertDeviceProducts(
+  storeId: number,
+  rows: Array<{ name: string; barcode: string; price: number }>
+): Promise<{ imported: ProductRecord[] }> {
+  const db = await openDeviceDb();
+  const existingList = await getAllDeviceProducts(storeId, true);
+  const byBarcode = new Map<string, ProductRecord>();
+  const byName = new Map<string, ProductRecord>();
+  let nextId = Math.max(1000, Date.now(), ...existingList.map((p) => Number(p.id) || 0)) + 1;
+
+  for (const item of existingList) {
+    if (item.barcode?.trim()) {
+      byBarcode.set(item.barcode.trim().toLowerCase(), item);
+    }
+    byName.set(item.name.trim().toLowerCase(), item);
+  }
+
+  const now = new Date().toISOString();
+  const imported: ProductRecord[] = [];
+  const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
+  const os = tx.objectStore(STORE_PRODUCTS);
+
+  for (const row of rows) {
+    const cleanName = String(row.name || '').trim();
+    const cleanCode = String(row.barcode || '').trim();
+    const cleanPrice = Math.max(0, Math.round(Number(row.price) || 0));
+    if (!cleanName || cleanPrice <= 0) continue;
+
+    const existing =
+      (cleanCode ? byBarcode.get(cleanCode.toLowerCase()) : undefined) ||
+      byName.get(cleanName.toLowerCase());
+
+    const id = existing ? existing.id : nextId++;
+    const record: ProductRecord = existing
+      ? {
+          ...existing,
+          name: cleanName,
+          barcode: cleanCode || existing.barcode,
+          originalPrice: cleanPrice,
+          discountType: 'none',
+          discountValue: 0,
+          storePrice: cleanPrice,
+          isActive: true,
+          updatedAt: now,
+        }
+      : {
+          id,
+          storeId,
+          store_id: storeId,
+          categorySlug: 'umum',
+          name: cleanName,
+          brand: 'Umum',
+          variant: '',
+          sizeVolume: '',
+          barcode: cleanCode,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+          description: '',
+          composition: '',
+          specifications: '',
+          benefits: '',
+          usageInstructions: '',
+          ageRecommendation: '',
+          verifiedSource: 'Import Excel',
+          primaryPhotoUrl: '',
+          frontPackagingUrl: '',
+          backPackagingUrl: '',
+          originalPrice: cleanPrice,
+          discountType: 'none',
+          discountValue: 0,
+          storePrice: cleanPrice,
+          stockQty: 100,
+        };
+
+    os.put(record);
+    if (record.barcode) byBarcode.set(record.barcode.toLowerCase(), record);
+    byName.set(record.name.toLowerCase(), record);
+    imported.push(record);
+  }
+
+  await txDone(tx);
+  return { imported };
 }
 
 export async function updateDeviceProductInventory(
@@ -888,7 +813,7 @@ export async function updateDeviceProductInventory(
   const existing = (await reqToPromise(txRead.objectStore(STORE_PRODUCTS).get(productId))) as
     | ProductRecord
     | undefined;
-  if (!existing || existing.storeId !== storeId) return null;
+  if (!existing || (existing.storeId ?? existing.store_id) !== storeId) return null;
 
   const pricing = computeClientDiscountedPricing({
     originalPrice: discountInput?.originalPrice ?? storePrice,
@@ -919,7 +844,7 @@ export async function deleteDeviceProduct(storeId: number, productId: number): P
   const existing = (await reqToPromise(txRead.objectStore(STORE_PRODUCTS).get(productId))) as
     | ProductRecord
     | undefined;
-  if (!existing || existing.storeId !== storeId) return false;
+  if (!existing || (existing.storeId ?? existing.store_id) !== storeId) return false;
 
   const tx = db.transaction(STORE_PRODUCTS, 'readwrite');
   tx.objectStore(STORE_PRODUCTS).delete(productId);
@@ -927,467 +852,21 @@ export async function deleteDeviceProduct(storeId: number, productId: number): P
   return true;
 }
 
-// --- DEVICE VIDEO ADS (UP TO 10 BRANDS x 10 SLOTS IN DEVICE INDEXEDDB) ---
-
-async function assertDeviceBrandCapacity(storeId: number, brandKey: string): Promise<void> {
-  const [videos, banners, campaigns] = await Promise.all([
-    listDeviceAdVideos(storeId),
-    listDeviceAdBanners(storeId),
-    listDeviceAdBrandCampaigns(storeId),
-  ]);
-  const existingKeys = new Set<string>();
-  for (const c of campaigns) existingKeys.add(normalizeAdBrandKey(c.brandKey, c.brandName));
-  for (const v of videos) existingKeys.add(resolveRecordBrandKey(v));
-  for (const b of banners) existingKeys.add(resolveRecordBrandKey(b));
-
-  const targetKey = normalizeAdBrandKey(brandKey);
-  if (!existingKeys.has(targetKey) && existingKeys.size >= MAX_AD_BRANDS) {
-    throw new Error(`Maksimal ${MAX_AD_BRANDS} brand iklan aktif secara bersamaan.`);
-  }
-}
-
-export async function listDeviceAdBrandCampaigns(
-  storeId: number
-): Promise<AdBrandCampaignSummary[]> {
-  const meta = await getDeviceMeta();
-  const saved = meta.storeAdBrands?.[storeId] || [];
-  const active = saved.filter((c) => !isAdExpired(c.expiresAt));
-  if (active.length !== saved.length) {
-    await saveDeviceMeta({
-      ...meta,
-      storeAdBrands: {
-        ...(meta.storeAdBrands || {}),
-        [storeId]: active,
-      },
-    }).catch(() => {});
-  }
-  return active;
-}
-
-export async function saveDeviceAdBrandCampaign(
-  storeId: number,
-  input: {
-    brandKey?: string;
-    brandName: string;
-    packageMonths?: number;
-    expiresAt?: string | null;
-  }
-): Promise<{
-  campaign: AdBrandCampaignSummary;
-  updatedVideos: AdVideoRecord[];
-  updatedBanners: AdBannerRecord[];
-}> {
-  const cleanName = input.brandName.trim().slice(0, 80);
-  if (!cleanName) {
-    throw new Error('Nama brand wajib diisi.');
-  }
-  const bKey = normalizeAdBrandKey(input.brandKey, cleanName);
-  await assertDeviceBrandCapacity(storeId, bKey);
-
-  const packageMonths = normalizeMonths(input.packageMonths);
-  const expiresAt = input.expiresAt || computeAdExpiryIsoClient(packageMonths);
-  const now = new Date().toISOString();
-
-  const db = await openDeviceDb();
-  const tx = db.transaction([STORE_AD_VIDEOS, STORE_AD_BANNERS], 'readwrite');
-  const vOs = tx.objectStore(STORE_AD_VIDEOS);
-  const bOs = tx.objectStore(STORE_AD_BANNERS);
-
-  const [allV, allB] = await Promise.all([
-    reqToPromise(vOs.getAll()) as Promise<DeviceAdVideoRow[]>,
-    reqToPromise(bOs.getAll()) as Promise<DeviceAdBannerRow[]>,
-  ]);
-
-  let vCount = 0;
-  for (const v of allV) {
-    if (v.storeId !== storeId) continue;
-    const rowBKey = normalizeAdBrandKey(v.brandKey, v.brandName);
-    if (rowBKey === bKey && !isAdExpired(v.expiresAt)) {
-      vCount += 1;
-      vOs.put({
-        ...v,
-        adKey: makeDeviceAdKey(storeId, bKey, v.slotNumber),
-        brandKey: bKey,
-        brandName: cleanName,
-        packageMonths,
-        expiresAt,
-        updatedAt: now,
-      });
-    }
-  }
-
-  let bCount = 0;
-  for (const b of allB) {
-    if (b.storeId !== storeId) continue;
-    const rowBKey = normalizeAdBrandKey(b.brandKey, b.brandName);
-    if (rowBKey === bKey && !isAdExpired(b.expiresAt)) {
-      bCount += 1;
-      bOs.put({
-        ...b,
-        adKey: makeDeviceAdKey(storeId, bKey, b.slotNumber),
-        brandKey: bKey,
-        brandName: cleanName,
-        packageMonths,
-        expiresAt,
-        updatedAt: now,
-      });
-    }
-  }
-
-  await txDone(tx);
-
-  const meta = await getDeviceMeta();
-  const prevList = (meta.storeAdBrands?.[storeId] || []).filter(
-    (c) => normalizeAdBrandKey(c.brandKey, c.brandName) !== bKey && !isAdExpired(c.expiresAt)
-  );
-  const campaign: AdBrandCampaignSummary = {
-    brandKey: bKey,
-    brandName: cleanName,
-    packageMonths,
-    expiresAt,
-    videoCount: vCount,
-    bannerCount: bCount,
-    updatedAt: now,
-  };
-  await saveDeviceMeta({
-    ...meta,
-    storeAdBrands: {
-      ...(meta.storeAdBrands || {}),
-      [storeId]: [...prevList, campaign].slice(0, MAX_AD_BRANDS),
-    },
-  });
-
-  const [updatedVideos, updatedBanners] = await Promise.all([
-    listDeviceAdVideos(storeId),
-    listDeviceAdBanners(storeId),
-  ]);
-
-  return {
-    campaign,
-    updatedVideos: updatedVideos.filter((v) => resolveRecordBrandKey(v) === bKey),
-    updatedBanners: updatedBanners.filter((b) => resolveRecordBrandKey(b) === bKey),
-  };
-}
-
-export async function deleteDeviceAdBrandCampaign(
-  storeId: number,
-  brandKey: string
-): Promise<{ videoSlots: number[]; bannerSlots: number[] }> {
-  const bKey = normalizeAdBrandKey(brandKey);
-  const db = await openDeviceDb();
-  const tx = db.transaction([STORE_AD_VIDEOS, STORE_AD_BANNERS], 'readwrite');
-  const vOs = tx.objectStore(STORE_AD_VIDEOS);
-  const bOs = tx.objectStore(STORE_AD_BANNERS);
-
-  const [allV, allB] = await Promise.all([
-    reqToPromise(vOs.getAll()) as Promise<DeviceAdVideoRow[]>,
-    reqToPromise(bOs.getAll()) as Promise<DeviceAdBannerRow[]>,
-  ]);
-
-  const videoSlots: number[] = [];
-  for (const v of allV) {
-    if (v.storeId === storeId && normalizeAdBrandKey(v.brandKey, v.brandName) === bKey) {
-      videoSlots.push(v.slotNumber);
-      vOs.delete(v.adKey || makeDeviceAdKey(storeId, bKey, v.slotNumber));
-    }
-  }
-
-  const bannerSlots: number[] = [];
-  for (const b of allB) {
-    if (b.storeId === storeId && normalizeAdBrandKey(b.brandKey, b.brandName) === bKey) {
-      bannerSlots.push(b.slotNumber);
-      bOs.delete(b.adKey || makeDeviceAdKey(storeId, bKey, b.slotNumber));
-    }
-  }
-
-  await txDone(tx);
-
-  const meta = await getDeviceMeta();
-  const remaining = (meta.storeAdBrands?.[storeId] || []).filter(
-    (c) => normalizeAdBrandKey(c.brandKey, c.brandName) !== bKey
-  );
-  await saveDeviceMeta({
-    ...meta,
-    storeAdBrands: {
-      ...(meta.storeAdBrands || {}),
-      [storeId]: remaining,
-    },
-  });
-
-  return { videoSlots, bannerSlots };
-}
-
-export async function listDeviceAdVideos(storeId: number): Promise<AdVideoRecord[]> {
-  const db = await openDeviceDb();
-  const tx = db.transaction(STORE_AD_VIDEOS, 'readonly');
-  const rows = (await reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll())) as DeviceAdVideoRow[];
-  const storeRows = rows.filter((r) => r.storeId === storeId);
-  const expiredKeys = storeRows
-    .filter((r) => isAdExpired(r.expiresAt))
-    .map((r) => r.adKey || makeDeviceAdKey(storeId, normalizeAdBrandKey(r.brandKey, r.brandName), r.slotNumber));
-
-  if (expiredKeys.length > 0) {
-    const cleanTx = db.transaction(STORE_AD_VIDEOS, 'readwrite');
-    const os = cleanTx.objectStore(STORE_AD_VIDEOS);
-    for (const k of expiredKeys) {
-      os.delete(k);
-    }
-    await txDone(cleanTx);
-  }
-
-  return storeRows
-    .filter((r) => !isAdExpired(r.expiresAt))
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
-    .map((r) => {
-      const bKey = normalizeAdBrandKey(r.brandKey, r.brandName);
-      return {
-        id: `dev-vid-${r.storeId}-${bKey}-${r.slotNumber}`,
-        ownerType: 'store' as const,
-        storeId: r.storeId,
-        slotNumber: r.slotNumber,
-        videoUrl: trackObjectUrl(r.blob, `vid-${r.storeId}-${bKey}-${r.slotNumber}-${r.updatedAt}`),
-        mimeType: r.mimeType,
-        durationSeconds: r.durationSeconds,
-        fileSizeBytes: r.fileSizeBytes,
-        brandKey: bKey,
-        brandName: r.brandName || '',
-        packageMonths: normalizeMonths(r.packageMonths),
-        expiresAt: r.expiresAt || null,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      };
-    });
-}
-
-export async function saveDeviceAdVideo(
-  storeId: number,
-  slotNumber: number,
-  file: Blob,
-  mimeType: string,
-  durationSeconds: number,
-  options?: { brandKey?: string; brandName?: string; packageMonths?: number; expiresAt?: string | null }
-): Promise<AdVideoRecord> {
-  const brandName = (options?.brandName || '').trim().slice(0, 80);
-  const bKey = normalizeAdBrandKey(options?.brandKey, brandName);
-  await assertDeviceBrandCapacity(storeId, bKey);
-
-  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
-  const db = await openDeviceDb();
-  const now = new Date().toISOString();
-  const txRead = db.transaction(STORE_AD_VIDEOS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(adKey))) as
-    | DeviceAdVideoRow
-    | undefined;
-
-  const packageMonths = normalizeMonths(options?.packageMonths);
-  const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
-
-  const resolvedMime = mimeType || file.type || 'video/mp4';
-  const storedBlob = new Blob([await file.arrayBuffer()], { type: resolvedMime });
-
-  const row: DeviceAdVideoRow = {
-    adKey,
-    brandKey: bKey,
-    slotNumber,
-    storeId,
-    blob: storedBlob,
-    mimeType: resolvedMime,
-    durationSeconds: Math.round(durationSeconds * 10) / 10,
-    fileSizeBytes: storedBlob.size,
-    brandName,
-    packageMonths,
-    expiresAt,
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
-  };
-
-  const txWrite = db.transaction(STORE_AD_VIDEOS, 'readwrite');
-  txWrite.objectStore(STORE_AD_VIDEOS).put(row);
-  await txDone(txWrite);
-
-  return {
-    id: `dev-vid-${storeId}-${bKey}-${slotNumber}`,
-    ownerType: 'store',
-    storeId,
-    slotNumber,
-    videoUrl: trackObjectUrl(storedBlob, `vid-${storeId}-${bKey}-${slotNumber}-${row.updatedAt}`),
-    mimeType: row.mimeType,
-    durationSeconds: row.durationSeconds,
-    fileSizeBytes: row.fileSizeBytes,
-    brandKey: bKey,
-    brandName: row.brandName,
-    packageMonths: row.packageMonths,
-    expiresAt: row.expiresAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-export async function deleteDeviceAdVideo(
-  storeId: number,
-  slotNumber: number,
-  brandKey = 'default'
-): Promise<void> {
-  const bKey = normalizeAdBrandKey(brandKey);
-  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
-  const db = await openDeviceDb();
-  const txRead = db.transaction(STORE_AD_VIDEOS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_VIDEOS).get(adKey))) as
-    | DeviceAdVideoRow
-    | undefined;
-  if (!existing || existing.storeId !== storeId) return;
-
-  const tx = db.transaction(STORE_AD_VIDEOS, 'readwrite');
-  tx.objectStore(STORE_AD_VIDEOS).delete(adKey);
-  await txDone(tx);
-}
-
-// --- DEVICE BANNER IMAGE ADS (UP TO 10 BRANDS x 10 SLOTS IN DEVICE INDEXEDDB) ---
-
-export async function listDeviceAdBanners(storeId: number): Promise<AdBannerRecord[]> {
-  const db = await openDeviceDb();
-  const tx = db.transaction(STORE_AD_BANNERS, 'readonly');
-  const rows = (await reqToPromise(
-    tx.objectStore(STORE_AD_BANNERS).getAll()
-  )) as DeviceAdBannerRow[];
-  const storeRows = rows.filter((r) => r.storeId === storeId);
-  const expiredKeys = storeRows
-    .filter((r) => isAdExpired(r.expiresAt))
-    .map((r) => r.adKey || makeDeviceAdKey(storeId, normalizeAdBrandKey(r.brandKey, r.brandName), r.slotNumber));
-
-  if (expiredKeys.length > 0) {
-    const cleanTx = db.transaction(STORE_AD_BANNERS, 'readwrite');
-    const os = cleanTx.objectStore(STORE_AD_BANNERS);
-    for (const k of expiredKeys) {
-      os.delete(k);
-    }
-    await txDone(cleanTx);
-  }
-
-  return storeRows
-    .filter((r) => !isAdExpired(r.expiresAt))
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber)
-    .map((r) => {
-      const bKey = normalizeAdBrandKey(r.brandKey, r.brandName);
-      return {
-        id: `dev-ban-${r.storeId}-${bKey}-${r.slotNumber}`,
-        ownerType: 'store' as const,
-        storeId: r.storeId,
-        slotNumber: r.slotNumber,
-        imageUrl: trackObjectUrl(r.blob, `ban-${r.storeId}-${bKey}-${r.slotNumber}-${r.updatedAt}`),
-        mimeType: r.mimeType,
-        fileSizeBytes: r.fileSizeBytes,
-        brandKey: bKey,
-        brandName: r.brandName || '',
-        packageMonths: normalizeMonths(r.packageMonths),
-        expiresAt: r.expiresAt || null,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      };
-    });
-}
-
-export async function saveDeviceAdBanner(
-  storeId: number,
-  slotNumber: number,
-  file: Blob,
-  mimeType: string,
-  options?: { brandKey?: string; brandName?: string; packageMonths?: number; expiresAt?: string | null }
-): Promise<AdBannerRecord> {
-  const brandName = (options?.brandName || '').trim().slice(0, 80);
-  const bKey = normalizeAdBrandKey(options?.brandKey, brandName);
-  await assertDeviceBrandCapacity(storeId, bKey);
-
-  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
-  const db = await openDeviceDb();
-  const now = new Date().toISOString();
-  const txRead = db.transaction(STORE_AD_BANNERS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(adKey))) as
-    | DeviceAdBannerRow
-    | undefined;
-
-  const packageMonths = normalizeMonths(options?.packageMonths);
-  const expiresAt = options?.expiresAt || computeClientAdExpiryIso(packageMonths);
-
-  const resolvedMime = mimeType || file.type || 'image/jpeg';
-  const storedBlob = new Blob([await file.arrayBuffer()], { type: resolvedMime });
-
-  const row: DeviceAdBannerRow = {
-    adKey,
-    brandKey: bKey,
-    slotNumber,
-    storeId,
-    blob: storedBlob,
-    mimeType: resolvedMime,
-    fileSizeBytes: storedBlob.size,
-    brandName,
-    packageMonths,
-    expiresAt,
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
-  };
-
-  const txWrite = db.transaction(STORE_AD_BANNERS, 'readwrite');
-  txWrite.objectStore(STORE_AD_BANNERS).put(row);
-  await txDone(txWrite);
-
-  return {
-    id: `dev-ban-${storeId}-${bKey}-${slotNumber}`,
-    ownerType: 'store',
-    storeId,
-    slotNumber,
-    imageUrl: trackObjectUrl(storedBlob, `ban-${storeId}-${bKey}-${slotNumber}-${row.updatedAt}`),
-    mimeType: row.mimeType,
-    fileSizeBytes: row.fileSizeBytes,
-    brandKey: bKey,
-    brandName: row.brandName,
-    packageMonths: row.packageMonths,
-    expiresAt: row.expiresAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-export async function deleteDeviceAdBanner(
-  storeId: number,
-  slotNumber: number,
-  brandKey = 'default'
-): Promise<void> {
-  const bKey = normalizeAdBrandKey(brandKey);
-  const adKey = makeDeviceAdKey(storeId, bKey, slotNumber);
-  const db = await openDeviceDb();
-  const txRead = db.transaction(STORE_AD_BANNERS, 'readonly');
-  const existing = (await reqToPromise(txRead.objectStore(STORE_AD_BANNERS).get(adKey))) as
-    | DeviceAdBannerRow
-    | undefined;
-  if (!existing || existing.storeId !== storeId) return;
-
-  const tx = db.transaction(STORE_AD_BANNERS, 'readwrite');
-  tx.objectStore(STORE_AD_BANNERS).delete(adKey);
-  await txDone(tx);
-}
-
-export async function listDeviceAdBrandSummaries(
-  storeId: number
-): Promise<AdBrandCampaignSummary[]> {
-  const [videos, banners, campaigns] = await Promise.all([
-    listDeviceAdVideos(storeId),
-    listDeviceAdBanners(storeId),
-    listDeviceAdBrandCampaigns(storeId),
-  ]);
-  return summarizeAdBrandCampaigns(videos, banners, campaigns);
-}
-
-// --- HOME ADS RESOLUTION (DEVICE STORE ADS vs DEVELOPER ADS) ---
+// --- TARGETED DEVELOPER HOME ADS ---
 
 function splitVideos(videos: AdVideoRecord[]): {
   topVideos: AdVideoRecord[];
   bottomVideos: AdVideoRecord[];
 } {
-  return {
-    topVideos: videos.filter((v) => v.slotNumber >= 1 && v.slotNumber <= 5),
-    bottomVideos: videos.filter((v) => v.slotNumber >= 6 && v.slotNumber <= 10),
-  };
+  if (videos.length === 0) return { topVideos: [], bottomVideos: [] };
+  if (videos.length === 1) return { topVideos: videos, bottomVideos: [] };
+  const topVideos: AdVideoRecord[] = [];
+  const bottomVideos: AdVideoRecord[] = [];
+  videos.forEach((v, idx) => {
+    if (idx % 2 === 0) topVideos.push(v);
+    else bottomVideos.push(v);
+  });
+  return { topVideos, bottomVideos };
 }
 
 export async function getHomeAdsForDevice(
@@ -1395,198 +874,144 @@ export async function getHomeAdsForDevice(
   options?: { preferServer?: boolean }
 ): Promise<HomeAdsPayload> {
   const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-  const isStoreAdOwner = Boolean(
-    store && (isTrialStore(store) || (store.adMode === 'store' && store.isAdPackageValid))
-  );
+  let serverVideos: AdVideoRecord[] = [];
+  let serverBanners: AdBannerRecord[] = [];
+  let hasServerJson = false;
 
-  // When store manages its own ads (or Trial Mode), merge local device ads + Firestore + server store ads first
-  if (store && isStoreAdOwner) {
-    const serverStorePromise =
-      options?.preferServer !== false && isOnlineNow && !isTrialStore(store)
-        ? fetch(`/api/ads/home?storeId=${store.id}`)
-            .then((res) => (res.ok ? safeParseJsonResponse<HomeAdsPayload>(res) : null))
-            .then((parsed) =>
-              parsed?.isJson && parsed.data?.adSource === 'store' ? parsed.data : null
-            )
-            .catch(() => null)
-        : Promise.resolve(null);
-
-    const [storeVideos, storeBanners, fsStoreAds, serverStoreAds] = await Promise.all([
-      listDeviceAdVideos(store.id),
-      listDeviceAdBanners(store.id),
-      isOnlineNow && isFirebaseConfigured && !isTrialStore(store)
-        ? fetchStoreAdsFromFirestore(store.id)
-        : Promise.resolve({ videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] }),
-      serverStorePromise,
-    ]);
-
-    const videoMap = new Map<string, AdVideoRecord>();
-    for (const v of fsStoreAds.videos) videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
-    if (serverStoreAds) {
-      for (const v of [...serverStoreAds.topVideos, ...serverStoreAds.bottomVideos]) {
-        videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
-      }
-    }
-    for (const v of storeVideos) videoMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
-    const mergedVideos = interleaveAdsFairlyByBrand(Array.from(videoMap.values()));
-
-    const bannerMap = new Map<string, AdBannerRecord>();
-    for (const b of fsStoreAds.banners) bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
-    if (serverStoreAds) {
-      for (const b of serverStoreAds.banners) {
-        bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
-      }
-    }
-    for (const b of storeBanners) bannerMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
-    const mergedBanners = interleaveAdsFairlyByBrand(Array.from(bannerMap.values()));
-
-    const hasVideoAds = mergedVideos.length > 0;
-    const hasBannerAds = mergedBanners.length > 0;
-    if (hasVideoAds || hasBannerAds) {
-      const { topVideos, bottomVideos } = splitVideos(mergedVideos);
-      return {
-        hasAds: true,
-        hasVideoAds,
-        hasBannerAds,
-        adSource: 'store',
-        topVideos,
-        bottomVideos,
-        banners: mergedBanners,
-      };
-    }
-  } else if (Boolean(store?.id) && options?.preferServer !== false && isOnlineNow && store?.id) {
+  if (options?.preferServer !== false && isOnlineNow) {
     try {
-      const res = await fetch(`/api/ads/home?storeId=${store.id}`);
+      const qs = store?.id ? `?storeId=${store.id}` : '';
+      const res = await fetch(`/api/ads/home${qs}`);
       if (res.ok) {
         const parsed = await safeParseJsonResponse<HomeAdsPayload>(res);
-        if (parsed.isJson && parsed.data && parsed.data.hasAds) {
-          return {
-            ...parsed.data,
-            topVideos: interleaveAdsFairlyByBrand(parsed.data.topVideos || []),
-            bottomVideos: interleaveAdsFairlyByBrand(parsed.data.bottomVideos || []),
-            banners: interleaveAdsFairlyByBrand(parsed.data.banners || []),
-          };
-        }
-      }
-    } catch {
-      // Fallback to Firestore / local device storage if offline
-    }
-  }
-
-  // Developer ads mode (or default fallback when adMode === 'developer')
-  const shouldShowDeveloperAds = !store || store.adMode === 'developer' || store.adMode === 'none';
-  if (shouldShowDeveloperAds) {
-    let serverVideos: AdVideoRecord[] = [];
-    let serverBanners: AdBannerRecord[] = [];
-    let hasServerJson = false;
-
-    try {
-      const res = await fetch('/api/ads/developer');
-      if (res.ok) {
-        const parsed = await safeParseJsonResponse<{
-          videos?: AdVideoRecord[];
-          banners?: AdBannerRecord[];
-        }>(res);
         if (parsed.isJson && parsed.data) {
           hasServerJson = true;
-          serverVideos = parsed.data.videos || [];
+          serverVideos = [...(parsed.data.topVideos || []), ...(parsed.data.bottomVideos || [])];
           serverBanners = parsed.data.banners || [];
         }
       }
     } catch {
-      // Fall through to Firestore / offline cache
+      // Fallback to developer endpoint / Firestore
     }
 
-    const fsDev =
-      isOnlineNow && isFirebaseConfigured
-        ? await fetchDeveloperAdsFromFirestore().catch(() => ({
-            videos: [] as AdVideoRecord[],
-            banners: [] as AdBannerRecord[],
-          }))
-        : { videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] };
+    if (!hasServerJson) {
+      try {
+        const res = await fetch('/api/ads/developer');
+        if (res.ok) {
+          const parsed = await safeParseJsonResponse<{
+            videos?: AdVideoRecord[];
+            banners?: AdBannerRecord[];
+          }>(res);
+          if (parsed.isJson && parsed.data) {
+            hasServerJson = true;
+            serverVideos = (parsed.data.videos || []).filter((v) =>
+              doesDeveloperAdMatchStore(v, store)
+            );
+            serverBanners = (parsed.data.banners || []).filter((b) =>
+              doesDeveloperAdMatchStore(b, store)
+            );
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+  }
 
-    if (hasServerJson || fsDev.videos.length > 0 || fsDev.banners.length > 0) {
-      const vidMap = new Map<string, AdVideoRecord>();
-      for (const v of fsDev.videos) vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
-      for (const v of serverVideos) vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
-      const videos = interleaveAdsFairlyByBrand(Array.from(vidMap.values()));
+  const fsDev =
+    isOnlineNow && isFirebaseConfigured
+      ? await fetchDeveloperAdsFromFirestore().catch(() => ({
+          videos: [] as AdVideoRecord[],
+          banners: [] as AdBannerRecord[],
+        }))
+      : { videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] };
 
-      const banMap = new Map<string, AdBannerRecord>();
-      for (const b of fsDev.banners) banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
-      for (const b of serverBanners) banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
-      const banners = interleaveAdsFairlyByBrand(Array.from(banMap.values()));
+  const fsFilteredVideos = fsDev.videos.filter((v) => doesDeveloperAdMatchStore(v, store));
+  const fsFilteredBanners = fsDev.banners.filter((b) => doesDeveloperAdMatchStore(b, store));
 
-      // Cache developer ads metadata for offline fallback
-      const meta = await getDeviceMeta();
+  if (
+    hasServerJson ||
+    fsFilteredVideos.length > 0 ||
+    fsFilteredBanners.length > 0 ||
+    fsDev.videos.length > 0 ||
+    fsDev.banners.length > 0
+  ) {
+    const vidMap = new Map<string, AdVideoRecord>();
+    for (const v of fsFilteredVideos) {
+      vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+    }
+    for (const v of serverVideos) {
+      if (doesDeveloperAdMatchStore(v, store)) {
+        vidMap.set(`${resolveRecordBrandKey(v)}::${v.slotNumber}`, v);
+      }
+    }
+    const videos = interleaveAdsFairlyByBrand(Array.from(vidMap.values()));
+
+    const banMap = new Map<string, AdBannerRecord>();
+    for (const b of fsFilteredBanners) {
+      banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+    }
+    for (const b of serverBanners) {
+      if (doesDeveloperAdMatchStore(b, store)) {
+        banMap.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+      }
+    }
+    const banners = interleaveAdsFairlyByBrand(Array.from(banMap.values()));
+
+    const meta = await getDeviceMeta().catch(() => null);
+    if (meta) {
+      const allDevV = new Map<string, AdVideoRecord>();
+      for (const v of fsDev.videos) allDevV.set(`${normalizeAdBrandKey(v.brandKey, v.brandName)}::${v.slotNumber}`, v);
+      for (const v of serverVideos) allDevV.set(`${normalizeAdBrandKey(v.brandKey, v.brandName)}::${v.slotNumber}`, v);
+
+      const allDevB = new Map<string, AdBannerRecord>();
+      for (const b of fsDev.banners) allDevB.set(`${normalizeAdBrandKey(b.brandKey, b.brandName)}::${b.slotNumber}`, b);
+      for (const b of serverBanners) allDevB.set(`${normalizeAdBrandKey(b.brandKey, b.brandName)}::${b.slotNumber}`, b);
+
       await saveDeviceMeta({
         ...meta,
-        cachedDevAds: { videos, banners },
+        cachedDevAds: {
+          videos: Array.from(allDevV.values()),
+          banners: Array.from(allDevB.values()),
+        },
       }).catch(() => {});
-
-      const hasVideoAds = videos.length > 0;
-      const hasBannerAds = banners.length > 0;
-      const { topVideos, bottomVideos } = splitVideos(videos);
-      return {
-        hasAds: hasVideoAds || hasBannerAds,
-        hasVideoAds,
-        hasBannerAds,
-        adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
-        topVideos,
-        bottomVideos,
-        banners,
-      };
     }
 
-    if (isOnlineNow && isFirebaseConfigured) {
-      const fsDev = await fetchDeveloperAdsFromFirestore();
-      if (fsDev.videos.length > 0 || fsDev.banners.length > 0) {
-        const meta = await getDeviceMeta();
-        await saveDeviceMeta({
-          ...meta,
-          cachedDevAds: { videos: fsDev.videos, banners: fsDev.banners },
-        }).catch(() => {});
-        const hasVideoAds = fsDev.videos.length > 0;
-        const hasBannerAds = fsDev.banners.length > 0;
-        const { topVideos, bottomVideos } = splitVideos(fsDev.videos);
-        return {
-          hasAds: hasVideoAds || hasBannerAds,
-          hasVideoAds,
-          hasBannerAds,
-          adSource: 'developer',
-          topVideos,
-          bottomVideos,
-          banners: fsDev.banners,
-        };
-      }
-    }
+    const hasVideoAds = videos.length > 0;
+    const hasBannerAds = banners.length > 0;
+    const { topVideos, bottomVideos } = splitVideos(videos);
+    return {
+      hasAds: hasVideoAds || hasBannerAds,
+      hasVideoAds,
+      hasBannerAds,
+      adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+      topVideos,
+      bottomVideos,
+      banners,
+    };
+  }
 
-    // Offline fallback from cached developer ads (auto-purging expired ads)
-    const meta = await getDeviceMeta();
-    if (meta.cachedDevAds) {
-      const activeVideos = (meta.cachedDevAds.videos || []).filter((v) => !isAdExpired(v.expiresAt));
-      const activeBanners = (meta.cachedDevAds.banners || []).filter((b) => !isAdExpired(b.expiresAt));
-      if (
-        activeVideos.length !== (meta.cachedDevAds.videos || []).length ||
-        activeBanners.length !== (meta.cachedDevAds.banners || []).length
-      ) {
-        await saveDeviceMeta({
-          ...meta,
-          cachedDevAds: { videos: activeVideos, banners: activeBanners },
-        }).catch(() => {});
-      }
-      const hasVideoAds = activeVideos.length > 0;
-      const hasBannerAds = activeBanners.length > 0;
-      const { topVideos, bottomVideos } = splitVideos(activeVideos);
-      return {
-        hasAds: hasVideoAds || hasBannerAds,
-        hasVideoAds,
-        hasBannerAds,
-        adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
-        topVideos,
-        bottomVideos,
-        banners: activeBanners,
-      };
-    }
+  // Offline fallback from cached developer ads filtered for active store
+  const meta = await getDeviceMeta();
+  if (meta.cachedDevAds) {
+    const activeVideos = interleaveAdsFairlyByBrand(
+      (meta.cachedDevAds.videos || []).filter((v) => doesDeveloperAdMatchStore(v, store))
+    );
+    const activeBanners = interleaveAdsFairlyByBrand(
+      (meta.cachedDevAds.banners || []).filter((b) => doesDeveloperAdMatchStore(b, store))
+    );
+    const hasVideoAds = activeVideos.length > 0;
+    const hasBannerAds = activeBanners.length > 0;
+    const { topVideos, bottomVideos } = splitVideos(activeVideos);
+    return {
+      hasAds: hasVideoAds || hasBannerAds,
+      hasVideoAds,
+      hasBannerAds,
+      adSource: hasVideoAds || hasBannerAds ? 'developer' : 'none',
+      topVideos,
+      bottomVideos,
+      banners: activeBanners,
+    };
   }
 
   return {
@@ -1729,11 +1154,25 @@ function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
       : paymentMethod === 'cash'
         ? 'waiting_cash'
         : 'pending_online';
+  const resolvedServiceFee =
+    typeof order.serviceFee === 'number' && Number.isFinite(order.serviceFee)
+      ? Math.max(0, Math.round(order.serviceFee))
+      : typeof order.priorityFee === 'number' && Number.isFinite(order.priorityFee) && order.priorityFee > 0
+        ? Math.max(0, Math.round(order.priorityFee))
+        : undefined;
+
   return {
     ...order,
     store_id: order.storeId,
     receiptNumber: order.receiptNumber.trim(),
     note: (order.note || '').trim(),
+    ...(resolvedServiceFee !== undefined ? { serviceFee: resolvedServiceFee } : {}),
+    ...(typeof order.developerFeeShare === 'number'
+      ? { developerFeeShare: Math.max(0, Math.round(order.developerFeeShare)) }
+      : {}),
+    ...(typeof order.storeFeeShare === 'number'
+      ? { storeFeeShare: Math.max(0, Math.round(order.storeFeeShare)) }
+      : {}),
     status,
     printedAt: status === 'printed' ? order.printedAt || new Date().toISOString() : null,
     printerName: status === 'printed' ? (order.printerName || '').trim() : '',
@@ -1812,7 +1251,6 @@ export async function upsertDeviceSaleOrder(order: SalesOrderRecord): Promise<Sa
       ...prevNorm,
       ...normalized,
       id: existing.id,
-      // Never revert a printed or paid order during sync merge
       status:
         prevNorm.status === 'printed' || normalized.status === 'printed' ? 'printed' : 'incoming',
       printedAt: prevNorm.printedAt || normalized.printedAt || null,
@@ -1978,7 +1416,7 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
       totalPriorityOrders += 1;
     }
     for (const item of order.items || []) {
-      const brandLabel = (item.brand || '').trim() || 'Tanpa Merek';
+      const brandLabel = (item.brand || '').trim() || 'Umum';
       const brandKey = brandLabel.toLowerCase();
       const qty = Math.max(0, Number(item.quantity) || 0);
       const lineRev = Math.max(0, Number(item.lineTotal) || qty * (Number(item.unitPrice) || 0));
@@ -2008,7 +1446,7 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
         pEntry = {
           productId: Number(item.productId) || 0,
           productName: item.productName || 'Produk',
-          categorySlug: String(item.categorySlug || ''),
+          categorySlug: String(item.categorySlug || 'umum'),
           unitsSold: 0,
           totalRevenue: 0,
         };
@@ -2068,15 +1506,15 @@ export async function getDeviceDashboardReport(
     reqToPromise(tx.objectStore(STORE_SALES).getAll()) as Promise<SalesOrderRecord[]>,
   ]);
 
-  const storeProducts = products.filter((p) => p.storeId === storeId && p.isActive !== false);
-  const productMap = new Map(storeProducts.map((p) => [p.id, p]));
+  const storeProducts = products.filter(
+    (p) => (p.storeId ?? p.store_id) === storeId && p.isActive !== false
+  );
 
   const rangedActivities = activities.filter((a) => a.storeId === storeId && inRange(a.createdAt));
   const rangedSearches = searches.filter((s) => s.storeId === storeId && inRange(s.createdAt));
   const rangedRatings = ratings.filter((r) => r.storeId === storeId && inRange(r.createdAt));
   const rangedLocalSales = localSales.filter((s) => s.storeId === storeId && inRange(s.createdAt));
 
-  // Merge remote QR / mobile consumer orders & ratings (deduplicated by receiptNumber / sessionId)
   const mergedOrdersMap = new Map<string, SalesOrderRecord>();
   for (const s of rangedLocalSales) {
     mergedOrdersMap.set(s.receiptNumber, s);
@@ -2092,13 +1530,12 @@ export async function getDeviceDashboardReport(
     sessionId: string;
     eventType: DeviceActivityRow['eventType'];
     productId: number | null;
-    productIds?: number[];
     queryText?: string;
     resultCount?: number;
     createdAt: string;
   }> = [];
 
-  if (isOnlineNow && isFirebaseConfigured && storeId !== 999901) {
+  if (isOnlineNow && isFirebaseConfigured) {
     const [fsOrders, fsReviews, fsActivities] = await Promise.all([
       fetchStoreOrdersFromFirestore(storeId),
       fetchStoreReviewsFromFirestore(storeId),
@@ -2120,12 +1557,11 @@ export async function getDeviceDashboardReport(
       }
     }
     remoteActivitiesCounted = fsActivities
-      .filter((a) => inRange(a.created_at))
+      .filter((a) => inRange(a.created_at) && a.event_type !== ('compare_ai' as string))
       .map((a) => ({
         sessionId: a.session_id,
-        eventType: a.event_type,
+        eventType: a.event_type as DeviceActivityRow['eventType'],
         productId: a.product_id ?? null,
-        productIds: a.product_ids,
         queryText: a.query_text,
         resultCount: a.result_count,
         createdAt: a.created_at,
@@ -2154,7 +1590,7 @@ export async function getDeviceDashboardReport(
         }
       }
     } catch {
-      // Offline fallback: local IndexedDB sales still remain intact
+      // Offline fallback
     }
   }
   const { brandSalesSummary, brandSalesReport } = aggregateBrandSalesClient(
@@ -2163,9 +1599,7 @@ export async function getDeviceDashboardReport(
 
   const sessionSet = new Set<string>();
   let totalProductViews = 0;
-  let totalComparisons = 0;
   const viewCountMap = new Map<number, number>();
-  const compareCountMap = new Map<number, number>();
 
   const remoteEventFingerprints = new Set(
     remoteActivitiesCounted.map(
@@ -2176,39 +1610,24 @@ export async function getDeviceDashboardReport(
   const applyActivityEvent = (
     sessionId: string,
     eventType: DeviceActivityRow['eventType'],
-    productId: number | null,
-    productIds: number[]
+    productId: number | null
   ) => {
     if (eventType === 'app_session_start') {
       sessionSet.add(sessionId);
     } else if (eventType === 'product_view' && productId) {
       totalProductViews += 1;
       viewCountMap.set(productId, (viewCountMap.get(productId) || 0) + 1);
-    } else if (eventType === 'compare_ai') {
-      totalComparisons += 1;
-      for (const pid of productIds) {
-        compareCountMap.set(pid, (compareCountMap.get(pid) || 0) + 1);
-      }
     }
   };
 
   for (const act of remoteActivitiesCounted) {
-    applyActivityEvent(act.sessionId, act.eventType, act.productId, act.productIds || []);
+    applyActivityEvent(act.sessionId, act.eventType, act.productId);
   }
 
   for (const act of rangedActivities) {
     const fp = `${act.sessionId}:${act.eventType}:${act.productId || 0}:${act.createdAt.slice(0, 16)}`;
     if (remoteEventFingerprints.has(fp)) continue;
-    let parsedPids: number[] = [];
-    if (act.eventType === 'compare_ai') {
-      try {
-        const meta = JSON.parse(act.metadataJson || '{}') as { productIds?: number[] };
-        parsedPids = meta.productIds || [];
-      } catch {
-        parsedPids = [];
-      }
-    }
-    applyActivityEvent(act.sessionId, act.eventType, act.productId, parsedPids);
+    applyActivityEvent(act.sessionId, act.eventType, act.productId);
   }
 
   const zeroMap = new Map<string, { queryText: string; searchCount: number; lastSearchedAt: string }>();
@@ -2258,19 +1677,6 @@ export async function getDeviceDashboardReport(
   }
   const totalMergedSearches = remoteSearchesCount + extraLocalSearchesCount;
 
-  const mostComparedProducts = Array.from(compareCountMap.entries())
-    .map(([productId, compareCount]) => {
-      const p = productMap.get(productId);
-      return {
-        productId,
-        name: p?.name || `Produk #${productId}`,
-        brand: p?.brand || '-',
-        compareCount,
-      };
-    })
-    .sort((a, b) => b.compareCount - a.compareCount)
-    .slice(0, 8);
-
   const mergedRatings = Array.from(mergedRatingsBySession.values());
   const star1Count = mergedRatings.filter((r) => r.rating === 1).length;
   const star2Count = mergedRatings.filter((r) => r.rating === 2).length;
@@ -2288,9 +1694,8 @@ export async function getDeviceDashboardReport(
       storePrice: p.storePrice,
       stockQty: p.stockQty,
       viewCount: viewCountMap.get(p.id) || 0,
-      compareCount: compareCountMap.get(p.id) || 0,
     }))
-    .sort((a, b) => b.viewCount + b.compareCount - (a.viewCount + a.compareCount));
+    .sort((a, b) => b.viewCount - a.viewCount);
 
   return {
     filter,
@@ -2299,8 +1704,6 @@ export async function getDeviceDashboardReport(
       totalAppSessions: sessionSet.size,
       totalSearches: totalMergedSearches,
       totalProductViews,
-      totalComparisons,
-      mostComparedProducts,
       zeroResultSearches: Array.from(zeroMap.values())
         .sort((a, b) => b.searchCount - a.searchCount)
         .slice(0, 10),
@@ -2329,12 +1732,8 @@ export async function getDeviceStorageSummary(storeId: number): Promise<{
   quotaMB: number;
 }> {
   const db = await openDeviceDb();
-  const tx = db.transaction([STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS], 'readonly');
-  const [products, videos, banners] = await Promise.all([
-    reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll()) as Promise<ProductRecord[]>,
-    reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll()) as Promise<DeviceAdVideoRow[]>,
-    reqToPromise(tx.objectStore(STORE_AD_BANNERS).getAll()) as Promise<DeviceAdBannerRow[]>,
-  ]);
+  const tx = db.transaction([STORE_PRODUCTS], 'readonly');
+  const products = (await reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll())) as ProductRecord[];
 
   let usedMB = 0;
   let quotaMB = 0;
@@ -2349,96 +1748,39 @@ export async function getDeviceStorageSummary(storeId: number): Promise<{
   }
 
   return {
-    productCount: products.filter((p) => p.storeId === storeId && p.isActive !== false).length,
-    videoCount: videos.filter((v) => v.storeId === storeId).length,
-    bannerCount: banners.filter((b) => b.storeId === storeId).length,
+    productCount: products.filter((p) => (p.storeId ?? p.store_id) === storeId && p.isActive !== false).length,
+    videoCount: 0,
+    bannerCount: 0,
     usedMB,
     quotaMB,
   };
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file media perangkat.'));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function dataUrlToBlob(dataUrl: string, fallbackMime: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  return blob.type ? blob : new Blob([blob], { type: fallbackMime });
-}
-
 export async function exportStoreBackupJson(store: StorePublicInfo): Promise<string> {
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readonly'
   );
-  const [products, videos, banners, activities, searches, ratings, sales] = await Promise.all([
+  const [products, activities, searches, ratings, sales] = await Promise.all([
     reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll()) as Promise<ProductRecord[]>,
-    reqToPromise(tx.objectStore(STORE_AD_VIDEOS).getAll()) as Promise<DeviceAdVideoRow[]>,
-    reqToPromise(tx.objectStore(STORE_AD_BANNERS).getAll()) as Promise<DeviceAdBannerRow[]>,
     reqToPromise(tx.objectStore(STORE_ACTIVITY).getAll()) as Promise<DeviceActivityRow[]>,
     reqToPromise(tx.objectStore(STORE_SEARCHES).getAll()) as Promise<DeviceSearchRow[]>,
     reqToPromise(tx.objectStore(STORE_RATINGS).getAll()) as Promise<DeviceRatingRow[]>,
     reqToPromise(tx.objectStore(STORE_SALES).getAll()) as Promise<SalesOrderRecord[]>,
   ]);
 
-  const serializedVideos = await Promise.all(
-    videos
-      .filter((v) => v.storeId === store.id && !isAdExpired(v.expiresAt))
-      .map(async (v) => ({
-        brandKey: normalizeAdBrandKey(v.brandKey, v.brandName),
-        slotNumber: v.slotNumber,
-        mimeType: v.mimeType,
-        durationSeconds: v.durationSeconds,
-        fileSizeBytes: v.fileSizeBytes,
-        brandName: v.brandName || '',
-        packageMonths: normalizeMonths(v.packageMonths),
-        expiresAt: v.expiresAt || null,
-        dataUrl: await blobToDataUrl(v.blob),
-        createdAt: v.createdAt,
-        updatedAt: v.updatedAt,
-      }))
-  );
-
-  const serializedBanners = await Promise.all(
-    banners
-      .filter((b) => b.storeId === store.id && !isAdExpired(b.expiresAt))
-      .map(async (b) => ({
-        brandKey: normalizeAdBrandKey(b.brandKey, b.brandName),
-        slotNumber: b.slotNumber,
-        mimeType: b.mimeType,
-        fileSizeBytes: b.fileSizeBytes,
-        brandName: b.brandName || '',
-        packageMonths: normalizeMonths(b.packageMonths),
-        expiresAt: b.expiresAt || null,
-        dataUrl: await blobToDataUrl(b.blob),
-        createdAt: b.createdAt,
-        updatedAt: b.updatedAt,
-      }))
-  );
-
   const customBg = await getDeviceCustomBackground(store.id);
-  const meta = await getDeviceMeta();
-  const adBrands = (meta.storeAdBrands?.[store.id] || []).filter((c) => !isAdExpired(c.expiresAt));
 
   return JSON.stringify(
     {
-      format: 'smart-baby-assistant-device-backup-v1',
+      format: 'duluin-device-backup-v1',
       exportedAt: new Date().toISOString(),
       storeId: store.id,
       storeName: store.name,
       userId: store.userId,
       customBackgroundDataUrl: customBg || undefined,
-      adBrands,
-      products: products.filter((p) => p.storeId === store.id),
-      adVideos: serializedVideos,
-      adBanners: serializedBanners,
+      products: products.filter((p) => (p.storeId ?? p.store_id) === store.id),
       activities: activities.filter((a) => a.storeId === store.id),
       searches: searches.filter((s) => s.storeId === store.id),
       ratings: ratings.filter((r) => r.storeId === store.id),
@@ -2453,8 +1795,11 @@ export async function importStoreBackupJson(
   store: StorePublicInfo,
   jsonText: string
 ): Promise<{ importedProducts: number; importedAds: number }> {
-  const parsed = JSON.parse(jsonText) as Record<string, any>;
-  if (parsed?.format !== 'smart-baby-assistant-device-backup-v1') {
+  const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+  if (
+    parsed?.format !== 'duluin-device-backup-v1' &&
+    parsed?.format !== 'smart-baby-assistant-device-backup-v1'
+  ) {
     throw new Error('Format file backup tidak dikenali.');
   }
 
@@ -2462,72 +1807,17 @@ export async function importStoreBackupJson(
   const db = await openDeviceDb();
 
   const products = Array.isArray(parsed.products) ? (parsed.products as ProductRecord[]) : [];
-  const videos = Array.isArray(parsed.adVideos) ? parsed.adVideos : [];
-  const banners = Array.isArray(parsed.adBanners) ? parsed.adBanners : [];
-  const activities = Array.isArray(parsed.activities) ? parsed.activities : [];
-  const searches = Array.isArray(parsed.searches) ? parsed.searches : [];
-  const ratings = Array.isArray(parsed.ratings) ? parsed.ratings : [];
-  const sales = Array.isArray(parsed.sales) ? parsed.sales : [];
-
-  const videoRows: DeviceAdVideoRow[] = [];
-  for (const v of videos) {
-    if (typeof v?.dataUrl === 'string' && !isAdExpired(v.expiresAt)) {
-      const blob = await dataUrlToBlob(v.dataUrl, v.mimeType || 'video/mp4');
-      const slot = Number(v.slotNumber);
-      const bKey = normalizeAdBrandKey(v.brandKey, v.brandName);
-      videoRows.push({
-        adKey: makeDeviceAdKey(store.id, bKey, slot),
-        brandKey: bKey,
-        slotNumber: slot,
-        storeId: store.id,
-        blob,
-        mimeType: v.mimeType || 'video/mp4',
-        durationSeconds: Number(v.durationSeconds) || 0,
-        fileSizeBytes: blob.size,
-        brandName: typeof v.brandName === 'string' ? v.brandName : '',
-        packageMonths: normalizeMonths(v.packageMonths),
-        expiresAt: typeof v.expiresAt === 'string' ? v.expiresAt : null,
-        createdAt: v.createdAt || new Date().toISOString(),
-        updatedAt: v.updatedAt || new Date().toISOString(),
-      });
-    }
-  }
-
-  const bannerRows: DeviceAdBannerRow[] = [];
-  for (const b of banners) {
-    if (typeof b?.dataUrl === 'string' && !isAdExpired(b.expiresAt)) {
-      const blob = await dataUrlToBlob(b.dataUrl, b.mimeType || 'image/jpeg');
-      const slot = Number(b.slotNumber);
-      const bKey = normalizeAdBrandKey(b.brandKey, b.brandName);
-      bannerRows.push({
-        adKey: makeDeviceAdKey(store.id, bKey, slot),
-        brandKey: bKey,
-        slotNumber: slot,
-        storeId: store.id,
-        blob,
-        mimeType: b.mimeType || 'image/jpeg',
-        fileSizeBytes: blob.size,
-        brandName: typeof b.brandName === 'string' ? b.brandName : '',
-        packageMonths: normalizeMonths(b.packageMonths),
-        expiresAt: typeof b.expiresAt === 'string' ? b.expiresAt : null,
-        createdAt: b.createdAt || new Date().toISOString(),
-        updatedAt: b.updatedAt || new Date().toISOString(),
-      });
-    }
-  }
+  const activities = Array.isArray(parsed.activities) ? (parsed.activities as DeviceActivityRow[]) : [];
+  const searches = Array.isArray(parsed.searches) ? (parsed.searches as DeviceSearchRow[]) : [];
+  const ratings = Array.isArray(parsed.ratings) ? (parsed.ratings as DeviceRatingRow[]) : [];
+  const sales = Array.isArray(parsed.sales) ? (parsed.sales as SalesOrderRecord[]) : [];
 
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_AD_VIDEOS, STORE_AD_BANNERS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
   for (const p of products) {
-    tx.objectStore(STORE_PRODUCTS).put({ ...p, storeId: store.id });
-  }
-  for (const v of videoRows) {
-    tx.objectStore(STORE_AD_VIDEOS).put(v);
-  }
-  for (const b of bannerRows) {
-    tx.objectStore(STORE_AD_BANNERS).put(b);
+    tx.objectStore(STORE_PRODUCTS).put({ ...p, storeId: store.id, store_id: store.id });
   }
   for (const a of activities) {
     const { id: _ignore, ...rest } = a;
@@ -2543,7 +1833,7 @@ export async function importStoreBackupJson(
   }
   for (const sl of sales) {
     const { id: _ignore, ...rest } = sl;
-    tx.objectStore(STORE_SALES).put({ ...rest, storeId: store.id });
+    tx.objectStore(STORE_SALES).put({ ...rest, storeId: store.id, store_id: store.id });
   }
   await txDone(tx);
 
@@ -2553,23 +1843,16 @@ export async function importStoreBackupJson(
     parsed.customBackgroundDataUrl.startsWith('data:image/')
       ? { [store.id]: parsed.customBackgroundDataUrl }
       : {};
-  const importedAdBrands = Array.isArray(parsed.adBrands)
-    ? (parsed.adBrands as AdBrandCampaignSummary[]).filter((c) => !isAdExpired(c.expiresAt))
-    : [];
   await saveDeviceMeta({
     ...meta,
     boundStoreId: store.id,
     storeInfo: store,
     seededStoreIds: Array.from(new Set([...(meta.seededStoreIds || []), store.id])),
     customBackgrounds: restoredBackground,
-    storeAdBrands: {
-      ...(meta.storeAdBrands || {}),
-      [store.id]: importedAdBrands,
-    },
   });
 
   return {
     importedProducts: products.length,
-    importedAds: videoRows.length + bannerRows.length,
+    importedAds: 0,
   };
 }

@@ -1,6 +1,6 @@
 {
-  "name": "Smart Baby Assistant",
-  "description": "Asisten belanja digital berbasis AI untuk toko perlengkapan bayi dengan katalog produk terstruktur, perbandingan produk cerdas, pengelolaan stok pegawai, dan dashboard pemilik toko.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "Duluin",
+  "description": "Duluin — Jalur prioritas belanja harian mu. Aplikasi belanja harian gratis untuk konsumen, toko, cabang, dan pegawai dengan katalog produk cepat dan checkout praktis.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
 }

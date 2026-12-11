@@ -1,9 +1,9 @@
-import {
-  MAX_AD_BRANDS,
-  type AdBannerRecord,
-  type AdBrandCampaignSummary,
-  type AdVideoRecord,
-} from '../types';
+import type {
+  AdBannerRecord,
+  AdVideoRecord,
+  StorePublicInfo,
+} from '../types.ts';
+import { normalizeStoreIdentity } from '../constants/categories.ts';
 
 export function normalizeAdBrandKey(
   rawBrandKey?: string | null,
@@ -37,77 +37,45 @@ export function resolveRecordBrandKey(record: {
   return normalizeAdBrandKey(record.brandKey, record.brandName);
 }
 
-export function normalizeAdMonthsClient(months?: number): number {
-  if (months === 1 || months === 3 || months === 6 || months === 12) return months;
-  return 3;
-}
+export function doesDeveloperAdMatchStore(
+  ad: {
+    targetCategory?: string;
+    targetProvince?: string;
+    targetCity?: string;
+    targetStoreIds?: number[];
+  },
+  store: Pick<StorePublicInfo, 'id' | 'businessCategory' | 'province' | 'city'> | null
+): boolean {
+  const targetCat = normalizeStoreIdentity(ad.targetCategory || '');
+  const targetProv = normalizeStoreIdentity(ad.targetProvince || '');
+  const targetCity = normalizeStoreIdentity(ad.targetCity || '');
+  const targetIds = Array.isArray(ad.targetStoreIds)
+    ? ad.targetStoreIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
 
-export function computeAdExpiryIsoClient(months?: number): string {
-  const m = normalizeAdMonthsClient(months);
-  const d = new Date();
-  d.setMonth(d.getMonth() + m);
-  return d.toISOString();
-}
-
-export function summarizeAdBrandCampaigns(
-  videos: AdVideoRecord[],
-  banners: AdBannerRecord[],
-  savedCampaigns: AdBrandCampaignSummary[] = []
-): AdBrandCampaignSummary[] {
-  const map = new Map<string, AdBrandCampaignSummary>();
-
-  for (const camp of savedCampaigns) {
-    const key = normalizeAdBrandKey(camp.brandKey, camp.brandName);
-    map.set(key, {
-      brandKey: key,
-      brandName: (camp.brandName || '').trim(),
-      packageMonths: normalizeAdMonthsClient(camp.packageMonths),
-      expiresAt: camp.expiresAt || null,
-      videoCount: 0,
-      bannerCount: 0,
-      updatedAt: camp.updatedAt || new Date().toISOString(),
-    });
+  if (!store) {
+    return !targetCat && !targetProv && !targetCity && targetIds.length === 0;
   }
 
-  for (const v of videos) {
-    const key = resolveRecordBrandKey(v);
-    const prev = map.get(key);
-    const updatedAt = v.updatedAt || prev?.updatedAt || new Date().toISOString();
-    map.set(key, {
-      brandKey: key,
-      brandName: (v.brandName || prev?.brandName || '').trim(),
-      packageMonths: normalizeAdMonthsClient(v.packageMonths ?? prev?.packageMonths),
-      expiresAt: v.expiresAt ?? prev?.expiresAt ?? null,
-      videoCount: (prev?.videoCount || 0) + 1,
-      bannerCount: prev?.bannerCount || 0,
-      updatedAt: prev && prev.updatedAt > updatedAt ? prev.updatedAt : updatedAt,
-    });
+  if (targetIds.length > 0 && !targetIds.includes(Number(store.id))) {
+    return false;
   }
-
-  for (const b of banners) {
-    const key = resolveRecordBrandKey(b);
-    const prev = map.get(key);
-    const updatedAt = b.updatedAt || prev?.updatedAt || new Date().toISOString();
-    map.set(key, {
-      brandKey: key,
-      brandName: (b.brandName || prev?.brandName || '').trim(),
-      packageMonths: normalizeAdMonthsClient(b.packageMonths ?? prev?.packageMonths),
-      expiresAt: b.expiresAt ?? prev?.expiresAt ?? null,
-      videoCount: prev?.videoCount || 0,
-      bannerCount: (prev?.bannerCount || 0) + 1,
-      updatedAt: prev && prev.updatedAt > updatedAt ? prev.updatedAt : updatedAt,
-    });
+  if (targetCat && normalizeStoreIdentity(store.businessCategory || '') !== targetCat) {
+    return false;
   }
-
-  return Array.from(map.values())
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
-    .slice(0, MAX_AD_BRANDS);
+  if (targetProv && normalizeStoreIdentity(store.province || '') !== targetProv) {
+    return false;
+  }
+  if (targetCity && normalizeStoreIdentity(store.city || '') !== targetCity) {
+    return false;
+  }
+  return true;
 }
 
 const memoryRotationOffsets = new Map<string, number>();
 
 function readBrandRotationOffset(scopeKey: string, advance: boolean): number {
-  const storageKey = `smartbaby_ad_rot_${scopeKey}`;
+  const storageKey = `duluin_ad_rot_${scopeKey}`;
   let current = memoryRotationOffsets.get(scopeKey) || 0;
 
   if (typeof window !== 'undefined') {
@@ -133,12 +101,6 @@ function readBrandRotationOffset(scopeKey: string, advance: boolean): number {
   return current;
 }
 
-/**
- * Interleaves ads fairly across ALL active brands in round-robin order
- * (Brand A #1 -> Brand B #1 -> Brand C #1 -> Brand A #2 -> ...),
- * and optionally rotates which brand leads slot #1 across views/impressions
- * so every brand receives fair visibility even if shoppers skip early.
- */
 export function interleaveAdsFairlyByBrand<
   T extends { brandKey?: string | null; brandName?: string | null; slotNumber: number; updatedAt: string },
 >(
@@ -194,24 +156,6 @@ export function interleaveAdsFairlyByBrand<
   return result;
 }
 
-export function makeNextDefaultBrandName(
-  existingBrands: Array<{ brandKey: string; brandName?: string }>,
-  prefix = 'Brand'
-): string {
-  const existingKeys = new Set(
-    existingBrands.map((b) => normalizeAdBrandKey(b.brandKey, b.brandName))
-  );
-  let index = existingBrands.length + 1;
-  while (index < 100) {
-    const candidate = `${prefix} ${index}`;
-    if (!existingKeys.has(normalizeAdBrandKey(undefined, candidate))) {
-      return candidate;
-    }
-    index += 1;
-  }
-  return `${prefix} ${Date.now().toString().slice(-4)}`;
-}
-
 interface FairCycleState {
   seenBrands: string[];
   seenAdKeys: string[];
@@ -239,7 +183,7 @@ function getAdCycleItemKey(item: {
 }
 
 function readFairCycleState(scopeKey: string): FairCycleState {
-  const storageKey = `smartbaby_vid_cycle_${scopeKey}`;
+  const storageKey = `duluin_vid_cycle_${scopeKey}`;
   if (typeof window !== 'undefined') {
     try {
       const raw = window.localStorage.getItem(storageKey);
@@ -267,19 +211,13 @@ function writeFairCycleState(scopeKey: string, state: FairCycleState): void {
   memoryFairCycles.set(scopeKey, state);
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(`smartbaby_vid_cycle_${scopeKey}`, JSON.stringify(state));
+      window.localStorage.setItem(`duluin_vid_cycle_${scopeKey}`, JSON.stringify(state));
     } catch {
       // Ignore storage quota/restrictions
     }
   }
 }
 
-/**
- * Picks ads randomly while strictly prioritizing brands and ads that have NOT
- * appeared yet in the current cycle. Already-shown brands/ads are placed after
- * unseen ones and never lead again until every active brand/ad has had a turn,
- * resetting automatically for the next cycle once all have been shown.
- */
 export function buildFairRandomVideoPlaylist<
   T extends { brandKey?: string | null; brandName?: string | null; slotNumber: number; updatedAt: string },
 >(items: T[], scopeKey: string): T[] {
@@ -306,12 +244,10 @@ export function buildFairRandomVideoPlaylist<
   const allBrandKeys = Array.from(byBrand.keys());
   const cycle = readFairCycleState(scopeKey);
 
-  // Filter cycle history to only currently active brands/ads
   const activeBrandSet = new Set(allBrandKeys);
   let seenBrandSet = new Set(cycle.seenBrands.filter((b) => activeBrandSet.has(b)));
   let unseenBrands = allBrandKeys.filter((b) => !seenBrandSet.has(b));
 
-  // If every active brand has appeared in this cycle, reset brand history for next cycle
   if (unseenBrands.length === 0) {
     seenBrandSet = new Set<string>();
     unseenBrands = [...allBrandKeys];
@@ -323,7 +259,7 @@ export function buildFairRandomVideoPlaylist<
   );
   const orderedBrandKeys = [...shuffledUnseenBrands, ...shuffledSeenBrands];
 
-  let nextSeenAdSet = new Set(cycle.seenAdKeys);
+  const nextSeenAdSet = new Set(cycle.seenAdKeys);
   let cycleMutated = seenBrandSet.size !== cycle.seenBrands.length;
 
   const queues = orderedBrandKeys.map((bKey) => {
@@ -331,7 +267,6 @@ export function buildFairRandomVideoPlaylist<
     let unseenAds = brandItems.filter((item) => !nextSeenAdSet.has(getAdCycleItemKey(item)));
     let seenAds = brandItems.filter((item) => nextSeenAdSet.has(getAdCycleItemKey(item)));
 
-    // If all ads of this brand have appeared, reset this brand's ad history
     if (unseenAds.length === 0) {
       for (const item of brandItems) {
         nextSeenAdSet.delete(getAdCycleItemKey(item));
@@ -365,11 +300,6 @@ export function buildFairRandomVideoPlaylist<
   return playlist;
 }
 
-/**
- * Records that a specific video ad & its brand has been displayed to the user.
- * Automatically resets the brand cycle once every active brand has been shown,
- * and resets a brand's ad history once every ad for that brand has been shown.
- */
 export function recordVideoAdImpression<
   T extends { brandKey?: string | null; brandName?: string | null; slotNumber: number },
 >(scopeKey: string, shownItem: T, allAvailableItems: T[]): void {
@@ -381,7 +311,6 @@ export function recordVideoAdImpression<
   const seenBrandSet = new Set(cycle.seenBrands.filter((b) => activeBrands.has(b)));
   seenBrandSet.add(brandKey);
 
-  // Reset brand cycle once all available brands have had their turn
   if (activeBrands.size > 0 && seenBrandSet.size >= activeBrands.size) {
     seenBrandSet.clear();
   }
@@ -389,7 +318,6 @@ export function recordVideoAdImpression<
   const seenAdSet = new Set(cycle.seenAdKeys);
   seenAdSet.add(adKey);
 
-  // Reset this brand's individual ad cycle once all of its ads have been shown
   const brandAdKeys = allAvailableItems
     .filter((item) => resolveRecordBrandKey(item) === brandKey)
     .map((item) => getAdCycleItemKey(item));
@@ -403,4 +331,15 @@ export function recordVideoAdImpression<
     seenBrands: Array.from(seenBrandSet),
     seenAdKeys: Array.from(seenAdSet),
   });
+}
+
+export function filterAdsForStore(
+  videos: AdVideoRecord[],
+  banners: AdBannerRecord[],
+  store: Pick<StorePublicInfo, 'id' | 'businessCategory' | 'province' | 'city'> | null
+): { videos: AdVideoRecord[]; banners: AdBannerRecord[] } {
+  return {
+    videos: videos.filter((v) => doesDeveloperAdMatchStore(v, store)),
+    banners: banners.filter((b) => doesDeveloperAdMatchStore(b, store)),
+  };
 }

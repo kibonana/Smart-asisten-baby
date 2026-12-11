@@ -22,12 +22,12 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Smart Baby Assistant',
-          short_name: 'SmartBaby',
+          name: 'Duluin',
+          short_name: 'Duluin',
           description:
-            'Asisten belanja digital toko perlengkapan bayi untuk Android, Tablet POS, TV, dan Windows dengan penyimpanan lokal di perangkat.',
+            'Duluin — Jalur prioritas belanja harian mu. Aplikasi belanja harian gratis untuk konsumen, toko, dan cabang dengan katalog cepat.',
           theme_color: '#E0F2FE',
-          background_color: '#F0FDF4',
+          background_color: '#F0F9FF',
           display: 'standalone',
           display_override: ['standalone', 'fullscreen'],
           orientation: 'any',

@@ -3,15 +3,23 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import {
-  MAX_AD_BRANDS,
   type AdBannerRecord,
-  type AdBrandCampaignSummary,
   type AdOwnerType,
   type AdVideoRecord,
+  type BillingBranchBreakdown,
+  type BillingGroupSummary,
+  type BillingSettlementRecord,
+  type BillingSettlementStatus,
   type BrandSalesRow,
   type BrandSalesSummary,
+  type BusinessCategoryRecord,
   type CategorySlug,
+  type ConsumerAccount,
+  type DeveloperStateRecord,
+  type DeveloperStoreBackupRow,
+  type DevTab,
   type DiscountType,
+  type ExcelProductRow,
   type HomeAdsPayload,
   type OrderHistoryPeriod,
   type OrderPaymentStatus,
@@ -22,12 +30,29 @@ import {
   type ReportDateFilter,
   type SalesOrderItemRecord,
   type SalesOrderRecord,
+  type ServiceFeeConfig,
   type StoreAdminRecord,
   type StorePaymentSettings,
   type StorePublicInfo,
-  type SubscriptionPlanId,
+  type StoreStaffAccount,
 } from '../src/types.ts';
-import { interleaveAdsFairlyByBrand, normalizeAdBrandKey } from '../src/utils/adBrandUtils.ts';
+import {
+  DEFAULT_BUSINESS_CATEGORY_NAMES,
+  DEFAULT_DEVELOPER_FEE_SHARE,
+  DEFAULT_SERVICE_FEE_TOTAL,
+  DEFAULT_STORE_FEE_SHARE,
+  SERVICE_FEE_MAX_LATE_DAYS,
+  calculateBillingOverdueMetrics,
+  normalizeServiceFeeConfig,
+  normalizeStoreIdentity,
+  resolveOrderServiceFeeBreakdown,
+  slugifyCategoryName,
+} from '../src/constants/categories.ts';
+import {
+  doesDeveloperAdMatchStore,
+  interleaveAdsFairlyByBrand,
+  normalizeAdBrandKey,
+} from '../src/utils/adBrandUtils.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -52,21 +77,9 @@ db.pragma('busy_timeout = 5000');
 db.pragma('synchronous = FULL');
 db.pragma('foreign_keys = ON');
 
-// Precomputed salted scrypt hash for initial developer access (overridden if DEVELOPER_PASSWORD env is set)
+// Precomputed salted scrypt hash for initial developer access ('280308', overridden if DEVELOPER_PASSWORD env is set)
 const INITIAL_DEV_PASSWORD_HASH =
   'e94e0e9720679e375f0eec6a7c79115d:2e818542d8d56da808c55bb78a1d97af5d9684392ed9567a94f2ed1c6e64fb8856cbf7c83c207841a0b5aec98f66fc5855dce78dc63060c5b1e4d40ac8abe117';
-
-export const PLAN_CATALOG: Record<SubscriptionPlanId, { months: number; price: number }> = {
-  '3_months': { months: 3, price: 450000 },
-  '6_months': { months: 6, price: 800000 },
-  '12_months': { months: 12, price: 1450000 },
-};
-
-export const AD_PLAN_CATALOG: Record<SubscriptionPlanId, { months: number; price: number }> = {
-  '3_months': { months: 3, price: 2500000 },
-  '6_months': { months: 6, price: 5000000 },
-  '12_months': { months: 12, price: 7500000 },
-};
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -83,16 +96,6 @@ export function verifyPasswordHash(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
-function addMonthsSqlDatetime(months: number): { start: string; end: string } {
-  const now = new Date();
-  const end = new Date(now.getTime());
-  end.setMonth(end.getMonth() + months);
-  return {
-    start: now.toISOString(),
-    end: end.toISOString(),
-  };
-}
-
 function hasColumn(tableName: string, columnName: string): boolean {
   const cols = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
   return cols.some((c) => c.name === columnName);
@@ -105,8 +108,35 @@ function tableExists(tableName: string): boolean {
   return Boolean(row);
 }
 
+function parseCoordinate(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseTargetStoreIdsJson(raw: unknown): number[] {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(raw.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))
+    );
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(parsed.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))
+        );
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 /**
- * Initialize or safely migrate the multi-store SQLite database.
+ * Initialize or safely migrate the multi-store SQLite database for Duluin.
  */
 export function initDatabase(): void {
   db.exec(`
@@ -114,18 +144,27 @@ export function initDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_code TEXT NOT NULL UNIQUE,
       user_id TEXT NOT NULL UNIQUE,
+      owner_user_id TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
-      staff_password_hash TEXT NOT NULL,
+      owner_name TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      province TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT '',
+      business_category TEXT NOT NULL DEFAULT '',
+      latitude REAL,
+      longitude REAL,
+      parent_store_id INTEGER,
+      is_branch INTEGER NOT NULL DEFAULT 0,
+      branch_label TEXT NOT NULL DEFAULT '',
+      name_normalized TEXT NOT NULL DEFAULT '',
+      address_normalized TEXT NOT NULL DEFAULT '',
+      staff_password_hash TEXT NOT NULL DEFAULT '',
+      owner_password_hash TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
-      subscription_plan TEXT,
-      subscription_price INTEGER NOT NULL DEFAULT 0,
-      subscription_start_at TEXT,
-      subscription_end_at TEXT,
-      ad_mode TEXT NOT NULL DEFAULT 'none',
-      ad_plan TEXT,
-      ad_price INTEGER NOT NULL DEFAULT 0,
-      ad_start_at TEXT,
-      ad_end_at TEXT,
+      is_registered INTEGER NOT NULL DEFAULT 1,
+      is_trial INTEGER NOT NULL DEFAULT 0,
+      ad_mode TEXT NOT NULL DEFAULT 'developer',
+      custom_background TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
@@ -147,45 +186,106 @@ export function initDatabase(): void {
       setting_key TEXT PRIMARY KEY,
       setting_value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS consumers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS store_staff_accounts (
+      id TEXT PRIMARY KEY,
+      store_id INTEGER NOT NULL,
+      parent_store_id INTEGER,
+      user_id TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS business_categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS billing_settlements (
+      id TEXT PRIMARY KEY,
+      root_store_id INTEGER NOT NULL UNIQUE,
+      store_id INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'unpaid',
+      settled_until_at TEXT NOT NULL DEFAULT '',
+      last_order_count INTEGER NOT NULL DEFAULT 0,
+      last_total_fee INTEGER NOT NULL DEFAULT 0,
+      last_developer_share INTEGER NOT NULL DEFAULT 0,
+      last_store_share INTEGER NOT NULL DEFAULT 0,
+      owner_note TEXT NOT NULL DEFAULT '',
+      confirmed_at TEXT,
+      verified_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
-  // Safe incremental column upgrades on existing stores table
-  if (!hasColumn('stores', 'ad_mode')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN ad_mode TEXT NOT NULL DEFAULT 'none';`);
+  const storeColumns: Array<[string, string]> = [
+    ['ad_mode', `TEXT NOT NULL DEFAULT 'developer'`],
+    ['is_registered', `INTEGER NOT NULL DEFAULT 1`],
+    ['custom_background', `TEXT NOT NULL DEFAULT ''`],
+    ['owner_user_id', `TEXT NOT NULL DEFAULT ''`],
+    ['owner_password_hash', `TEXT NOT NULL DEFAULT ''`],
+    ['is_trial', `INTEGER NOT NULL DEFAULT 0`],
+    ['owner_name', `TEXT NOT NULL DEFAULT ''`],
+    ['address', `TEXT NOT NULL DEFAULT ''`],
+    ['province', `TEXT NOT NULL DEFAULT ''`],
+    ['city', `TEXT NOT NULL DEFAULT ''`],
+    ['business_category', `TEXT NOT NULL DEFAULT ''`],
+    ['latitude', `REAL`],
+    ['longitude', `REAL`],
+    ['parent_store_id', `INTEGER`],
+    ['is_branch', `INTEGER NOT NULL DEFAULT 0`],
+    ['branch_label', `TEXT NOT NULL DEFAULT ''`],
+    ['name_normalized', `TEXT NOT NULL DEFAULT ''`],
+    ['address_normalized', `TEXT NOT NULL DEFAULT ''`],
+  ];
+  for (const [col, def] of storeColumns) {
+    if (!hasColumn('stores', col)) {
+      db.exec(`ALTER TABLE stores ADD COLUMN ${col} ${def};`);
+    }
   }
-  if (!hasColumn('stores', 'ad_plan')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN ad_plan TEXT;`);
+
+  db.exec(`DROP INDEX IF EXISTS idx_stores_owner_user_id;`);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_stores_owner_user_id
+      ON stores(LOWER(TRIM(owner_user_id)))
+      WHERE TRIM(owner_user_id) != '';
+    CREATE INDEX IF NOT EXISTS idx_stores_parent ON stores(parent_store_id);
+    CREATE INDEX IF NOT EXISTS idx_stores_norm_name ON stores(name_normalized);
+    CREATE INDEX IF NOT EXISTS idx_stores_norm_addr ON stores(address_normalized);
+    CREATE INDEX IF NOT EXISTS idx_consumers_uid ON consumers(LOWER(TRIM(user_id)));
+    CREATE INDEX IF NOT EXISTS idx_staff_acc_store ON store_staff_accounts(store_id);
+    CREATE INDEX IF NOT EXISTS idx_staff_acc_uid ON store_staff_accounts(LOWER(TRIM(user_id)));
+  `);
+
+  // Backfill normalized name & address for pre-existing rows
+  const unnormalizedRows = db
+    .prepare(`SELECT id, name, address FROM stores WHERE name_normalized = ''`)
+    .all() as Array<{ id: number; name: string; address?: string }>;
+  for (const row of unnormalizedRows) {
+    db.prepare(`UPDATE stores SET name_normalized = ?, address_normalized = ? WHERE id = ?`).run(
+      normalizeStoreIdentity(row.name),
+      normalizeStoreIdentity(row.address || ''),
+      row.id
+    );
   }
-  if (!hasColumn('stores', 'ad_price')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN ad_price INTEGER NOT NULL DEFAULT 0;`);
-  }
-  if (!hasColumn('stores', 'ad_start_at')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN ad_start_at TEXT;`);
-  }
-  if (!hasColumn('stores', 'ad_end_at')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN ad_end_at TEXT;`);
-  }
-  if (!hasColumn('stores', 'is_registered')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN is_registered INTEGER NOT NULL DEFAULT 0;`);
-    db.exec(`UPDATE stores SET is_registered = 1 WHERE LOWER(user_id) != 'toko01';`);
-  }
-  if (!hasColumn('stores', 'custom_background')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN custom_background TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!hasColumn('stores', 'owner_user_id')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!hasColumn('stores', 'owner_password_hash')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN owner_password_hash TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!hasColumn('stores', 'is_trial')) {
-    db.exec(`ALTER TABLE stores ADD COLUMN is_trial INTEGER NOT NULL DEFAULT 0;`);
-  }
-  db.exec(
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_owner_user_id
-     ON stores(LOWER(TRIM(owner_user_id)))
-     WHERE TRIM(owner_user_id) != '';`
-  );
 
   // Seed developer auth hash if absent
   const devRow = db.prepare(`SELECT id FROM developer_auth WHERE id = 1`).get();
@@ -203,202 +303,48 @@ export function initDatabase(): void {
     ).run(new Date().toISOString());
   }
 
-  // Check if legacy single-store tables exist without store_id
-  const productsTableExists = tableExists('products');
-  const needsMigration = productsTableExists && !hasColumn('products', 'store_id');
-
-  if (needsMigration) {
-    migrateLegacySingleStoreData();
-  } else {
-    createMultiStoreTables();
-  }
-
-  // Safe incremental column upgrades on product_specs table
-  if (!hasColumn('product_specs', 'ai_price_tier')) {
-    db.exec(`ALTER TABLE product_specs ADD COLUMN ai_price_tier TEXT;`);
-  }
-  if (!hasColumn('product_specs', 'competitor_price_note')) {
-    db.exec(`ALTER TABLE product_specs ADD COLUMN competitor_price_note TEXT NOT NULL DEFAULT '';`);
-  }
-
-  // Safe incremental column upgrades on ad_videos and ad_banners tables for brand ad duration & multi-brand
-  if (!hasColumn('ad_videos', 'brand_key')) {
-    db.exec(`ALTER TABLE ad_videos ADD COLUMN brand_key TEXT NOT NULL DEFAULT 'default';`);
-  }
-  if (!hasColumn('ad_videos', 'brand_name')) {
-    db.exec(`ALTER TABLE ad_videos ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!hasColumn('ad_videos', 'package_months')) {
-    db.exec(`ALTER TABLE ad_videos ADD COLUMN package_months INTEGER NOT NULL DEFAULT 3;`);
-  }
-  if (!hasColumn('ad_videos', 'expires_at')) {
-    db.exec(`ALTER TABLE ad_videos ADD COLUMN expires_at TEXT;`);
-  }
-  db.exec(`DROP INDEX IF EXISTS idx_ad_videos_slot;`);
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_videos_brand_slot
-      ON ad_videos(owner_type, COALESCE(store_id, 0), brand_key, slot_number);
-  `);
-
-  if (!hasColumn('ad_banners', 'brand_key')) {
-    db.exec(`ALTER TABLE ad_banners ADD COLUMN brand_key TEXT NOT NULL DEFAULT 'default';`);
-  }
-  if (!hasColumn('ad_banners', 'brand_name')) {
-    db.exec(`ALTER TABLE ad_banners ADD COLUMN brand_name TEXT NOT NULL DEFAULT '';`);
-  }
-  if (!hasColumn('ad_banners', 'package_months')) {
-    db.exec(`ALTER TABLE ad_banners ADD COLUMN package_months INTEGER NOT NULL DEFAULT 3;`);
-  }
-  if (!hasColumn('ad_banners', 'expires_at')) {
-    db.exec(`ALTER TABLE ad_banners ADD COLUMN expires_at TEXT;`);
-  }
-  db.exec(`DROP INDEX IF EXISTS idx_ad_banners_slot;`);
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_banners_brand_slot
-      ON ad_banners(owner_type, COALESCE(store_id, 0), brand_key, slot_number);
-  `);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS ad_brand_campaigns (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
-      store_id INTEGER,
-      brand_key TEXT NOT NULL,
-      brand_name TEXT NOT NULL DEFAULT '',
-      package_months INTEGER NOT NULL DEFAULT 3,
-      expires_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_brand_campaigns_key
-      ON ad_brand_campaigns(owner_type, COALESCE(store_id, 0), brand_key);
-  `);
-
-  // Safe incremental column upgrades on store_inventory for product pricing & discounts
-  if (!hasColumn('store_inventory', 'original_price')) {
-    db.exec(`ALTER TABLE store_inventory ADD COLUMN original_price INTEGER NOT NULL DEFAULT 0;`);
-    db.exec(`UPDATE store_inventory SET original_price = store_price WHERE original_price = 0 AND store_price > 0;`);
-  }
-  if (!hasColumn('store_inventory', 'discount_type')) {
-    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_type TEXT NOT NULL DEFAULT 'none';`);
-  }
-  if (!hasColumn('store_inventory', 'discount_value')) {
-    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;`);
-  }
-
-  // Safe incremental column upgrades on sales_orders & sales_order_items for Orderan Masuk / History Orderan & Pembayaran
-  if (tableExists('sales_orders')) {
-    if (!hasColumn('sales_orders', 'note')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN note TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'status')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN status TEXT NOT NULL DEFAULT 'incoming';`);
-    }
-    if (!hasColumn('sales_orders', 'printed_at')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN printed_at TEXT;`);
-    }
-    if (!hasColumn('sales_orders', 'printer_name')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN printer_name TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_method')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'cash';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_status')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'waiting_cash';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_channel')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_channel TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_reference')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_reference TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_target_summary')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_target_summary TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'qris_payload')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN qris_payload TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_verified_source')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_verified_source TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_commit_hash')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_commit_hash TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'payment_verification_proof')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_verification_proof TEXT NOT NULL DEFAULT '';`);
-    }
-    if (!hasColumn('sales_orders', 'paid_at')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN paid_at TEXT;`);
-    }
-    if (!hasColumn('sales_orders', 'payment_updated_at')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_updated_at TEXT;`);
-    }
-    if (!hasColumn('sales_orders', 'payment_expires_at')) {
-      db.exec(`ALTER TABLE sales_orders ADD COLUMN payment_expires_at TEXT;`);
-    }
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_sales_orders_store_status ON sales_orders(store_id, status, created_at);`
-    );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_sales_orders_payment_ref ON sales_orders(payment_reference);`
+  // Seed default service fee config if absent (Rp5.000 = Rp3.500 Developer + Rp1.500 Store, 30 days)
+  const feeCfgRow = db
+    .prepare(`SELECT setting_key FROM app_settings WHERE setting_key = 'service_fee_config'`)
+    .get();
+  if (!feeCfgRow) {
+    db.prepare(`INSERT INTO app_settings (setting_key, setting_value) VALUES ('service_fee_config', ?)`).run(
+      JSON.stringify({
+        totalFee: DEFAULT_SERVICE_FEE_TOTAL,
+        developerShare: DEFAULT_DEVELOPER_FEE_SHARE,
+        storeShare: DEFAULT_STORE_FEE_SHARE,
+        maxLateDays: SERVICE_FEE_MAX_LATE_DAYS,
+        updatedAt: new Date().toISOString(),
+      })
     );
   }
-  if (tableExists('sales_order_items') && !hasColumn('sales_order_items', 'variant')) {
-    db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
+
+  // Seed 6 default business categories if table is empty
+  const catCountRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM business_categories`)
+    .get() as { cnt: number };
+  if ((catCountRow?.cnt || 0) === 0) {
+    const insertCat = db.prepare(
+      `INSERT OR IGNORE INTO business_categories (id, name, slug, is_default, created_at, updated_at)
+       VALUES (?, ?, ?, 1, ?, ?)`
+    );
+    const nowIso = new Date().toISOString();
+    for (const catName of DEFAULT_BUSINESS_CATEGORY_NAMES) {
+      const slug = slugifyCategoryName(catName);
+      insertCat.run(`cat_${slug}`, catName, slug, nowIso, nowIso);
+    }
   }
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS store_payment_settings (
-      store_id INTEGER PRIMARY KEY,
-      cash_enabled INTEGER NOT NULL DEFAULT 1,
-      bank_transfer_enabled INTEGER NOT NULL DEFAULT 0,
-      ewallet_qris_enabled INTEGER NOT NULL DEFAULT 0,
-      bank_name TEXT NOT NULL DEFAULT '',
-      bank_account_number TEXT NOT NULL DEFAULT '',
-      bank_account_holder TEXT NOT NULL DEFAULT '',
-      ewallet_provider TEXT NOT NULL DEFAULT '',
-      ewallet_account_number TEXT NOT NULL DEFAULT '',
-      ewallet_account_name TEXT NOT NULL DEFAULT '',
-      qris_merchant_name TEXT NOT NULL DEFAULT '',
-      qris_payload TEXT NOT NULL DEFAULT '',
-      qris_image_url TEXT NOT NULL DEFAULT '',
-      payment_instructions TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
+  createMultiStoreTables();
+  upgradeAdTablesForTargetingAndDynamicSlots();
+  ensureInventoryAndOrderColumns();
 
-    CREATE TABLE IF NOT EXISTS payment_intents (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      store_id INTEGER NOT NULL,
-      receipt_number TEXT NOT NULL,
-      payment_method TEXT NOT NULL,
-      payment_status TEXT NOT NULL DEFAULT 'pending_online',
-      payment_channel TEXT NOT NULL DEFAULT '',
-      payment_reference TEXT NOT NULL,
-      payment_target_summary TEXT NOT NULL DEFAULT '',
-      qris_payload TEXT NOT NULL DEFAULT '',
-      payment_commit_hash TEXT NOT NULL,
-      payment_reveal_token TEXT NOT NULL,
-      total_amount INTEGER NOT NULL DEFAULT 0,
-      expires_at TEXT NOT NULL,
-      verified_source TEXT NOT NULL DEFAULT '',
-      paid_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      UNIQUE(store_id, receipt_number)
-    );
-    CREATE INDEX IF NOT EXISTS idx_payment_intents_ref ON payment_intents(payment_reference);
-  `);
-
-  purgeExpiredAds();
-
-  // Remove any legacy unregistered placeholder store so Developer Portal and login stay 100% consistent
-  db.prepare(`DELETE FROM stores WHERE LOWER(TRIM(user_id)) = 'toko01' AND is_registered = 0`).run();
+  // Remove any legacy unregistered placeholder / trial rows
+  db.prepare(`DELETE FROM stores WHERE is_trial = 1 OR (LOWER(TRIM(user_id)) = 'toko01' AND is_registered = 0)`).run();
 }
 
 function createMultiStoreTables(): void {
   db.exec(`
-    -- 1. Data utama produk (terpisah per store_id)
     CREATE TABLE IF NOT EXISTS products (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
@@ -414,7 +360,6 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    -- 2. Informasi dan spesifikasi produk
     CREATE TABLE IF NOT EXISTS product_specs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_id INTEGER NOT NULL UNIQUE,
@@ -432,7 +377,6 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
     );
 
-    -- 3. Foto produk
     CREATE TABLE IF NOT EXISTS product_photos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_id INTEGER NOT NULL UNIQUE,
@@ -443,7 +387,6 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
     );
 
-    -- 4. Harga dan stok toko
     CREATE TABLE IF NOT EXISTS store_inventory (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_id INTEGER NOT NULL UNIQUE,
@@ -456,7 +399,6 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
     );
 
-    -- 5. Riwayat pencarian dan perbandingan (terpisah per store_id)
     CREATE TABLE IF NOT EXISTS search_comparison_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
@@ -472,18 +414,16 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    -- 6. Penilaian kepuasan konsumen (1 penilaian per sesi per toko)
     CREATE TABLE IF NOT EXISTS customer_ratings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
       session_id TEXT NOT NULL,
-      rating INTEGER NOT NULL CHECK(rating IN (1, 2, 3)),
+      rating INTEGER NOT NULL CHECK(rating IN (1, 2, 3, 4, 5)),
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       UNIQUE(store_id, session_id),
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    -- 7. Laporan aktivitas (terpisah per store_id)
     CREATE TABLE IF NOT EXISTS activity_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
@@ -495,67 +435,50 @@ function createMultiStoreTables(): void {
       FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
     );
 
-    -- 8. Video Iklan Berbayar (10 slot per brand, maks 10 brand per toko/pengembang)
     CREATE TABLE IF NOT EXISTS ad_videos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('developer')),
       store_id INTEGER,
       brand_key TEXT NOT NULL DEFAULT 'default',
-      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
+      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 200),
       title TEXT NOT NULL DEFAULT '',
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       duration_seconds REAL NOT NULL DEFAULT 0,
       file_size_bytes INTEGER NOT NULL DEFAULT 0,
       brand_name TEXT NOT NULL DEFAULT '',
-      package_months INTEGER NOT NULL DEFAULT 3,
-      expires_at TEXT,
+      target_category TEXT NOT NULL DEFAULT '',
+      target_province TEXT NOT NULL DEFAULT '',
+      target_city TEXT NOT NULL DEFAULT '',
+      target_store_ids TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
-    -- 9. Gambar Banner Iklan Berbayar (10 slot per brand, maks 10 brand per toko/pengembang)
     CREATE TABLE IF NOT EXISTS ad_banners (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
+      owner_type TEXT NOT NULL CHECK(owner_type IN ('developer')),
       store_id INTEGER,
       brand_key TEXT NOT NULL DEFAULT 'default',
-      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 10),
+      slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 200),
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       file_size_bytes INTEGER NOT NULL DEFAULT 0,
       brand_name TEXT NOT NULL DEFAULT '',
-      package_months INTEGER NOT NULL DEFAULT 3,
-      expires_at TEXT,
+      target_category TEXT NOT NULL DEFAULT '',
+      target_province TEXT NOT NULL DEFAULT '',
+      target_city TEXT NOT NULL DEFAULT '',
+      target_store_ids TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
-    -- 9b. Daftar Campaign Brand Iklan Berbayar (maks 10 brand aktif bersamaan)
-    CREATE TABLE IF NOT EXISTS ad_brand_campaigns (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_type TEXT NOT NULL CHECK(owner_type IN ('store', 'developer')),
-      store_id INTEGER,
-      brand_key TEXT NOT NULL,
-      brand_name TEXT NOT NULL DEFAULT '',
-      package_months INTEGER NOT NULL DEFAULT 3,
-      expires_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_brand_campaigns_key
-      ON ad_brand_campaigns(owner_type, COALESCE(store_id, 0), brand_key);
     CREATE INDEX IF NOT EXISTS idx_products_store_cat ON products(store_id, category_slug);
     CREATE INDEX IF NOT EXISTS idx_history_store_created ON search_comparison_history(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ratings_store_created ON customer_ratings(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_store_created ON activity_logs(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_action ON activity_logs(action_type);
 
-    -- 10. Transaksi Penjualan / Sell-Out Konsumen (terpisah per store_id)
     CREATE TABLE IF NOT EXISTS sales_orders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
@@ -566,6 +489,9 @@ function createMultiStoreTables(): void {
       note TEXT NOT NULL DEFAULT '',
       subtotal_amount INTEGER NOT NULL DEFAULT 0,
       priority_fee INTEGER NOT NULL DEFAULT 0,
+      service_fee INTEGER NOT NULL DEFAULT 5000,
+      developer_fee_share INTEGER NOT NULL DEFAULT 3500,
+      store_fee_share INTEGER NOT NULL DEFAULT 1500,
       total_amount INTEGER NOT NULL DEFAULT 0,
       is_priority_order INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'incoming',
@@ -607,543 +533,191 @@ function createMultiStoreTables(): void {
 
     CREATE INDEX IF NOT EXISTS idx_sales_orders_store_created ON sales_orders(store_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_sales_items_store_brand ON sales_order_items(store_id, brand, created_at);
+
+    CREATE TABLE IF NOT EXISTS store_payment_settings (
+      store_id INTEGER PRIMARY KEY,
+      cash_enabled INTEGER NOT NULL DEFAULT 1,
+      bank_transfer_enabled INTEGER NOT NULL DEFAULT 0,
+      ewallet_qris_enabled INTEGER NOT NULL DEFAULT 0,
+      bank_name TEXT NOT NULL DEFAULT '',
+      bank_account_number TEXT NOT NULL DEFAULT '',
+      bank_account_holder TEXT NOT NULL DEFAULT '',
+      ewallet_provider TEXT NOT NULL DEFAULT '',
+      ewallet_account_number TEXT NOT NULL DEFAULT '',
+      ewallet_account_name TEXT NOT NULL DEFAULT '',
+      qris_merchant_name TEXT NOT NULL DEFAULT '',
+      qris_payload TEXT NOT NULL DEFAULT '',
+      qris_image_url TEXT NOT NULL DEFAULT '',
+      payment_instructions TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payment_intents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL,
+      receipt_number TEXT NOT NULL,
+      payment_method TEXT NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'pending_online',
+      payment_channel TEXT NOT NULL DEFAULT '',
+      payment_reference TEXT NOT NULL,
+      payment_target_summary TEXT NOT NULL DEFAULT '',
+      qris_payload TEXT NOT NULL DEFAULT '',
+      payment_commit_hash TEXT NOT NULL,
+      payment_reveal_token TEXT NOT NULL,
+      total_amount INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      verified_source TEXT NOT NULL DEFAULT '',
+      paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(store_id, receipt_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_ref ON payment_intents(payment_reference);
   `);
 }
 
-function migrateLegacySingleStoreData(): void {
-  db.pragma('foreign_keys = OFF');
-  const runMigration = db.transaction(() => {
-    // Carry over old staff password hash if present, else generate random placeholder
-    let legacyStaffHash = hashPassword(crypto.randomBytes(12).toString('hex'));
-    if (tableExists('staff_auth')) {
-      const oldAuth = db.prepare(`SELECT password_hash FROM staff_auth WHERE id = 1`).get() as
-        | { password_hash: string }
-        | undefined;
-      if (oldAuth?.password_hash) {
-        legacyStaffHash = oldAuth.password_hash;
+function upgradeAdTablesForTargetingAndDynamicSlots(): void {
+  // Rebuild legacy ad_videos / ad_banners once if old CHECK(slot_number BETWEEN 1 AND 10) exists
+  if (tableExists('ad_videos') && !hasColumn('ad_videos', 'target_category')) {
+    db.pragma('foreign_keys = OFF');
+    const tx = db.transaction(() => {
+      db.exec(`ALTER TABLE ad_videos RENAME TO ad_videos_old;`);
+      db.exec(`
+        CREATE TABLE ad_videos (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner_type TEXT NOT NULL CHECK(owner_type IN ('developer')),
+          store_id INTEGER,
+          brand_key TEXT NOT NULL DEFAULT 'default',
+          slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 200),
+          title TEXT NOT NULL DEFAULT '',
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          duration_seconds REAL NOT NULL DEFAULT 0,
+          file_size_bytes INTEGER NOT NULL DEFAULT 0,
+          brand_name TEXT NOT NULL DEFAULT '',
+          target_category TEXT NOT NULL DEFAULT '',
+          target_province TEXT NOT NULL DEFAULT '',
+          target_city TEXT NOT NULL DEFAULT '',
+          target_store_ids TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO ad_videos (
+          id, owner_type, store_id, brand_key, slot_number, title, file_name, mime_type,
+          duration_seconds, file_size_bytes, brand_name, created_at, updated_at
+        )
+        SELECT id, 'developer', NULL, COALESCE(brand_key, 'default'), slot_number, title, file_name, mime_type,
+               duration_seconds, file_size_bytes, COALESCE(brand_name, ''), created_at, updated_at
+        FROM ad_videos_old
+        WHERE owner_type = 'developer' AND slot_number BETWEEN 1 AND 200;
+        DROP TABLE ad_videos_old;
+      `);
+    });
+    tx();
+    db.pragma('foreign_keys = ON');
+  }
+
+  if (tableExists('ad_banners') && !hasColumn('ad_banners', 'target_category')) {
+    db.pragma('foreign_keys = OFF');
+    const tx = db.transaction(() => {
+      db.exec(`ALTER TABLE ad_banners RENAME TO ad_banners_old;`);
+      db.exec(`
+        CREATE TABLE ad_banners (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner_type TEXT NOT NULL CHECK(owner_type IN ('developer')),
+          store_id INTEGER,
+          brand_key TEXT NOT NULL DEFAULT 'default',
+          slot_number INTEGER NOT NULL CHECK(slot_number BETWEEN 1 AND 200),
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          file_size_bytes INTEGER NOT NULL DEFAULT 0,
+          brand_name TEXT NOT NULL DEFAULT '',
+          target_category TEXT NOT NULL DEFAULT '',
+          target_province TEXT NOT NULL DEFAULT '',
+          target_city TEXT NOT NULL DEFAULT '',
+          target_store_ids TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO ad_banners (
+          id, owner_type, store_id, brand_key, slot_number, file_name, mime_type,
+          file_size_bytes, brand_name, created_at, updated_at
+        )
+        SELECT id, 'developer', NULL, COALESCE(brand_key, 'default'), slot_number, file_name, mime_type,
+               file_size_bytes, COALESCE(brand_name, ''), created_at, updated_at
+        FROM ad_banners_old
+        WHERE owner_type = 'developer' AND slot_number BETWEEN 1 AND 200;
+        DROP TABLE ad_banners_old;
+      `);
+    });
+    tx();
+    db.pragma('foreign_keys = ON');
+  }
+
+  db.exec(`
+    DROP INDEX IF EXISTS idx_ad_videos_slot;
+    DROP INDEX IF EXISTS idx_ad_videos_brand_slot;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_videos_dev_slot
+      ON ad_videos(owner_type, slot_number);
+
+    DROP INDEX IF EXISTS idx_ad_banners_slot;
+    DROP INDEX IF EXISTS idx_ad_banners_brand_slot;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ad_banners_dev_slot
+      ON ad_banners(owner_type, slot_number);
+  `);
+}
+
+function ensureInventoryAndOrderColumns(): void {
+  if (!hasColumn('store_inventory', 'original_price')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN original_price INTEGER NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE store_inventory SET original_price = store_price WHERE original_price = 0 AND store_price > 0;`);
+  }
+  if (!hasColumn('store_inventory', 'discount_type')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_type TEXT NOT NULL DEFAULT 'none';`);
+  }
+  if (!hasColumn('store_inventory', 'discount_value')) {
+    db.exec(`ALTER TABLE store_inventory ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (tableExists('sales_orders')) {
+    const orderCols: Array<[string, string]> = [
+      ['note', `TEXT NOT NULL DEFAULT ''`],
+      ['status', `TEXT NOT NULL DEFAULT 'incoming'`],
+      ['printed_at', `TEXT`],
+      ['printer_name', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_method', `TEXT NOT NULL DEFAULT 'cash'`],
+      ['payment_status', `TEXT NOT NULL DEFAULT 'waiting_cash'`],
+      ['payment_channel', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_reference', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_target_summary', `TEXT NOT NULL DEFAULT ''`],
+      ['qris_payload', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_verified_source', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_commit_hash', `TEXT NOT NULL DEFAULT ''`],
+      ['payment_verification_proof', `TEXT NOT NULL DEFAULT ''`],
+      ['paid_at', `TEXT`],
+      ['payment_updated_at', `TEXT`],
+      ['payment_expires_at', `TEXT`],
+      ['service_fee', `INTEGER NOT NULL DEFAULT ${DEFAULT_SERVICE_FEE_TOTAL}`],
+      ['developer_fee_share', `INTEGER NOT NULL DEFAULT ${DEFAULT_DEVELOPER_FEE_SHARE}`],
+      ['store_fee_share', `INTEGER NOT NULL DEFAULT ${DEFAULT_STORE_FEE_SHARE}`],
+    ];
+    for (const [col, def] of orderCols) {
+      if (!hasColumn('sales_orders', col)) {
+        db.exec(`ALTER TABLE sales_orders ADD COLUMN ${col} ${def};`);
       }
     }
-
-    const dates = addMonthsSqlDatetime(12);
-    const storeInfo = db
-      .prepare(
-        `INSERT INTO stores (
-          store_code, user_id, name, staff_password_hash, is_active,
-          subscription_plan, subscription_price, subscription_start_at, subscription_end_at
-        ) VALUES ('TOKO-01', 'toko01', 'Toko Bayi Bunda', ?, 1, '12_months', 1450000, ?, ?)`
-      )
-      .run(legacyStaffHash, dates.start, dates.end);
-    const defaultStoreId = Number(storeInfo.lastInsertRowid);
-
-    db.exec(`ALTER TABLE products RENAME TO products_legacy;`);
-    db.exec(`ALTER TABLE search_comparison_history RENAME TO history_legacy;`);
-    db.exec(`ALTER TABLE customer_ratings RENAME TO ratings_legacy;`);
-    db.exec(`ALTER TABLE activity_logs RENAME TO logs_legacy;`);
-
-    // Rename child tables so foreign keys point cleanly to the new products table
-    db.exec(`ALTER TABLE product_specs RENAME TO product_specs_legacy;`);
-    db.exec(`ALTER TABLE product_photos RENAME TO product_photos_legacy;`);
-    db.exec(`ALTER TABLE store_inventory RENAME TO store_inventory_legacy;`);
-
-    createMultiStoreTables();
-
-    db.prepare(
-      `INSERT INTO products (id, store_id, category_slug, name, brand, variant, size_volume, barcode, is_active, created_at, updated_at)
-       SELECT id, ?, category_slug, name, brand, variant, size_volume, barcode, is_active, created_at, updated_at FROM products_legacy`
-    ).run(defaultStoreId);
-
-    db.exec(`
-      INSERT INTO product_specs (id, product_id, description, composition, specifications, benefits, usage_instructions, age_recommendation, verified_source, ai_verified, updated_at)
-      SELECT id, product_id, description, composition, specifications, benefits, usage_instructions, age_recommendation, verified_source, ai_verified, updated_at FROM product_specs_legacy;
-
-      INSERT INTO product_photos (id, product_id, primary_photo_url, front_packaging_url, back_packaging_url, updated_at)
-      SELECT id, product_id, primary_photo_url, front_packaging_url, back_packaging_url, updated_at FROM product_photos_legacy;
-
-      INSERT INTO store_inventory (id, product_id, store_price, stock_qty, updated_at)
-      SELECT id, product_id, store_price, stock_qty, updated_at FROM store_inventory_legacy;
-    `);
-
-    db.prepare(
-      `INSERT INTO search_comparison_history (id, store_id, session_id, event_type, query_text, category_slug, result_count, compared_product_ids, user_needs_json, ai_recommendation_summary, created_at)
-       SELECT id, ?, session_id, event_type, query_text, category_slug, result_count, compared_product_ids, user_needs_json, ai_recommendation_summary, created_at FROM history_legacy`
-    ).run(defaultStoreId);
-
-    db.prepare(
-      `INSERT INTO customer_ratings (id, store_id, session_id, rating, created_at)
-       SELECT id, ?, session_id, rating, created_at FROM ratings_legacy`
-    ).run(defaultStoreId);
-
-    db.prepare(
-      `INSERT INTO activity_logs (id, store_id, session_id, action_type, target_id, metadata_json, created_at)
-       SELECT id, ?, session_id, action_type, target_id, metadata_json, created_at FROM logs_legacy`
-    ).run(defaultStoreId);
-
-    db.exec(`
-      DROP TABLE products_legacy;
-      DROP TABLE product_specs_legacy;
-      DROP TABLE product_photos_legacy;
-      DROP TABLE store_inventory_legacy;
-      DROP TABLE history_legacy;
-      DROP TABLE ratings_legacy;
-      DROP TABLE logs_legacy;
-    `);
-  });
-
-  runMigration();
-  db.pragma('foreign_keys = ON');
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_sales_orders_store_status ON sales_orders(store_id, status, created_at);`
+    );
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_sales_orders_payment_ref ON sales_orders(payment_reference);`
+    );
+  }
+  if (tableExists('sales_order_items') && !hasColumn('sales_order_items', 'variant')) {
+    db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
+  }
 }
 
-interface SeedProduct {
-  categorySlug: CategorySlug;
-  name: string;
-  brand: string;
-  variant: string;
-  sizeVolume: string;
-  barcode: string;
-  description: string;
-  composition: string;
-  specifications: string;
-  benefits: string;
-  usageInstructions: string;
-  ageRecommendation: string;
-  verifiedSource: string;
-  primaryPhotoUrl: string;
-  storePrice: number;
-  stockQty: number;
-}
-
-function seedInitialProductsForStore(storeId: number): void {
-  const seeds: SeedProduct[] = [
-    {
-      categorySlug: 'susu-bayi',
-      name: 'Lactogen 1 Happynutri',
-      brand: 'Nestle',
-      variant: 'Tahap 1 (Plain)',
-      sizeVolume: '750 g',
-      barcode: '8992696410121',
-      description: 'Susu formula bayi bubuk untuk membantu memenuhi kebutuhan nutrisi awal si kecil apabila diperlukan pendampingan sesuai anjuran tenaga kesehatan.',
-      composition: 'Laktosa, minyak nabati, susu bubuk skim, whey terdemineralisasi, prebiotik GOS/FOS, DHA, ARA, vitamin & mineral.',
-      specifications: 'Kemasan dus karton berlapis aluminium foil, berat bersih 750 g, dilengkapi sendok takar higienis.',
-      benefits: 'Mendukung asupan energi harian, zat besi, kalsium, dan probiotik L. reuteri untuk pencernaan nyaman.',
-      usageInstructions: 'Cuci tangan dan sterilkan botol. Larutkan sesuai takaran pada kemasan dengan air matang hangat (~40°C).',
-      ageRecommendation: '0–6 bulan (konsultasikan dengan tenaga kesehatan sebelum penggunaan)',
-      verifiedSource: 'Label Kemasan Resmi Nestle Indonesia & BPOM RI',
-      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
-      storePrice: 118000,
-      stockQty: 14,
-    },
-    {
-      categorySlug: 'susu-bayi',
-      name: 'Bebelove 1 Formula Bayi',
-      brand: 'Nutricia',
-      variant: 'Tahap 1',
-      sizeVolume: '800 g',
-      barcode: '8993351112045',
-      description: 'Formula bayi dalam kemasan kaleng higienis dengan kombinasi prebiotik FOS:GOS dan nutrisi esensial.',
-      composition: 'Susu skim bubuk, laktosa, minyak nabati, galakto-oligosakarida (GOS), frukto-oligosakarida (FOS), DHA, AA, 14 vitamin & 9 mineral.',
-      specifications: 'Kemasan kaleng 800 g dengan tutup rapat higienis, sendok takar di dalam kaleng.',
-      benefits: 'Membantu memenuhi kebutuhan zat besi, kalsium, prebiotik untuk saluran cerna, dan asam lemak esensial.',
-      usageInstructions: 'Gunakan air matang yang sudah didinginkan hingga hangat suam-suam kuku. Aduk hingga larut sempurna dan sajikan segera.',
-      ageRecommendation: '0–6 bulan (sesuai petunjuk dokter/tenaga kesehatan)',
-      verifiedSource: 'Situs Resmi Nutricia Indonesia & Informasi Kemasan Produk',
-      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
-      storePrice: 159000,
-      stockQty: 11,
-    },
-    {
-      categorySlug: 'susu-bayi',
-      name: 'S-26 Promil Gold Tahap 1',
-      brand: 'Wyeth Nutrition',
-      variant: 'Gold Tahap 1',
-      sizeVolume: '900 g',
-      barcode: '8992696523012',
-      description: 'Formula bayi premium dengan protein alfa-laktalbumin, DHA, kolin, dan lutein untuk mendukung fase tumbuh kembang awal.',
-      composition: 'Susu skim, laktosa, whey protein kaya alfa-laktalbumin, minyak nabati, oligofruktosa, DHA, AA, nukleotida, lutein, vitamin & mineral.',
-      specifications: 'Kaleng logam 900 g dengan tutup pengunci mudah buka dan pengait sendok takar.',
-      benefits: 'Mengandung nutrisi lengkap makro dan mikro termasuk kolin, zat besi, dan nukleotida.',
-      usageInstructions: 'Ikuti tabel takaran usia pada kaleng. Jangan panaskan di microwave. Habiskan dalam 4 minggu setelah dibuka.',
-      ageRecommendation: '0–6 bulan (konsultasikan kepada dokter anak untuk kebutuhan khusus)',
-      verifiedSource: 'Kemasan Resmi Wyeth Nutrition S-26 Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_susu_bayi_1795810588405.jpg',
-      storePrice: 335000,
-      stockQty: 8,
-    },
-    {
-      categorySlug: 'popok',
-      name: 'Sweety Bronze Dry X-Pert',
-      brand: 'Sweety',
-      variant: 'Pants M',
-      sizeVolume: 'M 32 pcs',
-      barcode: '8993189270123',
-      description: 'Popok celana harian dengan teknologi Smart Leak Lock yang menyerap cepat dan menjaga permukaan tetap kering.',
-      composition: 'Non-woven lembut, pulp selulosa, polimer penyerap super (SAP), lapisan pelindung breathable, karet pinggang elastis.',
-      specifications: 'Ukuran M (7–12 kg), isi 32 buah, tipe celana sekali pakai.',
-      benefits: 'Daya serap hingga 12 jam untuk pemakaian siang dan malam dengan sirkulasi udara baik.',
-      usageInstructions: 'Kenakan seperti celana, rapikan pelindung samping agar tidak terlipat. Ganti setiap 3–4 jam atau setelah BAB.',
-      ageRecommendation: 'Berat badan bayi 7–12 kg',
-      verifiedSource: 'Kemasan Resmi Sweety Care Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
-      storePrice: 52000,
-      stockQty: 26,
-    },
-    {
-      categorySlug: 'popok',
-      name: 'MamyPoko Pants X-tra Kering',
-      brand: 'MamyPoko',
-      variant: 'Pants M',
-      sizeVolume: 'M 32 pcs',
-      barcode: '8993189440210',
-      description: 'Popok celana dengan bantalan X-tra Kering yang mampu menyerap berkali-kali tanpa mudah menggembung.',
-      composition: 'Serat kapas sintetis lembut, gel penyerap tinggi, karet pinggang fleksibel, lapisan luar berpori.',
-      specifications: 'Ukuran M (7–12 kg), isi 32 pcs, dilengkapi garis penanda bagian depan/belakang.',
-      benefits: 'Menjaga kulit bayi tetap kering lebih lama dan mengurangi risiko lembap di area lipatan paha.',
-      usageInstructions: 'Pastikan karet paha tidak menekuk ke dalam. Robek bagian samping saat melepas popok.',
-      ageRecommendation: 'Berat badan bayi 7–12 kg',
-      verifiedSource: 'Situs Resmi Unicharm MamyPoko Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
-      storePrice: 64000,
-      stockQty: 22,
-    },
-    {
-      categorySlug: 'popok',
-      name: 'Makuku Air Diapers Slim',
-      brand: 'Makuku',
-      variant: 'SAP Core Slim M',
-      sizeVolume: 'M 32 pcs',
-      barcode: '6973872190124',
-      description: 'Popok super tipis 1,6 mm dengan inti struktur SAP murni tanpa pulp kayu sehingga anti gumpal dan tidak mudah bocor.',
-      composition: '100% Super Absorbent Polymer (SAP) inti tipis, serat halus ramah kulit sensitif, indikator urin.',
-      specifications: 'Ukuran M (6–11 kg), isi 32 pcs, ketebalan inti ±1,6 mm, fitur indikator kebasahan.',
-      benefits: 'Tidak menggembung saat penuh, permukaan tetap rata, membantu mengurangi risiko ruam popok akibat gesekan.',
-      usageInstructions: 'Periksa garis indikator kuning; bila berubah biru menandakan popok siap diganti.',
-      ageRecommendation: 'Berat badan bayi 6–11 kg',
-      verifiedSource: 'Spesifikasi Produk Resmi Makuku Family Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_popok_bayi_1795810588770.jpg',
-      storePrice: 99000,
-      stockQty: 15,
-    },
-    {
-      categorySlug: 'skincare-bayi',
-      name: "Johnson's Milk + Rice Baby Lotion",
-      brand: "Johnson's Baby",
-      variant: 'Milk + Rice',
-      sizeVolume: '200 ml',
-      barcode: '8991111105121',
-      description: 'Losion pelembap harian untuk menjaga kelembutan kulit bayi dengan ekstrak protein susu dan beras.',
-      composition: 'Aqua, Glycerin, Isopropyl Palmitate, Hydrolyzed Milk Protein, Oryza Sativa (Rice) Bran Extract, Vitamin E.',
-      specifications: 'Botol pump 200 ml, pH seimbang, hypoallergenic, tanpa tambahan paraben dan pewarna.',
-      benefits: 'Membantu melembapkan kulit kering bayi hingga 24 jam dengan tekstur ringan cepat meresap.',
-      usageInstructions: 'Usapkan lembut ke seluruh tubuh bayi setelah mandi. Hanya untuk pemakaian luar.',
-      ageRecommendation: 'Bayi baru lahir hingga balita',
-      verifiedSource: "Kemasan Resmi Johnson's Baby Indonesia",
-      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
-      storePrice: 36000,
-      stockQty: 24,
-    },
-    {
-      categorySlug: 'skincare-bayi',
-      name: 'Cetaphil Baby Daily Lotion',
-      brand: 'Cetaphil',
-      variant: 'With Organic Calendula',
-      sizeVolume: '400 ml',
-      barcode: '9318637043125',
-      description: 'Losion wajah dan tubuh bayi dengan Calendula organik, minyak almond manis, dan minyak biji bunga matahari.',
-      composition: 'Aqua, Helianthus Annuus Seed Oil, Sorbitol, Prunus Amygdalus Dulcis Oil, Calendula Officinalis Flower Extract, Panthenol.',
-      specifications: 'Botol besar 400 ml, teruji dermatologis, bebas minyak mineral dan paraben.',
-      benefits: 'Menenangkan kulit sensitif bayi sekaligus memperkuat lapisan pelindung kelembapan alami kulit.',
-      usageInstructions: 'Oleskan secukupnya pada wajah dan tubuh bayi setelah mandi atau saat kulit terasa kering.',
-      ageRecommendation: '0 bulan ke atas (kulit normal hingga sensitif)',
-      verifiedSource: 'Situs Resmi Cetaphil Indonesia & BPOM',
-      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
-      storePrice: 138000,
-      stockQty: 12,
-    },
-    {
-      categorySlug: 'skincare-bayi',
-      name: 'Mustela Hydra Bebe Body Lotion',
-      brand: 'Mustela',
-      variant: 'Avocado Perseose',
-      sizeVolume: '300 ml',
-      barcode: '3504105035822',
-      description: 'Losion perawatan kulit bayi dengan 97% bahan alami termasuk paten Avocado Perseose untuk hidrasi intensif.',
-      composition: 'Aqua, Helianthus Annuus Seed Oil, Glycerin, Persea Gratissima (Avocado) Fruit Extract, Jojoba Esters, Vitamin E.',
-      specifications: 'Botol pump 300 ml buatan Prancis, teruji klinis aman sejak hari pertama kelahiran.',
-      benefits: 'Memberikan kelembapan langsung dan jangka panjang serta menjaga kekayaan sel kulit bayi.',
-      usageInstructions: 'Tekan pump secukupnya, aplikasikan pagi dan malam pada kulit tubuh yang bersih dan kering.',
-      ageRecommendation: 'Sejak bayi baru lahir',
-      verifiedSource: 'Data Produk Resmi Mustela Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_skincare_bayi_1795810589449.jpg',
-      storePrice: 215000,
-      stockQty: 9,
-    },
-    {
-      categorySlug: 'botol-susu',
-      name: 'Pigeon Nursing Bottle PP Standard',
-      brand: 'Pigeon',
-      variant: 'Peristaltic Plus 120ml',
-      sizeVolume: '120 ml',
-      barcode: '4902508003421',
-      description: 'Botol susu berbahan Polypropylene (PP) bebas BPA yang ringan dengan dot silikon lembut untuk hisapan alami.',
-      composition: 'Badan botol Polypropylene (BPA-free, tahan panas hingga 110°C), dot silikon food-grade.',
-      specifications: 'Kapasitas 120 ml, leher standar, termasuk dot ukuran SS (newborn).',
-      benefits: 'Ringan digenggam, ekonomis, dan sistem katup udara dasar membantu mengurangi tersedak.',
-      usageInstructions: 'Cuci dengan sabun khusus botol dan sterilkan dengan air mendidih 3–5 menit atau alat steril uap.',
-      ageRecommendation: '0–3 bulan (dot SS bawaan)',
-      verifiedSource: 'Katalog Resmi Pigeon Baby Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
-      storePrice: 48000,
-      stockQty: 30,
-    },
-    {
-      categorySlug: 'botol-susu',
-      name: "Dr. Brown's Options+ Anti-Colic",
-      brand: "Dr. Brown's",
-      variant: 'Wide-Neck 150ml',
-      sizeVolume: '150 ml',
-      barcode: '072239318522',
-      description: 'Botol susu dengan sistem ventilasi internal paten untuk memisahkan udara dari susu sehingga mengurangi risiko kolik dan gas.',
-      composition: 'Polypropylene bebas BPA, sistem ventilasi internal TPE & PP food-grade, dot silikon tingkat 1.',
-      specifications: 'Kapasitas 150 ml, leher lebar, disertai sikat kecil pembersih pipa ventilasi.',
-      benefits: 'Membantu mengurangi perut kembung, gumoh, dan menjaga kestabilan nutrisi susu dari oksidasi gelembung udara.',
-      usageInstructions: 'Pasang pipa ventilasi internal hingga rapat sebelum menutup botol.',
-      ageRecommendation: '0 bulan ke atas',
-      verifiedSource: "Panduan Resmi Dr. Brown's Medical & Baby",
-      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
-      storePrice: 185000,
-      stockQty: 10,
-    },
-    {
-      categorySlug: 'botol-susu',
-      name: 'Comotomo Silicone Baby Bottle',
-      brand: 'Comotomo',
-      variant: 'Soft Silicone 150ml',
-      sizeVolume: '150 ml',
-      barcode: '886074000017',
-      description: 'Botol susu berbahan 100% silikon medis lembut menyerupai kulit dengan mulut ekstra lebar yang mudah dibersihkan tanpa sikat.',
-      composition: 'Silikon medis higienis 100% bebas BPA, PVC, dan phthalate; ring pengunci PP tahan panas.',
-      specifications: 'Kapasitas 150 ml, dual anti-colic vents pada dot, tahan suhu hingga 180°C.',
-      benefits: 'Sangat lembut diremas bayi, meminimalkan bingung puting, serta paling mudah dicuci dengan tangan.',
-      usageInstructions: 'Cuci bersih dengan air sabun hangat. Hindari benda tajam agar tidak menggores dinding silikon.',
-      ageRecommendation: '0–3 bulan (dot slow flow 1 lubang)',
-      verifiedSource: 'Spesifikasi Resmi Comotomo Baby',
-      primaryPhotoUrl: '/src/assets/images/cat_botol_susu_1795810589520.jpg',
-      storePrice: 265000,
-      stockQty: 7,
-    },
-    {
-      categorySlug: 'dot-bayi',
-      name: 'Huki Orthodontic Silicone Nipple',
-      brand: 'Baby Huki',
-      variant: 'Orthodontic Size S (Isi 2)',
-      sizeVolume: 'Isi 2 pcs (Size S)',
-      barcode: '8992721004512',
-      description: 'Dot berbentuk gepeng menyerupai puting ibu saat menyusui untuk membantu menjaga bentuk rahang dan gusi bayi.',
-      composition: 'Silikon cair jernih food-grade, bebas BPA dan zat pewarna.',
-      specifications: 'Ukuran S (lubang kecil), bentuk orthodontic, isi 2 pcs.',
-      benefits: 'Membantu mencegah perubahan posisi gigi depan saat bayi mulai tumbuh gigi.',
-      usageInstructions: 'Sterilkan 3 menit sebelum pemakaian pertama.',
-      ageRecommendation: '0–3 bulan',
-      verifiedSource: 'Data Produk Resmi Baby Huki Indonesia',
-      primaryPhotoUrl: '',
-      storePrice: 28000,
-      stockQty: 40,
-    },
-    {
-      categorySlug: 'dot-bayi',
-      name: 'Pigeon Peristaltic Nipple Pack',
-      brand: 'Pigeon',
-      variant: 'Silikon Lembut Size M (Isi 2)',
-      sizeVolume: 'Isi 2 pcs (Size M)',
-      barcode: '4902508011228',
-      description: 'Dot pengganti berbahan silikon elastis lembut dengan desain alur peristaltik untuk mendukung gerakan lidah alami.',
-      composition: '100% silikon food-grade bebas BPA, tahan panas hingga 120°C.',
-      specifications: 'Ukuran M (lubang Y-cut untuk usia 3–6 bulan), isi 2 buah per kemasan.',
-      benefits: 'Katup udara anti-sedak menjaga aliran tetap stabil tanpa dot mengempis.',
-      usageInstructions: 'Ganti dot setiap 1–2 bulan atau jika sudah terlihat buram/robek.',
-      ageRecommendation: '3–6 bulan',
-      verifiedSource: 'Kemasan Resmi Pigeon Indonesia',
-      primaryPhotoUrl: '',
-      storePrice: 38000,
-      stockQty: 34,
-    },
-    {
-      categorySlug: 'dot-bayi',
-      name: 'Philips Avent Natural Response Teat',
-      brand: 'Philips Avent',
-      variant: 'Flow 3 (Isi 2)',
-      sizeVolume: 'Isi 2 pcs (Flow 3)',
-      barcode: '8710103989028',
-      description: 'Dot pengganti untuk seri Natural Response dengan bukaan J-slit yang mencegah susu menetes saat botol dimiringkan.',
-      composition: 'Silikon medis bebas BPA dengan tekstur permukaan lembut anti-selip.',
-      specifications: 'Aliran Sedang (Flow 3), isi 2 pcs, kompatibel khusus dengan botol Philips Avent Natural.',
-      benefits: 'Bayi dapat minum, menelan, dan bernapas sesuai ritme alami tanpa tersedak aliran berlebih.',
-      usageInstructions: 'Periksa kondisi ujung dot sebelum sterilisasi.',
-      ageRecommendation: '1 bulan ke atas',
-      verifiedSource: 'Panduan Resmi Philips Avent',
-      primaryPhotoUrl: '',
-      storePrice: 95000,
-      stockQty: 18,
-    },
-    {
-      categorySlug: 'perlengkapan-makan',
-      name: 'Baby Safe Spoon & Fork Set',
-      brand: 'BabySafe',
-      variant: 'Heat Indicator',
-      sizeVolume: '1 Set (Sendok + Garpu)',
-      barcode: '8994162003119',
-      description: 'Set sendok dan garpu MPASI dengan ujung sensor suhu yang berubah warna jika makanan terlalu panas.',
-      composition: 'Polypropylene & TPE food-grade, bebas BPA, PVC, dan ftalat.',
-      specifications: 'Panjang 14 cm, ujung lunak aman untuk gusi sensitif, disertai kotak penyimpanan.',
-      benefits: 'Membantu orang tua memastikan suhu MPASI aman (>40°C ujung sendok memudar menjadi putih).',
-      usageInstructions: 'Cuci dengan sabun lembut dan air hangat. Jangan direbus.',
-      ageRecommendation: '6 bulan ke atas (awal MPASI)',
-      verifiedSource: 'Kemasan Resmi BabySafe Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
-      storePrice: 32000,
-      stockQty: 25,
-    },
-    {
-      categorySlug: 'perlengkapan-makan',
-      name: 'Sugar Baby Silicone Suction Bowl Set',
-      brand: 'Sugar Baby',
-      variant: 'Suction Bowl + Spoon',
-      sizeVolume: 'Mangkuk 350 ml + Sendok',
-      barcode: '8997221640182',
-      description: 'Mangkuk makan MPASI berbahan 100% food-grade silicone dengan alas hisap kuat agar tidak mudah tumpah.',
-      composition: '100% FDA Food-Grade Silicone bebas BPA, tahan suhu -20°C hingga 220°C.',
-      specifications: 'Kapasitas 350 ml, aman masuk microwave, freezer, dan sterilizer uap.',
-      benefits: 'Menempel erat di meja kursi makan bayi sehingga mendukung latihan makan mandiri (BLW).',
-      usageInstructions: 'Tekan dasar mangkuk di permukaan meja datar dan kering agar hisapan menempel maksimal.',
-      ageRecommendation: '6 bulan ke atas',
-      verifiedSource: 'Katalog Resmi Sugar Baby Indonesia',
-      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
-      storePrice: 89000,
-      stockQty: 17,
-    },
-    {
-      categorySlug: 'perlengkapan-makan',
-      name: 'Mushie Silicone Feeding Set Complete',
-      brand: 'Mushie',
-      variant: 'Bib + Suction Plate + Spoon',
-      sizeVolume: '3-Piece Set',
-      barcode: '810052461023',
-      description: 'Paket peralatan makan premium berbahan silikon lembut bebas bahan kimia berbahaya dengan desain ergonomis Skandinavia.',
-      composition: '100% Platinum Food-Grade Silicone, bebas BPA, BPS, phthalate, dan PVC.',
-      specifications: '1 piring sekat suction, 1 celemek kantong penadah, 1 sendok lembut.',
-      benefits: 'Tahan noda, sangat awet, kantong celemek menadah makanan jatuh.',
-      usageInstructions: 'Cuci dengan air hangat dan sabun lembut tanpa pewangi tajam setelah setiap pemakaian.',
-      ageRecommendation: '6–36 bulan',
-      verifiedSource: 'Spesifikasi Resmi Mushie Goods',
-      primaryPhotoUrl: '/src/assets/images/cat_perlengkapan_makan_1795810590050.jpg',
-      storePrice: 295000,
-      stockQty: 6,
-    },
-    {
-      categorySlug: 'perlengkapan-ibu-bayi',
-      name: 'Gabag Kantong ASI Thermal 100ml',
-      brand: 'Gabag',
-      variant: 'Isi 30 Kantong',
-      sizeVolume: '30 pcs @ 100 ml',
-      barcode: '8997035611021',
-      description: 'Kantong penyimpanan ASI perah pre-steril dengan double zipper anti bocor dan sensor indikator suhu.',
-      composition: 'LDPE & PET food-grade pre-steril sinar gamma, bebas BPA.',
-      specifications: 'Kapasitas 100 ml per kantong, isi 30 lembar, dapat berdiri tegak saat diisi.',
-      benefits: 'Indikator suhu memudahkan ibu mengetahui kapan ASI hangat siap diminum.',
-      usageInstructions: 'Tulis tanggal dan jam perah di label atas. Sisakan ruang udara ±2 cm sebelum dibekukan.',
-      ageRecommendation: 'Untuk ibu menyusui',
-      verifiedSource: 'Kemasan Resmi Gabag Indonesia',
-      primaryPhotoUrl: '',
-      storePrice: 39000,
-      stockQty: 28,
-    },
-    {
-      categorySlug: 'perlengkapan-ibu-bayi',
-      name: 'Mooimom Silicone Breast Pump',
-      brand: 'Mooimom',
-      variant: 'Manual Hands-Free 100ml',
-      sizeVolume: '100 ml + Tutup Penahan Debu',
-      barcode: '8997210481024',
-      description: 'Penampung ASI silikon lembut yang bekerja dengan hisapan alami untuk menampung ASI saat menyusui.',
-      composition: '100% Food-Grade Liquid Silicone, bebas BPA, PVC, dan ftalat.',
-      specifications: 'Kapasitas 100 ml, bagian alas dilengkapi suction cup agar tidak mudah terguling.',
-      benefits: 'Praktis tanpa listrik dan tanpa suara bising; menghemat tetesan ASI.',
-      usageInstructions: 'Remas bagian badan silikon, tempelkan corong ke payudara, lalu lepaskan remasan.',
-      ageRecommendation: 'Untuk ibu menyusui',
-      verifiedSource: 'Panduan Resmi Mooimom Indonesia',
-      primaryPhotoUrl: '',
-      storePrice: 129000,
-      stockQty: 13,
-    },
-    {
-      categorySlug: 'perlengkapan-ibu-bayi',
-      name: 'Spectra Q+ Electric Breast Pump',
-      brand: 'Spectra',
-      variant: 'Single Electric Portable',
-      sizeVolume: '1 Unit Mesin + Botol 160ml',
-      barcode: '8809108013451',
-      description: 'Pompa ASI elektrik berukuran ringkas dengan sistem tertutup (closed system) dan 5 tingkat pijatan.',
-      composition: 'Unit motor ABS, corong dan botol PP bebas BPA, selang silikon food-grade, backflow protector.',
-      specifications: 'Berat mesin 160 g, daya USB micro/adaptor, tingkat kebisingan rendah (<45 dB).',
-      benefits: 'Sistem tertutup mencegah ASI masuk ke mesin sehingga higienis; nyaman dibawa bepergian.',
-      usageInstructions: 'Mulai dengan mode pijat (massage) 2–3 menit sebelum beralih ke mode hisap.',
-      ageRecommendation: 'Untuk ibu menyusui',
-      verifiedSource: 'Buku Manual Resmi Spectra Baby Indonesia',
-      primaryPhotoUrl: '',
-      storePrice: 890000,
-      stockQty: 4,
-    },
-  ];
-
-  const insertProduct = db.prepare(`
-    INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-  `);
-  const insertSpecs = db.prepare(`
-    INSERT INTO product_specs (
-      product_id, description, composition, specifications, benefits,
-      usage_instructions, age_recommendation, verified_source, ai_verified
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-  `);
-  const insertPhotos = db.prepare(`
-    INSERT INTO product_photos (product_id, primary_photo_url, front_packaging_url, back_packaging_url)
-    VALUES (?, ?, '', '')
-  `);
-  const insertInventory = db.prepare(`
-    INSERT INTO store_inventory (product_id, original_price, discount_type, discount_value, store_price, stock_qty)
-    VALUES (?, ?, 'none', 0, ?, ?)
-  `);
-
-  const runSeed = db.transaction(() => {
-    for (const item of seeds) {
-      const info = insertProduct.run(
-        storeId,
-        item.categorySlug,
-        item.name,
-        item.brand,
-        item.variant,
-        item.sizeVolume,
-        item.barcode
-      );
-      const productId = Number(info.lastInsertRowid);
-      insertSpecs.run(
-        productId,
-        item.description,
-        item.composition,
-        item.specifications,
-        item.benefits,
-        item.usageInstructions,
-        item.ageRecommendation,
-        item.verifiedSource
-      );
-      insertPhotos.run(productId, item.primaryPhotoUrl);
-      insertInventory.run(productId, item.storePrice, item.storePrice, item.stockQty);
-    }
-  });
-
-  runSeed();
-}
-
-// --- DEVELOPER AUTH & STORE MANAGEMENT ---
+// --- DEVELOPER AUTH & STORE MAPPING ---
 
 export function verifyDeveloperPassword(password: string): boolean {
   const row = db.prepare(`SELECT password_hash FROM developer_auth WHERE id = 1`).get() as
@@ -1153,58 +727,43 @@ export function verifyDeveloperPassword(password: string): boolean {
   return verifyPasswordHash(password, row.password_hash);
 }
 
-function isStoreSubscriptionValid(row: any): { valid: boolean; reason: string } {
+function isStoreUsable(row: any): { valid: boolean; reason: string } {
   if (!row) {
     return { valid: false, reason: 'Toko tidak ditemukan.' };
   }
   if (!row.is_active) {
     return {
       valid: false,
-      reason: 'Akun toko sedang dinonaktifkan oleh pengembang/pemilik aplikasi.',
-    };
-  }
-  if (!row.subscription_end_at) {
-    return {
-      valid: false,
-      reason: 'Toko belum memiliki paket berlangganan aktif.',
-    };
-  }
-  const endTs = new Date(row.subscription_end_at).getTime();
-  if (Number.isNaN(endTs) || endTs <= Date.now()) {
-    return {
-      valid: false,
-      reason: 'Masa paket berlangganan toko telah habis. Silakan perpanjang melalui Pengembang.',
+      reason: 'Akun toko sedang dinonaktifkan sementara.',
     };
   }
   return { valid: true, reason: '' };
 }
 
-function isAdPackageValid(row: any): boolean {
-  if (!row || !row.is_active) return false;
-  if (row.ad_mode !== 'store') return false;
-  if (!row.ad_end_at) return false;
-  const endTs = new Date(row.ad_end_at).getTime();
-  return !Number.isNaN(endTs) && endTs > Date.now();
-}
-
 function mapStorePublic(row: any): StorePublicInfo {
-  const check = isStoreSubscriptionValid(row);
+  const check = isStoreUsable(row);
   return {
-    id: row.id,
-    userId: row.user_id,
-    ownerUserId: row.owner_user_id || '',
-    name: row.name,
+    id: Number(row.id),
+    store_id: Number(row.id),
+    userId: String(row.user_id || ''),
+    ownerUserId: String(row.owner_user_id || ''),
+    name: String(row.name || ''),
+    ownerName: String(row.owner_name || ''),
+    address: String(row.address || ''),
+    province: String(row.province || ''),
+    city: String(row.city || ''),
+    businessCategory: String(row.business_category || ''),
+    latitude: parseCoordinate(row.latitude),
+    longitude: parseCoordinate(row.longitude),
+    parentStoreId: row.parent_store_id ? Number(row.parent_store_id) : null,
+    isBranch: Boolean(row.is_branch),
+    branchLabel: String(row.branch_label || ''),
     isActive: Boolean(row.is_active),
     isRegistered: Boolean(row.is_registered),
     isSubscriptionValid: check.valid,
-    subscriptionPlan: (row.subscription_plan as SubscriptionPlanId) || null,
-    subscriptionEndAt: row.subscription_end_at || null,
     blockReason: check.reason,
-    adMode: (row.ad_mode as AdOwnerType) || 'none',
-    adPlan: (row.ad_plan as SubscriptionPlanId) || null,
-    adEndAt: row.ad_end_at || null,
-    isAdPackageValid: Boolean(row.is_trial) || isAdPackageValid(row),
-    isTrial: Boolean(row.is_trial),
+    adMode: row.ad_mode === 'none' ? 'none' : 'developer',
+    isAdPackageValid: false,
   };
 }
 
@@ -1212,27 +771,47 @@ function mapStoreAdmin(row: any): StoreAdminRecord {
   const base = mapStorePublic(row);
   return {
     ...base,
-    subscriptionPrice: Number(row.subscription_price ?? 0),
-    subscriptionStartAt: row.subscription_start_at || null,
-    adPrice: Number(row.ad_price ?? 0),
-    adStartAt: row.ad_start_at || null,
     productCount: Number(row.product_count ?? 0),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: String(row.updated_at || new Date().toISOString()),
   };
 }
 
-export function listPublicStores(): StorePublicInfo[] {
+export function listPublicStores(filters?: {
+  province?: string;
+  city?: string;
+  businessCategory?: string;
+  query?: string;
+}): StorePublicInfo[] {
   const rows = db
     .prepare(
-      `SELECT id, user_id, owner_user_id, name, is_active, is_registered, is_trial, subscription_plan, subscription_end_at,
-              ad_mode, ad_plan, ad_end_at
-       FROM stores
-       WHERE is_registered = 1 AND is_trial = 0
+      `SELECT * FROM stores
+       WHERE is_registered = 1 AND is_active = 1
        ORDER BY id ASC`
     )
-    .all();
-  return rows.map(mapStorePublic);
+    .all() as any[];
+  let mapped = rows.map(mapStorePublic);
+
+  if (filters) {
+    const prov = normalizeStoreIdentity(filters.province || '');
+    const city = normalizeStoreIdentity(filters.city || '');
+    const cat = normalizeStoreIdentity(filters.businessCategory || '');
+    const q = normalizeStoreIdentity(filters.query || '');
+    mapped = mapped.filter((s) => {
+      if (prov && normalizeStoreIdentity(s.province || '') !== prov) return false;
+      if (city && normalizeStoreIdentity(s.city || '') !== city) return false;
+      if (cat && normalizeStoreIdentity(s.businessCategory || '') !== cat) return false;
+      if (q) {
+        const hay = normalizeStoreIdentity(
+          `${s.name} ${s.branchLabel || ''} ${s.address || ''} ${s.city || ''} ${s.province || ''} ${s.businessCategory || ''}`
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  return mapped;
 }
 
 export function listAllStoresForAdmin(): StoreAdminRecord[] {
@@ -1241,7 +820,7 @@ export function listAllStoresForAdmin(): StoreAdminRecord[] {
       `SELECT s.*,
         (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
        FROM stores s
-       WHERE s.is_registered = 1 AND s.is_trial = 0
+       WHERE s.is_registered = 1
        ORDER BY s.id DESC`
     )
     .all();
@@ -1251,6 +830,31 @@ export function listAllStoresForAdmin(): StoreAdminRecord[] {
 export function getStoreById(storeId: number): StorePublicInfo | null {
   const row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId);
   return row ? mapStorePublic(row) : null;
+}
+
+export function listOwnerBranches(parentOrOwnerStoreId: number): StorePublicInfo[] {
+  const current = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(parentOrOwnerStoreId) as any;
+  if (!current) return [];
+  const rootId = current.parent_store_id ? Number(current.parent_store_id) : Number(current.id);
+  const ownerUid = String(current.owner_user_id || '').trim().toLowerCase();
+
+  const rows = ownerUid
+    ? (db
+        .prepare(
+          `SELECT * FROM stores
+           WHERE is_registered = 1 AND (id = ? OR parent_store_id = ? OR LOWER(TRIM(owner_user_id)) = ?)
+           ORDER BY is_branch ASC, id ASC`
+        )
+        .all(rootId, rootId, ownerUid) as any[])
+    : (db
+        .prepare(
+          `SELECT * FROM stores
+           WHERE is_registered = 1 AND (id = ? OR parent_store_id = ?)
+           ORDER BY is_branch ASC, id ASC`
+        )
+        .all(rootId, rootId) as any[]);
+
+  return rows.map(mapStorePublic);
 }
 
 export function getStoreCustomBackground(storeId: number): string {
@@ -1269,11 +873,452 @@ export function setStoreCustomBackground(storeId: number, backgroundUrl: string)
   return info.changes > 0;
 }
 
+function assertUserIdAvailableAcrossSystem(rawUserId: string, options?: { excludeStoreId?: number; allowOwnerSameId?: boolean }): void {
+  const clean = rawUserId.trim().toLowerCase();
+  if (!clean) {
+    throw new Error('User ID wajib diisi.');
+  }
+  if (clean === '280308') {
+    throw new Error('User ID 280308 dicadangkan khusus untuk Pengembang.');
+  }
+
+  const storeConflict = options?.excludeStoreId
+    ? db
+        .prepare(
+          `SELECT id FROM stores
+           WHERE (LOWER(TRIM(user_id)) = ? OR (? = 0 AND TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?))
+             AND id != ?`
+        )
+        .get(clean, options.allowOwnerSameId ? 1 : 0, clean, options.excludeStoreId)
+    : db
+        .prepare(
+          `SELECT id FROM stores
+           WHERE LOWER(TRIM(user_id)) = ? OR (? = 0 AND TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)`
+        )
+        .get(clean, options?.allowOwnerSameId ? 1 : 0, clean);
+
+  if (storeConflict) {
+    throw new Error('User ID sudah terdaftar pada akun toko lain.');
+  }
+
+  const staffConflict = db
+    .prepare(`SELECT id FROM store_staff_accounts WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(clean);
+  if (staffConflict) {
+    throw new Error('User ID sudah terdaftar pada akun pegawai toko.');
+  }
+
+  const consumerConflict = db
+    .prepare(`SELECT id FROM consumers WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(clean);
+  if (consumerConflict) {
+    throw new Error('User ID sudah terdaftar pada akun konsumen.');
+  }
+}
+
+export function assertNoDuplicateStoreNameOrAddress(
+  name: string,
+  address: string,
+  excludeStoreId?: number
+): void {
+  const normName = normalizeStoreIdentity(name);
+  const normAddr = normalizeStoreIdentity(address);
+  if (!normName || !normAddr) {
+    throw new Error('Nama toko dan alamat toko wajib diisi.');
+  }
+  const existing = excludeStoreId
+    ? (db
+        .prepare(
+          `SELECT id, name, address FROM stores
+           WHERE id != ? AND is_registered = 1 AND (name_normalized = ? OR address_normalized = ?)`
+        )
+        .get(excludeStoreId, normName, normAddr) as any)
+    : (db
+        .prepare(
+          `SELECT id, name, address FROM stores
+           WHERE is_registered = 1 AND (name_normalized = ? OR address_normalized = ?)`
+        )
+        .get(normName, normAddr) as any);
+
+  if (existing) {
+    if (normalizeStoreIdentity(existing.name) === normName) {
+      throw new Error(`Nama toko "${name.trim()}" sudah terdaftar di Duluin.`);
+    }
+    throw new Error(`Alamat toko tersebut sudah terdaftar untuk toko "${existing.name}".`);
+  }
+}
+
+// --- CONSUMERS AUTH ---
+
+export function registerConsumer(input: {
+  name: string;
+  phone: string;
+  userId: string;
+  password: string;
+}): ConsumerAccount {
+  const name = String(input.name || '').trim().slice(0, 120);
+  const phone = String(input.phone || '').trim().slice(0, 40);
+  const userId = String(input.userId || '').trim();
+  const password = String(input.password || '').trim();
+
+  if (!name || !phone || !userId || !password) {
+    throw new Error('Nama, No. HP, User ID, dan password wajib diisi.');
+  }
+  if (password.length < 4) {
+    throw new Error('Password minimal 4 karakter.');
+  }
+
+  assertUserIdAvailableAcrossSystem(userId);
+
+  const id = `cons_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const nowIso = new Date().toISOString();
+  const passwordHash = hashPassword(password);
+
+  db.prepare(
+    `INSERT INTO consumers (id, name, phone, user_id, password_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, name, phone, userId, passwordHash, nowIso, nowIso);
+
+  return {
+    id,
+    name,
+    phone,
+    userId,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export function verifyConsumerLogin(
+  userId: string,
+  password: string
+): { ok: boolean; notFound?: boolean; consumer?: ConsumerAccount; error?: string } {
+  const cleanUser = userId.trim().toLowerCase();
+  if (!cleanUser || !password) {
+    return { ok: false, notFound: true, error: 'User ID dan password wajib diisi.' };
+  }
+  const row = db
+    .prepare(`SELECT * FROM consumers WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(cleanUser) as any;
+
+  if (!row) {
+    return { ok: false, notFound: true, error: 'User ID Konsumen tidak terdaftar.' };
+  }
+  if (!verifyPasswordHash(password, row.password_hash)) {
+    return { ok: false, error: 'Password Konsumen salah.' };
+  }
+  return {
+    ok: true,
+    consumer: {
+      id: String(row.id),
+      name: String(row.name),
+      phone: String(row.phone || ''),
+      userId: String(row.user_id),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    },
+  };
+}
+
+// --- FREE STORE REGISTRATION & OWNER BRANCHES ---
+
+export function registerFreeStore(input: {
+  name: string;
+  ownerName: string;
+  address: string;
+  province: string;
+  city: string;
+  businessCategory: string;
+  userId: string;
+  password: string;
+  latitude: number;
+  longitude: number;
+}): StoreAdminRecord {
+  const cleanName = String(input.name || '').trim().slice(0, 120);
+  const cleanOwnerName = String(input.ownerName || '').trim().slice(0, 120);
+  const cleanAddress = String(input.address || '').trim().slice(0, 300);
+  const cleanProvince = String(input.province || '').trim().slice(0, 100);
+  const cleanCity = String(input.city || '').trim().slice(0, 100);
+  const cleanCategory = String(input.businessCategory || '').trim().slice(0, 100);
+  const cleanUserId = String(input.userId || '').trim();
+  const cleanPassword = String(input.password || '').trim();
+  const lat = Number(input.latitude);
+  const lng = Number(input.longitude);
+
+  if (
+    !cleanName ||
+    !cleanOwnerName ||
+    !cleanAddress ||
+    !cleanProvince ||
+    !cleanCity ||
+    !cleanCategory ||
+    !cleanUserId ||
+    !cleanPassword
+  ) {
+    throw new Error('Seluruh kolom pendaftaran toko wajib diisi.');
+  }
+  if (cleanPassword.length < 4) {
+    throw new Error('Password toko minimal 4 karakter.');
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    throw new Error('Koordinat lokasi toko (Latitude & Longitude) wajib diisi dengan valid.');
+  }
+
+  assertNoDuplicateStoreNameOrAddress(cleanName, cleanAddress);
+  assertUserIdAvailableAcrossSystem(cleanUserId);
+
+  const storeCode = `DLN-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const passwordHash = hashPassword(cleanPassword);
+  const staffPlaceholderUser = `${cleanUserId}__staff_primary`;
+  const nowIso = new Date().toISOString();
+
+  const info = db
+    .prepare(
+      `INSERT INTO stores (
+         store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+         business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+         name_normalized, address_normalized, staff_password_hash, owner_password_hash,
+         is_active, is_registered, is_trial, ad_mode, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, '', ?, ?, ?, ?, 1, 1, 0, 'developer', ?, ?)`
+    )
+    .run(
+      storeCode,
+      staffPlaceholderUser,
+      cleanUserId,
+      cleanName,
+      cleanOwnerName,
+      cleanAddress,
+      cleanProvince,
+      cleanCity,
+      cleanCategory,
+      lat,
+      lng,
+      normalizeStoreIdentity(cleanName),
+      normalizeStoreIdentity(cleanAddress),
+      passwordHash,
+      passwordHash,
+      nowIso,
+      nowIso
+    );
+
+  const createdId = Number(info.lastInsertRowid);
+  const createdRow = db
+    .prepare(`SELECT s.*, 0 as product_count FROM stores s WHERE s.id = ?`)
+    .get(createdId);
+  return mapStoreAdmin(createdRow);
+}
+
+export function createBranchStore(
+  parentStoreId: number,
+  input: {
+    branchLabel: string;
+    address: string;
+    province: string;
+    city: string;
+    businessCategory: string;
+    latitude: number;
+    longitude: number;
+  }
+): StoreAdminRecord {
+  const parent = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(parentStoreId) as any;
+  if (!parent) {
+    throw new Error('Toko induk tidak ditemukan.');
+  }
+  const rootId = parent.parent_store_id ? Number(parent.parent_store_id) : Number(parent.id);
+  const root =
+    rootId === parent.id
+      ? parent
+      : (db.prepare(`SELECT * FROM stores WHERE id = ?`).get(rootId) as any) || parent;
+
+  const branchLabel = String(input.branchLabel || '').trim().slice(0, 120);
+  const address = String(input.address || '').trim().slice(0, 300);
+  const province = String(input.province || '').trim().slice(0, 100);
+  const city = String(input.city || '').trim().slice(0, 100);
+  const businessCategory =
+    String(input.businessCategory || root.business_category || '').trim().slice(0, 100);
+  const lat = Number(input.latitude);
+  const lng = Number(input.longitude);
+
+  if (!branchLabel || !address || !province || !city || !businessCategory) {
+    throw new Error('Nama cabang, alamat, provinsi, kota, dan kategori usaha wajib diisi.');
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    throw new Error('Koordinat lokasi cabang wajib valid.');
+  }
+
+  const fullBranchName = `${root.name} - ${branchLabel}`.slice(0, 140);
+  assertNoDuplicateStoreNameOrAddress(fullBranchName, address);
+
+  const storeCode = `BR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  const branchUserId = `${root.owner_user_id || root.user_id}_branch_${Date.now().toString(36)}`;
+  const nowIso = new Date().toISOString();
+
+  const info = db
+    .prepare(
+      `INSERT INTO stores (
+         store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+         business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+         name_normalized, address_normalized, staff_password_hash, owner_password_hash,
+         is_active, is_registered, is_trial, ad_mode, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, 1, 0, 'developer', ?, ?)`
+    )
+    .run(
+      storeCode,
+      branchUserId,
+      root.owner_user_id || '',
+      fullBranchName,
+      root.owner_name || '',
+      address,
+      province,
+      city,
+      businessCategory,
+      lat,
+      lng,
+      root.id,
+      branchLabel,
+      normalizeStoreIdentity(fullBranchName),
+      normalizeStoreIdentity(address),
+      root.staff_password_hash || '',
+      root.owner_password_hash || '',
+      nowIso,
+      nowIso
+    );
+
+  const createdId = Number(info.lastInsertRowid);
+  const createdRow = db
+    .prepare(`SELECT s.*, 0 as product_count FROM stores s WHERE s.id = ?`)
+    .get(createdId);
+  return mapStoreAdmin(createdRow);
+}
+
+// --- OWNER STAFF ACCOUNT MANAGEMENT ---
+
+function mapStaffAccountRow(row: any): StoreStaffAccount {
+  return {
+    id: String(row.id),
+    storeId: Number(row.store_id),
+    parentStoreId: row.parent_store_id ? Number(row.parent_store_id) : null,
+    userId: String(row.user_id),
+    name: String(row.name || ''),
+    isActive: Boolean(row.is_active),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function listStoreStaffAccounts(ownerStoreId: number): StoreStaffAccount[] {
+  const branches = listOwnerBranches(ownerStoreId);
+  const branchIds = branches.map((b) => b.id);
+  if (branchIds.length === 0) return [];
+  const placeholders = branchIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM store_staff_accounts
+       WHERE store_id IN (${placeholders})
+       ORDER BY created_at DESC`
+    )
+    .all(...branchIds) as any[];
+  return rows.map(mapStaffAccountRow);
+}
+
+export function createStoreStaffAccount(
+  ownerStoreId: number,
+  input: {
+    storeId?: number;
+    userId: string;
+    password: string;
+    name: string;
+  }
+): StoreStaffAccount {
+  const branches = listOwnerBranches(ownerStoreId);
+  const targetStoreId =
+    input.storeId && branches.some((b) => b.id === Number(input.storeId))
+      ? Number(input.storeId)
+      : ownerStoreId;
+  const targetBranch = branches.find((b) => b.id === targetStoreId);
+  const rootParentId = targetBranch?.parentStoreId || targetBranch?.id || ownerStoreId;
+
+  const userId = String(input.userId || '').trim();
+  const password = String(input.password || '').trim();
+  const name = String(input.name || '').trim().slice(0, 120);
+
+  if (!userId || !password || !name) {
+    throw new Error('Nama pegawai, User ID, dan password wajib diisi.');
+  }
+  if (password.length < 4) {
+    throw new Error('Password pegawai minimal 4 karakter.');
+  }
+
+  assertUserIdAvailableAcrossSystem(userId);
+
+  const id = `stf_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const nowIso = new Date().toISOString();
+  const passwordHash = hashPassword(password);
+
+  db.prepare(
+    `INSERT INTO store_staff_accounts (
+       id, store_id, parent_store_id, user_id, name, password_hash, is_active, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+  ).run(id, targetStoreId, rootParentId, userId, name, passwordHash, nowIso, nowIso);
+
+  const row = db.prepare(`SELECT * FROM store_staff_accounts WHERE id = ?`).get(id);
+  return mapStaffAccountRow(row);
+}
+
+export function deleteStoreStaffAccount(ownerStoreId: number, staffAccountId: string): boolean {
+  const branches = listOwnerBranches(ownerStoreId);
+  const branchIds = new Set(branches.map((b) => b.id));
+  const row = db
+    .prepare(`SELECT store_id FROM store_staff_accounts WHERE id = ?`)
+    .get(staffAccountId) as { store_id: number } | undefined;
+  if (!row || !branchIds.has(Number(row.store_id))) {
+    return false;
+  }
+  const info = db.prepare(`DELETE FROM store_staff_accounts WHERE id = ?`).run(staffAccountId);
+  return info.changes > 0;
+}
+
+// --- UNIFIED AUTH & ROLE RESOLUTION ---
+
 export function verifyStoreStaffLogin(
   userId: string,
   password: string
-): { ok: boolean; notFound?: boolean; store?: StorePublicInfo; error?: string } {
+): {
+  ok: boolean;
+  notFound?: boolean;
+  store?: StorePublicInfo;
+  staffAccount?: StoreStaffAccount;
+  error?: string;
+} {
   const normalizedUser = userId.trim().toLowerCase();
+  if (!normalizedUser) {
+    return { ok: false, notFound: true, error: 'User ID wajib diisi.' };
+  }
+
+  // 1. Check dedicated store_staff_accounts created by Owner
+  const staffRow = db
+    .prepare(`SELECT * FROM store_staff_accounts WHERE LOWER(TRIM(user_id)) = ?`)
+    .get(normalizedUser) as any;
+  if (staffRow) {
+    if (!staffRow.is_active) {
+      return { ok: false, error: 'Akun pegawai ini sedang dinonaktifkan oleh Owner.' };
+    }
+    if (!verifyPasswordHash(password, staffRow.password_hash)) {
+      return { ok: false, error: 'Password pegawai salah.' };
+    }
+    const storeRow = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(staffRow.store_id) as any;
+    const check = isStoreUsable(storeRow);
+    if (!check.valid) {
+      return { ok: false, error: check.reason };
+    }
+    return {
+      ok: true,
+      store: mapStorePublic(storeRow),
+      staffAccount: mapStaffAccountRow(staffRow),
+    };
+  }
+
+  // 2. Check legacy primary store.user_id
   const row = db
     .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
     .get(normalizedUser) as any;
@@ -1282,28 +1327,20 @@ export function verifyStoreStaffLogin(
     return {
       ok: false,
       notFound: true,
-      error: 'User ID toko tidak terdaftar. Pastikan User ID sesuai dengan yang didaftarkan di Pengembang.',
+      error: 'User ID Pegawai tidak terdaftar.',
     };
   }
 
-  const check = isStoreSubscriptionValid(row);
+  const check = isStoreUsable(row);
   if (!check.valid) {
     return { ok: false, error: check.reason };
   }
 
-  if (
-    typeof row.staff_password_hash !== 'string' ||
-    !row.staff_password_hash.includes(':')
-  ) {
-    return { ok: false, notFound: true, error: 'Password toko belum diinisialisasi di server.' };
+  if (typeof row.staff_password_hash !== 'string' || !row.staff_password_hash.includes(':')) {
+    return { ok: false, notFound: true, error: 'Password pegawai belum dikonfigurasi.' };
   }
   if (!verifyPasswordHash(password, row.staff_password_hash)) {
-    return { ok: false, error: 'Password toko salah.' };
-  }
-
-  if (!row.is_registered) {
-    db.prepare(`UPDATE stores SET is_registered = 1 WHERE id = ?`).run(row.id);
-    row.is_registered = 1;
+    return { ok: false, error: 'Password pegawai salah.' };
   }
 
   return { ok: true, store: mapStorePublic(row) };
@@ -1319,37 +1356,39 @@ export function verifyStoreOwnerLogin(
     return { ok: false, notFound: true, error: 'User ID Owner wajib diisi.' };
   }
 
-  const row = db
-    .prepare(
-      `SELECT * FROM stores WHERE LOWER(TRIM(owner_user_id)) = ? AND TRIM(owner_user_id) != ''`
-    )
-    .get(normalizedUser) as any;
+  const row = expectedStoreId
+    ? (db
+        .prepare(
+          `SELECT * FROM stores
+           WHERE id = ? AND LOWER(TRIM(owner_user_id)) = ? AND TRIM(owner_user_id) != ''`
+        )
+        .get(expectedStoreId, normalizedUser) as any)
+    : (db
+        .prepare(
+          `SELECT * FROM stores
+           WHERE LOWER(TRIM(owner_user_id)) = ? AND TRIM(owner_user_id) != ''
+           ORDER BY is_branch ASC, id ASC
+           LIMIT 1`
+        )
+        .get(normalizedUser) as any);
 
   if (!row) {
     return {
       ok: false,
       notFound: true,
-      error: 'User ID Owner tidak terdaftar.',
+      error: expectedStoreId
+        ? 'User ID Owner tersebut bukan pemilik toko/cabang ini.'
+        : 'User ID Owner toko tidak terdaftar.',
     };
   }
 
-  if (expectedStoreId && Number(row.id) !== Number(expectedStoreId)) {
-    return {
-      ok: false,
-      error: 'User ID Owner tersebut bukan milik toko yang sedang dibuka.',
-    };
-  }
-
-  const check = isStoreSubscriptionValid(row);
+  const check = isStoreUsable(row);
   if (!check.valid) {
     return { ok: false, error: check.reason };
   }
 
-  if (
-    typeof row.owner_password_hash !== 'string' ||
-    !row.owner_password_hash.includes(':')
-  ) {
-    return { ok: false, notFound: true, error: 'Password Owner belum diinisialisasi di server.' };
+  if (typeof row.owner_password_hash !== 'string' || !row.owner_password_hash.includes(':')) {
+    return { ok: false, notFound: true, error: 'Password Owner belum diinisialisasi.' };
   }
   if (!verifyPasswordHash(password, row.owner_password_hash)) {
     return { ok: false, error: 'Password Owner salah.' };
@@ -1358,400 +1397,108 @@ export function verifyStoreOwnerLogin(
   return { ok: true, store: mapStorePublic(row) };
 }
 
-function validateStoreUserIdsUnique(
-  staffUserId: string,
-  ownerUserId: string,
-  excludeStoreId?: number
-): void {
-  const cleanStaff = staffUserId.trim().toLowerCase();
-  const cleanOwner = ownerUserId.trim().toLowerCase();
-
-  if (cleanStaff === '280308' || cleanOwner === '280308') {
-    throw new Error('User ID 280308 khusus untuk Pengembang dan tidak dapat digunakan untuk toko.');
-  }
-
-  if (cleanStaff === 'trial account' || cleanOwner === 'trial account') {
-    throw new Error('User ID "trial account" dicadangkan khusus untuk mode Trial Account.');
-  }
-
-  if (cleanOwner && cleanStaff === cleanOwner) {
-    throw new Error('User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.');
-  }
-
-  const staffConflict = excludeStoreId
-    ? db
-        .prepare(
-          `SELECT id FROM stores WHERE (LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)) AND id != ?`
-        )
-        .get(cleanStaff, cleanStaff, excludeStoreId)
-    : db
-        .prepare(
-          `SELECT id FROM stores WHERE LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)`
-        )
-        .get(cleanStaff, cleanStaff);
-  if (staffConflict) {
-    throw new Error('User ID Pegawai Toko sudah digunakan oleh akun lain.');
-  }
-
-  if (cleanOwner) {
-    const ownerConflict = excludeStoreId
-      ? db
-          .prepare(
-            `SELECT id FROM stores WHERE (LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)) AND id != ?`
-          )
-          .get(cleanOwner, cleanOwner, excludeStoreId)
-      : db
-          .prepare(
-            `SELECT id FROM stores WHERE LOWER(TRIM(user_id)) = ? OR (TRIM(owner_user_id) != '' AND LOWER(TRIM(owner_user_id)) = ?)`
-          )
-          .get(cleanOwner, cleanOwner);
-    if (ownerConflict) {
-      throw new Error('User ID Menu Owner sudah digunakan oleh akun lain.');
-    }
-  }
-}
-
-export function verifyTrialAccountLogin(
+export function verifyUniversalLogin(
   userId: string,
-  password: string
-): { ok: boolean; store?: StorePublicInfo; error?: string } {
-  if (userId.trim().toLowerCase() !== 'trial account') {
-    return { ok: false, error: 'Bukan kredensial Trial Account.' };
+  password: string,
+  contextHint?: 'consumer' | 'store'
+): {
+  ok: boolean;
+  role?: 'staff' | 'owner' | 'consumer';
+  store?: StorePublicInfo;
+  consumer?: ConsumerAccount;
+  staffAccount?: StoreStaffAccount;
+  notFound?: boolean;
+  error?: string;
+} {
+  // Always detect Staff first so Pegawai logging in via either Consumer or Toko routes directly to Pegawai Toko
+  const staffRes = verifyStoreStaffLogin(userId, password);
+  if (staffRes.ok && staffRes.store) {
+    return {
+      ok: true,
+      role: 'staff',
+      store: staffRes.store,
+      staffAccount: staffRes.staffAccount,
+    };
   }
-  if (password !== '1111') {
-    return { ok: false, error: 'Password Trial Account salah.' };
-  }
-
-  const dates = addMonthsSqlDatetime(12);
-  let row = db
-    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = 'trial account' AND is_trial = 1`)
-    .get() as any;
-
-  if (!row) {
-    const info = db
-      .prepare(
-        `INSERT INTO stores (
-          store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash,
-          is_active, is_registered, is_trial,
-          subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
-          ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at
-        ) VALUES (?, 'trial account', '', 'Toko Trial Smart Baby', ?, '', 1, 0, 1, '12_months', 0, ?, ?, 'store', '12_months', 0, ?, ?)`
-      )
-      .run(
-        `TRIAL-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
-        hashPassword('1111'),
-        dates.start,
-        dates.end,
-        dates.start,
-        dates.end
-      );
-    const createdId = Number(info.lastInsertRowid);
-    row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(createdId);
-  } else {
-    db.prepare(
-      `UPDATE stores
-       SET is_active = 1,
-           subscription_plan = '12_months',
-           subscription_start_at = ?,
-           subscription_end_at = ?,
-           ad_mode = 'store',
-           ad_plan = '12_months',
-           ad_start_at = ?,
-           ad_end_at = ?,
-           updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    ).run(dates.start, dates.end, dates.start, dates.end, row.id);
-    row = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(row.id);
+  if (!staffRes.notFound) {
+    return { ok: false, error: staffRes.error };
   }
 
-  const countRow = db
-    .prepare(`SELECT COUNT(*) as cnt FROM products WHERE store_id = ?`)
-    .get(row.id) as { cnt: number };
-
-  if ((countRow?.cnt || 0) === 0) {
-    const trialSeeds: ProductUpsertInput[] = [
-      {
-        storeId: row.id,
-        categorySlug: 'susu-bayi',
-        name: 'Lactogrow 3 Madu',
-        brand: 'Nestle',
-        variant: 'Madu',
-        sizeVolume: '750g',
-        barcode: '8992696411234',
-        description: 'Susu pertumbuhan bernutrisi dengan Lactobacillus reuteri, DHA, kalsium, dan vitamin untuk mendukung tumbuh kembang optimal.',
-        composition: 'Padatan susu, minyak nabati, maltodekstrin, sukrosa, madu bubuk, minyak ikan (DHA), premiks vitamin & mineral, Lactobacillus reuteri.',
-        specifications: 'Kemasan kotak 750 gram, rasa madu lembut tanpa pemanis buatan.',
-        benefits: 'Membantu menjaga kesehatan saluran cerna dan mendukung kecerdasan serta kekuatan tulang anak.',
-        usageInstructions: 'Larutkan 7 sendok takar ke dalam 180 ml air matang hangat. Sajikan segera setelah dilarutkan.',
-        ageRecommendation: '1 – 3 Tahun',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'GOLD',
-        competitorPriceNote: 'Pilihan ekonomis populer di toko bayi',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 118000,
-        discountType: 'percent',
-        discountValue: 10,
-        storePrice: 106200,
-        stockQty: 18,
-      },
-      {
-        storeId: row.id,
-        categorySlug: 'susu-bayi',
-        name: 'S-26 Procal Gold Tahap 3',
-        brand: 'Wyeth',
-        variant: 'Vanila',
-        sizeVolume: '900g',
-        barcode: '8998888123456',
-        description: 'Formula susu pertumbuhan premium dengan Multiexcel α-Lipids System, AA, DHA, dan protein berkualitas untuk daya pikir si kecil.',
-        composition: 'Susu skim, laktosa, minyak nabati, oligofruktosa, konsentrat whey protein, DHA, AA, kolin, taurin, 12 vitamin & mineral.',
-        specifications: 'Kaleng 900 gram dengan sendok takar higienis di tutup.',
-        benefits: 'Mendukung perkembangan otak, penglihatan, serta daya tahan tubuh anak aktif.',
-        usageInstructions: 'Campurkan 5 sendok takar rata ke dalam 180 ml air hangat (±45°C).',
-        ageRecommendation: '1 – 3 Tahun',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'PREMIUM',
-        competitorPriceNote: 'Kelas premium dengan nutrisi lengkap',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 315000,
-        discountType: 'none',
-        discountValue: 0,
-        storePrice: 315000,
-        stockQty: 10,
-      },
-      {
-        storeId: row.id,
-        categorySlug: 'popok',
-        name: 'Pampers Baby Dry Pants L',
-        brand: 'Pampers',
-        variant: 'Celana Size L',
-        sizeVolume: 'Isi 30 pcs',
-        barcode: '4902430771122',
-        description: 'Popok celana ekstra kering hingga 12 jam dengan saluran udara breathable agar kulit bayi tetap nyaman sepanjang malam.',
-        composition: 'Non-woven lembut, pulp selulosa, gel penyerap super (SAP), film PE breathable, karet pinggang elastis.',
-        specifications: 'Ukuran L (9–14 kg), isi 30 popok celana dengan indikator pipis.',
-        benefits: 'Menjaga kulit bayi tetap kering, bebas ruam popok, dan bebas gerak.',
-        usageInstructions: 'Pakaikan seperti celana biasa dan ganti setiap 4–6 jam atau saat indikator warna berubah.',
-        ageRecommendation: '9 – 14 kg (Bayi 8–24 Bulan)',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'PLATINUM',
-        competitorPriceNote: 'Daya serap tinggi kelas menengah-atas',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 95000,
-        discountType: 'nominal',
-        discountValue: 10000,
-        storePrice: 85000,
-        stockQty: 24,
-      },
-      {
-        storeId: row.id,
-        categorySlug: 'skincare-bayi',
-        name: 'Cetaphil Baby Gentle Wash & Shampoo',
-        brand: 'Cetaphil',
-        variant: 'Calendula Organik',
-        sizeVolume: '230ml',
-        barcode: '3499320011223',
-        description: 'Sabun mandi sekaligus sampo lembut bebas sabun dan paraben dengan ekstrak calendula organik untuk kulit sensitif bayi.',
-        composition: 'Aqua, Cocamidopropyl Betaine, Glycerin, Panthenol, Calendula Officinalis Flower Extract, Tocopherol.',
-        specifications: 'Botol pump 230 ml, pH seimbang, hypoallergenic, tidak perih di mata.',
-        benefits: 'Membersihkan tanpa mengeringkan serta menenangkan kulit bayi yang sensitif.',
-        usageInstructions: 'Tuangkan ke telapak tangan atau waslap basah, usapkan lembut ke rambut & tubuh lalu bilas bersih.',
-        ageRecommendation: '0+ Bulan (Newborn)',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'PLATINUM',
-        competitorPriceNote: 'Teruji dermatologis untuk kulit sensitif',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 129000,
-        discountType: 'none',
-        discountValue: 0,
-        storePrice: 129000,
-        stockQty: 14,
-      },
-      {
-        storeId: row.id,
-        categorySlug: 'botol-susu',
-        name: 'Pigeon Wide Neck SofTouch PPSU',
-        brand: 'Pigeon',
-        variant: 'Wide Neck',
-        sizeVolume: '240ml',
-        barcode: '4902508003456',
-        description: 'Botol susu PPSU bebas BPA tahan panas hingga 180°C dengan dot peristaltic plus yang meniru hisapan alami bayi.',
-        composition: 'Botol Polyphenylsulfone (PPSU) food-grade bebas BPA, dot silikon lembut medis.',
-        specifications: 'Kapasitas 240 ml, dilengkapi katup anti-kolik (AVS) dan dot ukuran M.',
-        benefits: 'Mengurangi risiko kembung/kolik dan membantu bayi tidak bingung puting.',
-        usageInstructions: 'Sterilkan botol dan dot sebelum pemakaian pertama serta cuci bersih dengan sabun khusus botol setelah dipakai.',
-        ageRecommendation: '3+ Bulan',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'PREMIUM',
-        competitorPriceNote: 'Material PPSU awet tahan sterilisasi uap',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 155000,
-        discountType: 'none',
-        discountValue: 0,
-        storePrice: 155000,
-        stockQty: 12,
-      },
-      {
-        storeId: row.id,
-        categorySlug: 'perlengkapan-jalan-bayi',
-        name: 'Cocolatte Pockit Compact Stroller',
-        brand: 'Cocolatte',
-        variant: 'Cabin Size Abu-Abu',
-        sizeVolume: '1 Unit (4.8 kg)',
-        barcode: '8994455667788',
-        description: 'Kereta dorong bayi lipat super ringkas berukuran kabin pesawat dengan kanopi pelindung matahari dan sabuk pengaman 5 titik.',
-        composition: 'Rangka aluminium ringan, kain kanvas breathable, roda PU anti-selip.',
-        specifications: 'Berat 4.8 kg, beban maksimal 20 kg, lipat dua langkah ukuran cabin-friendly.',
-        benefits: 'Praktis dibawa bepergian atau naik pesawat dengan posisi duduk nyaman dan aman.',
-        usageInstructions: 'Buka kunci rangka hingga berbunyi klik sebelum mendudukkan bayi dan selalu pasang sabuk pengaman 5 titik.',
-        ageRecommendation: '6 Bulan – 3 Tahun (Maks 20 kg)',
-        verifiedSource: 'Data Demo Trial Smart Baby',
-        aiVerified: true,
-        aiPriceTier: 'PREMIUM',
-        competitorPriceNote: 'Ringan dan muat di bagasi kabin',
-        primaryPhotoUrl: '',
-        frontPackagingUrl: '',
-        backPackagingUrl: '',
-        originalPrice: 1650000,
-        discountType: 'percent',
-        discountValue: 10,
-        storePrice: 1485000,
-        stockQty: 5,
-      },
-    ];
-    for (const seed of trialSeeds) {
-      createProduct(seed);
+  if (contextHint === 'store') {
+    const ownerRes = verifyStoreOwnerLogin(userId, password);
+    if (ownerRes.ok && ownerRes.store) {
+      return { ok: true, role: 'owner', store: ownerRes.store };
     }
+    if (!ownerRes.notFound) {
+      return { ok: false, error: ownerRes.error };
+    }
+
+    const consRes = verifyConsumerLogin(userId, password);
+    if (consRes.ok && consRes.consumer) {
+      return { ok: true, role: 'consumer', consumer: consRes.consumer };
+    }
+    return {
+      ok: false,
+      notFound: consRes.notFound,
+      error: consRes.notFound ? 'User ID tidak ditemukan di Toko maupun Pegawai.' : consRes.error,
+    };
   }
 
-  return { ok: true, store: mapStorePublic(row) };
-}
-
-export function registerStoreWithPlan(input: {
-  name: string;
-  userId: string;
-  staffPassword: string;
-  ownerUserId?: string;
-  ownerPassword?: string;
-  planId: SubscriptionPlanId;
-  subscriptionPriceOverride?: number;
-  adMode?: 'none' | 'store' | 'developer';
-  adPlan?: SubscriptionPlanId | null;
-  adPriceOverride?: number;
-}): StoreAdminRecord {
-  const cleanName = input.name.trim();
-  const cleanUserId = input.userId.trim();
-  const cleanOwnerUserId = (input.ownerUserId || '').trim();
-  const plan = PLAN_CATALOG[input.planId];
-  if (!plan) {
-    throw new Error('Pilihan paket berlangganan tidak valid.');
+  // Consumer login form: check Consumer, then Owner as fallback
+  const consRes = verifyConsumerLogin(userId, password);
+  if (consRes.ok && consRes.consumer) {
+    return { ok: true, role: 'consumer', consumer: consRes.consumer };
+  }
+  if (!consRes.notFound) {
+    return { ok: false, error: consRes.error };
   }
 
-  validateStoreUserIdsUnique(cleanUserId, cleanOwnerUserId);
+  const ownerRes = verifyStoreOwnerLogin(userId, password);
+  if (ownerRes.ok && ownerRes.store) {
+    return { ok: true, role: 'owner', store: ownerRes.store };
+  }
 
-  const storeCode = `S-${crypto.randomUUID().slice(0, 8)}`;
-  const dates = addMonthsSqlDatetime(plan.months);
-  const passwordHash = hashPassword(input.staffPassword);
-  const ownerPasswordHash =
-    cleanOwnerUserId && input.ownerPassword?.trim()
-      ? hashPassword(input.ownerPassword.trim())
-      : '';
-  const finalSubPrice =
-    typeof input.subscriptionPriceOverride === 'number' &&
-    Number.isFinite(input.subscriptionPriceOverride) &&
-    input.subscriptionPriceOverride >= 0
-      ? Math.round(input.subscriptionPriceOverride)
-      : plan.price;
-
-  const resolvedAdMode: 'none' | 'store' | 'developer' =
-    input.adMode === 'store' || input.adMode === 'developer' ? input.adMode : 'none';
-  const resolvedAdPlan =
-    resolvedAdMode === 'store' && input.adPlan && AD_PLAN_CATALOG[input.adPlan]
-      ? input.adPlan
-      : null;
-  const adDates = resolvedAdPlan
-    ? addMonthsSqlDatetime(AD_PLAN_CATALOG[resolvedAdPlan].months)
-    : null;
-  const finalAdPrice =
-    resolvedAdPlan &&
-    typeof input.adPriceOverride === 'number' &&
-    Number.isFinite(input.adPriceOverride) &&
-    input.adPriceOverride >= 0
-      ? Math.round(input.adPriceOverride)
-      : resolvedAdPlan
-        ? AD_PLAN_CATALOG[resolvedAdPlan].price
-        : 0;
-
-  const info = db
-    .prepare(
-      `INSERT INTO stores (
-        store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash, is_active, is_registered,
-        subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
-        ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      storeCode,
-      cleanUserId,
-      cleanOwnerUserId,
-      cleanName,
-      passwordHash,
-      ownerPasswordHash,
-      input.planId,
-      finalSubPrice,
-      dates.start,
-      dates.end,
-      resolvedAdMode,
-      resolvedAdPlan,
-      finalAdPrice,
-      adDates ? adDates.start : null,
-      adDates ? adDates.end : null
-    );
-
-  const createdId = Number(info.lastInsertRowid);
-  const createdRow = db
-    .prepare(
-      `SELECT s.*, 0 as product_count FROM stores s WHERE s.id = ?`
-    )
-    .get(createdId);
-  return mapStoreAdmin(createdRow);
+  return {
+    ok: false,
+    notFound: true,
+    error: 'User ID belum terdaftar. Silakan periksa kembali atau Register akun baru.',
+  };
 }
 
 export function updateStoreDetails(
   storeId: number,
   input: {
     name: string;
-    userId: string;
+    userId?: string;
     newStaffPassword?: string;
     ownerUserId?: string;
     newOwnerPassword?: string;
+    ownerName?: string;
+    address?: string;
+    province?: string;
+    city?: string;
+    businessCategory?: string;
+    latitude?: number | null;
+    longitude?: number | null;
     isActive?: boolean;
   }
 ): StoreAdminRecord | null {
   const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
   if (!existing) return null;
 
-  const cleanUser = input.userId.trim();
+  const cleanName = input.name.trim();
+  const cleanAddress =
+    typeof input.address === 'string' ? input.address.trim() : String(existing.address || '');
+  if (cleanAddress) {
+    assertNoDuplicateStoreNameOrAddress(cleanName, cleanAddress, storeId);
+  }
+
+  const cleanUser =
+    typeof input.userId === 'string' && input.userId.trim() ? input.userId.trim() : existing.user_id;
   const cleanOwnerUser =
     typeof input.ownerUserId === 'string'
       ? input.ownerUserId.trim()
       : existing.owner_user_id || '';
-
-  validateStoreUserIdsUnique(cleanUser, cleanOwnerUser, storeId);
 
   const passwordHash =
     input.newStaffPassword && input.newStaffPassword.trim().length > 0
@@ -1769,13 +1516,27 @@ export function updateStoreDetails(
 
   db.prepare(
     `UPDATE stores
-     SET name = ?, user_id = ?, owner_user_id = ?, staff_password_hash = ?, owner_password_hash = ?, is_active = ?, is_registered = 1,
+     SET name = ?, user_id = ?, owner_user_id = ?, owner_name = ?, address = ?, province = ?, city = ?,
+         business_category = ?, latitude = ?, longitude = ?,
+         name_normalized = ?, address_normalized = ?,
+         staff_password_hash = ?, owner_password_hash = ?, is_active = ?, is_registered = 1,
          updated_at = datetime('now', 'localtime')
      WHERE id = ?`
   ).run(
-    input.name.trim(),
+    cleanName,
     cleanUser,
     cleanOwnerUser,
+    typeof input.ownerName === 'string' ? input.ownerName.trim() : existing.owner_name || '',
+    cleanAddress,
+    typeof input.province === 'string' ? input.province.trim() : existing.province || '',
+    typeof input.city === 'string' ? input.city.trim() : existing.city || '',
+    typeof input.businessCategory === 'string'
+      ? input.businessCategory.trim()
+      : existing.business_category || '',
+    input.latitude !== undefined ? parseCoordinate(input.latitude) : existing.latitude,
+    input.longitude !== undefined ? parseCoordinate(input.longitude) : existing.longitude,
+    normalizeStoreIdentity(cleanName),
+    normalizeStoreIdentity(cleanAddress),
     passwordHash,
     ownerPasswordHash,
     isActive,
@@ -1798,9 +1559,6 @@ export function updateStoreStaffPassword(
   const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
   if (!existing) {
     return { ok: false, error: 'Toko tidak ditemukan.' };
-  }
-  if (existing.is_trial) {
-    return { ok: false, error: 'Password Trial Account tidak dapat diubah.' };
   }
   const cleanPass = String(newPassword || '').trim();
   if (cleanPass.length < 4) {
@@ -1837,136 +1595,64 @@ export function setStoreActiveStatus(storeId: number, isActive: boolean): StoreA
   return mapStoreAdmin(row);
 }
 
-export function expireStoreSubscriptionNow(storeId: number): StoreAdminRecord | null {
-  const pastIso = new Date(Date.now() - 60_000).toISOString();
-  const info = db
-    .prepare(
-      `UPDATE stores
-       SET subscription_end_at = ?, updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    )
-    .run(pastIso, storeId);
-  if (info.changes === 0) return null;
-  const row = db
-    .prepare(
-      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
-       FROM stores s WHERE s.id = ?`
-    )
-    .get(storeId);
-  return mapStoreAdmin(row);
+export function deleteStorePermanently(storeId: number): boolean {
+  const info = db.prepare(`DELETE FROM stores WHERE id = ?`).run(storeId);
+  return info.changes > 0;
 }
 
-export function renewStoreSubscription(
-  storeId: number,
-  input: {
-    name?: string;
-    userId?: string;
-    newStaffPassword?: string;
-    ownerUserId?: string;
-    newOwnerPassword?: string;
-    planId: SubscriptionPlanId;
+// --- DEVELOPER BUSINESS CATEGORIES (KATEGORI USAHA) ---
+
+export function listBusinessCategories(): BusinessCategoryRecord[] {
+  const rows = db
+    .prepare(`SELECT * FROM business_categories ORDER BY is_default DESC, name ASC`)
+    .all() as any[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    slug: String(r.slug),
+    isDefault: Boolean(r.is_default),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+}
+
+export function createBusinessCategory(name: string): BusinessCategoryRecord {
+  const cleanName = String(name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama kategori usaha wajib diisi.');
   }
-): StoreAdminRecord | null {
-  const existing = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
-  if (!existing) return null;
-
-  const plan = PLAN_CATALOG[input.planId];
-  if (!plan) throw new Error('Paket langganan tidak valid.');
-
-  const cleanName = input.name?.trim() || existing.name;
-  const cleanUser = input.userId?.trim() || existing.user_id;
-  const cleanOwnerUser =
-    typeof input.ownerUserId === 'string'
-      ? input.ownerUserId.trim()
-      : existing.owner_user_id || '';
-
-  validateStoreUserIdsUnique(cleanUser, cleanOwnerUser, storeId);
-
-  const passwordHash =
-    input.newStaffPassword && input.newStaffPassword.trim().length > 0
-      ? hashPassword(input.newStaffPassword.trim())
-      : existing.staff_password_hash;
-
-  const ownerPasswordHash = !cleanOwnerUser
-    ? ''
-    : input.newOwnerPassword && input.newOwnerPassword.trim().length > 0
-      ? hashPassword(input.newOwnerPassword.trim())
-      : existing.owner_password_hash || '';
-
-  const dates = addMonthsSqlDatetime(plan.months);
-
-  // ONLY updates store details & subscription dates — preserves 100% of products, inventory, photos, logs!
-  db.prepare(
-    `UPDATE stores
-     SET name = ?, user_id = ?, owner_user_id = ?, staff_password_hash = ?, owner_password_hash = ?,
-         is_active = 1, is_registered = 1,
-         subscription_plan = ?, subscription_price = ?,
-         subscription_start_at = ?, subscription_end_at = ?,
-         updated_at = datetime('now', 'localtime')
-     WHERE id = ?`
-  ).run(
-    cleanName,
-    cleanUser,
-    cleanOwnerUser,
-    passwordHash,
-    ownerPasswordHash,
-    input.planId,
-    plan.price,
-    dates.start,
-    dates.end,
-    storeId
-  );
-
-  const row = db
+  const slug = slugifyCategoryName(cleanName);
+  const existing = db
     .prepare(
-      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
-       FROM stores s WHERE s.id = ?`
+      `SELECT id FROM business_categories WHERE slug = ? OR LOWER(TRIM(name)) = LOWER(TRIM(?))`
     )
-    .get(storeId);
-  return mapStoreAdmin(row);
+    .get(slug, cleanName);
+  if (existing) {
+    throw new Error(`Kategori usaha "${cleanName}" sudah tersedia.`);
+  }
+  const id = `cat_${slug}_${Date.now().toString(36).slice(-4)}`;
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO business_categories (id, name, slug, is_default, created_at, updated_at)
+     VALUES (?, ?, ?, 0, ?, ?)`
+  ).run(id, cleanName, slug, nowIso, nowIso);
+
+  return {
+    id,
+    name: cleanName,
+    slug,
+    isDefault: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
-export function activateStoreAdPlan(
-  storeId: number,
-  planId: SubscriptionPlanId
-): StoreAdminRecord | null {
-  const existing = db.prepare(`SELECT id FROM stores WHERE id = ?`).get(storeId);
-  if (!existing) return null;
-  const plan = AD_PLAN_CATALOG[planId];
-  if (!plan) throw new Error('Paket iklan toko tidak valid.');
-  const dates = addMonthsSqlDatetime(plan.months);
-  db.prepare(
-    `UPDATE stores
-     SET ad_mode = 'store', ad_plan = ?, ad_price = ?, ad_start_at = ?, ad_end_at = ?,
-         updated_at = datetime('now', 'localtime')
-     WHERE id = ?`
-  ).run(planId, plan.price, dates.start, dates.end, storeId);
-  const row = db
-    .prepare(
-      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
-       FROM stores s WHERE s.id = ?`
-    )
-    .get(storeId);
-  return mapStoreAdmin(row);
+export function deleteBusinessCategory(id: string): boolean {
+  const info = db.prepare(`DELETE FROM business_categories WHERE id = ?`).run(id);
+  return info.changes > 0;
 }
 
-export function assignDeveloperAdMode(storeId: number): StoreAdminRecord | null {
-  const existing = db.prepare(`SELECT id FROM stores WHERE id = ?`).get(storeId);
-  if (!existing) return null;
-  db.prepare(
-    `UPDATE stores
-     SET ad_mode = 'developer', ad_plan = NULL, ad_price = 0, ad_start_at = NULL, ad_end_at = NULL,
-         updated_at = datetime('now', 'localtime')
-     WHERE id = ?`
-  ).run(storeId);
-  const row = db
-    .prepare(
-      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
-       FROM stores s WHERE s.id = ?`
-    )
-    .get(storeId);
-  return mapStoreAdmin(row);
-}
+// --- DEVELOPER-ONLY TARGETED DYNAMIC ADS ---
 
 export function resolveSafeVideoPath(fileName: string): string | null {
   const base = path.basename(fileName);
@@ -1985,349 +1671,6 @@ function removeVideoFileSilently(fileName: string): void {
       // ignore cleanup errors
     }
   }
-}
-
-export function normalizeAdPackageMonths(raw: unknown): number {
-  const n = Number(raw);
-  if (n === 1 || n === 3 || n === 6 || n === 12) return n;
-  return 3;
-}
-
-export function computeAdExpiryIso(packageMonths: number): string {
-  return addMonthsSqlDatetime(normalizeAdPackageMonths(packageMonths)).end;
-}
-
-export function purgeExpiredAds(): number {
-  if (!tableExists('ad_videos') || !tableExists('ad_banners')) return 0;
-  const nowIso = new Date().toISOString();
-
-  const expiredVideos = db
-    .prepare(
-      `SELECT id, file_name FROM ad_videos
-       WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
-    )
-    .all(nowIso) as Array<{ id: number; file_name: string }>;
-
-  const expiredBanners = db
-    .prepare(
-      `SELECT id, file_name FROM ad_banners
-       WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
-    )
-    .all(nowIso) as Array<{ id: number; file_name: string }>;
-
-  if (expiredVideos.length === 0 && expiredBanners.length === 0) {
-    return 0;
-  }
-
-  for (const v of expiredVideos) {
-    removeVideoFileSilently(v.file_name);
-  }
-  for (const b of expiredBanners) {
-    removeBannerFileSilently(b.file_name);
-  }
-
-  const runDelete = db.transaction(() => {
-    const delVid = db.prepare(`DELETE FROM ad_videos WHERE id = ?`);
-    for (const v of expiredVideos) {
-      delVid.run(v.id);
-    }
-    const delBan = db.prepare(`DELETE FROM ad_banners WHERE id = ?`);
-    for (const b of expiredBanners) {
-      delBan.run(b.id);
-    }
-    if (tableExists('ad_brand_campaigns')) {
-      db.prepare(
-        `DELETE FROM ad_brand_campaigns
-         WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?`
-      ).run(nowIso);
-    }
-  });
-  runDelete();
-
-  return expiredVideos.length + expiredBanners.length;
-}
-
-function getDistinctActiveAdBrandKeys(
-  ownerType: 'store' | 'developer',
-  storeId: number | null
-): Set<string> {
-  const keys = new Set<string>();
-  const scopeId = ownerType === 'store' ? storeId : null;
-  const vRows = (
-    ownerType === 'store'
-      ? db.prepare(`SELECT DISTINCT brand_key FROM ad_videos WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
-      : db.prepare(`SELECT DISTINCT brand_key FROM ad_videos WHERE owner_type = 'developer'`).all()
-  ) as Array<{ brand_key: string }>;
-  for (const r of vRows) keys.add(normalizeAdBrandKey(r.brand_key));
-
-  const bRows = (
-    ownerType === 'store'
-      ? db.prepare(`SELECT DISTINCT brand_key FROM ad_banners WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
-      : db.prepare(`SELECT DISTINCT brand_key FROM ad_banners WHERE owner_type = 'developer'`).all()
-  ) as Array<{ brand_key: string }>;
-  for (const r of bRows) keys.add(normalizeAdBrandKey(r.brand_key));
-
-  if (tableExists('ad_brand_campaigns')) {
-    const cRows = (
-      ownerType === 'store'
-        ? db.prepare(`SELECT DISTINCT brand_key FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ?`).all(scopeId)
-        : db.prepare(`SELECT DISTINCT brand_key FROM ad_brand_campaigns WHERE owner_type = 'developer'`).all()
-    ) as Array<{ brand_key: string }>;
-    for (const r of cRows) keys.add(normalizeAdBrandKey(r.brand_key));
-  }
-  return keys;
-}
-
-function assertAdBrandLimitAvailable(
-  ownerType: 'store' | 'developer',
-  storeId: number | null,
-  brandKey: string
-): void {
-  const existingKeys = getDistinctActiveAdBrandKeys(ownerType, storeId);
-  if (!existingKeys.has(brandKey) && existingKeys.size >= MAX_AD_BRANDS) {
-    throw new Error(`Maksimal ${MAX_AD_BRANDS} brand iklan aktif bersamaan telah tercapai.`);
-  }
-}
-
-export function listAdBrandCampaigns(
-  ownerType: 'store' | 'developer',
-  storeId: number | null
-): AdBrandCampaignSummary[] {
-  purgeExpiredAds();
-  const scopeId = ownerType === 'store' ? storeId : null;
-  const videos = listAdVideos(ownerType, scopeId);
-  const banners = listAdBanners(ownerType, scopeId);
-
-  const map = new Map<string, AdBrandCampaignSummary>();
-  if (tableExists('ad_brand_campaigns')) {
-    const cRows = (
-      ownerType === 'store'
-        ? db
-            .prepare(
-              `SELECT * FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC`
-            )
-            .all(scopeId)
-        : db
-            .prepare(
-              `SELECT * FROM ad_brand_campaigns WHERE owner_type = 'developer' ORDER BY updated_at ASC`
-            )
-            .all()
-    ) as Array<any>;
-    for (const c of cRows) {
-      const k = normalizeAdBrandKey(c.brand_key, c.brand_name);
-      map.set(k, {
-        brandKey: k,
-        brandName: c.brand_name || '',
-        packageMonths: normalizeAdPackageMonths(c.package_months),
-        expiresAt: c.expires_at || null,
-        videoCount: 0,
-        bannerCount: 0,
-        updatedAt: c.updated_at || new Date().toISOString(),
-      });
-    }
-  }
-
-  for (const v of videos) {
-    const k = normalizeAdBrandKey(v.brandKey, v.brandName);
-    const prev = map.get(k);
-    map.set(k, {
-      brandKey: k,
-      brandName: (v.brandName || prev?.brandName || '').trim(),
-      packageMonths: normalizeAdPackageMonths(v.packageMonths ?? prev?.packageMonths),
-      expiresAt: v.expiresAt ?? prev?.expiresAt ?? null,
-      videoCount: (prev?.videoCount || 0) + 1,
-      bannerCount: prev?.bannerCount || 0,
-      updatedAt: prev?.updatedAt && prev.updatedAt > v.updatedAt ? prev.updatedAt : v.updatedAt,
-    });
-  }
-
-  for (const b of banners) {
-    const k = normalizeAdBrandKey(b.brandKey, b.brandName);
-    const prev = map.get(k);
-    map.set(k, {
-      brandKey: k,
-      brandName: (b.brandName || prev?.brandName || '').trim(),
-      packageMonths: normalizeAdPackageMonths(b.packageMonths ?? prev?.packageMonths),
-      expiresAt: b.expiresAt ?? prev?.expiresAt ?? null,
-      videoCount: prev?.videoCount || 0,
-      bannerCount: (prev?.bannerCount || 0) + 1,
-      updatedAt: prev?.updatedAt && prev.updatedAt > b.updatedAt ? prev.updatedAt : b.updatedAt,
-    });
-  }
-
-  return Array.from(map.values()).slice(0, MAX_AD_BRANDS);
-}
-
-export function upsertAdBrandCampaign(input: {
-  ownerType: 'store' | 'developer';
-  storeId: number | null;
-  brandKey?: string;
-  brandName: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
-}): AdBrandCampaignSummary {
-  const scopeId = input.ownerType === 'store' ? input.storeId : null;
-  const brandName = String(input.brandName || '').trim().slice(0, 80);
-  if (!brandName) {
-    throw new Error('Nama brand wajib diisi terlebih dahulu.');
-  }
-  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
-  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
-
-  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
-  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
-
-  const tx = db.transaction(() => {
-    const existing = (
-      input.ownerType === 'store'
-        ? db
-            .prepare(
-              `SELECT id FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
-            )
-            .get(scopeId, brandKey)
-        : db
-            .prepare(
-              `SELECT id FROM ad_brand_campaigns WHERE owner_type = 'developer' AND brand_key = ?`
-            )
-            .get(brandKey)
-    ) as { id: number } | undefined;
-
-    if (existing) {
-      db.prepare(
-        `UPDATE ad_brand_campaigns
-         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-         WHERE id = ?`
-      ).run(brandName, packageMonths, expiresAt, existing.id);
-    } else {
-      db.prepare(
-        `INSERT INTO ad_brand_campaigns (
-           owner_type, store_id, brand_key, brand_name, package_months, expires_at
-         ) VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(input.ownerType, scopeId, brandKey, brandName, packageMonths, expiresAt);
-    }
-
-    if (input.ownerType === 'store') {
-      db.prepare(
-        `UPDATE ad_videos
-         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-         WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
-      ).run(brandName, packageMonths, expiresAt, scopeId, brandKey);
-      db.prepare(
-        `UPDATE ad_banners
-         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-         WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
-      ).run(brandName, packageMonths, expiresAt, scopeId, brandKey);
-    } else {
-      db.prepare(
-        `UPDATE ad_videos
-         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-         WHERE owner_type = 'developer' AND brand_key = ?`
-      ).run(brandName, packageMonths, expiresAt, brandKey);
-      db.prepare(
-        `UPDATE ad_banners
-         SET brand_name = ?, package_months = ?, expires_at = ?, updated_at = datetime('now', 'localtime')
-         WHERE owner_type = 'developer' AND brand_key = ?`
-      ).run(brandName, packageMonths, expiresAt, brandKey);
-    }
-  });
-  tx();
-
-  const list = listAdBrandCampaigns(input.ownerType, scopeId);
-  return (
-    list.find((c) => c.brandKey === brandKey) || {
-      brandKey,
-      brandName,
-      packageMonths,
-      expiresAt,
-      videoCount: 0,
-      bannerCount: 0,
-      updatedAt: new Date().toISOString(),
-    }
-  );
-}
-
-export function deleteAdBrandCampaign(
-  ownerType: 'store' | 'developer',
-  storeId: number | null,
-  rawBrandKey: string
-): boolean {
-  const scopeId = ownerType === 'store' ? storeId : null;
-  const brandKey = normalizeAdBrandKey(rawBrandKey);
-
-  const videos = (
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
-          )
-          .all(scopeId, brandKey)
-      : db
-          .prepare(`SELECT file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ?`)
-          .all(brandKey)
-  ) as Array<{ file_name: string }>;
-
-  const banners = (
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`
-          )
-          .all(scopeId, brandKey)
-      : db
-          .prepare(`SELECT file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ?`)
-          .all(brandKey)
-  ) as Array<{ file_name: string }>;
-
-  for (const v of videos) removeVideoFileSilently(v.file_name);
-  for (const b of banners) removeBannerFileSilently(b.file_name);
-
-  let removed = false;
-  const tx = db.transaction(() => {
-    if (ownerType === 'store') {
-      const r1 = db
-        .prepare(`DELETE FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
-        .run(scopeId, brandKey);
-      const r2 = db
-        .prepare(`DELETE FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
-        .run(scopeId, brandKey);
-      const r3 = db
-        .prepare(`DELETE FROM ad_brand_campaigns WHERE owner_type = 'store' AND store_id = ? AND brand_key = ?`)
-        .run(scopeId, brandKey);
-      removed = r1.changes > 0 || r2.changes > 0 || r3.changes > 0;
-    } else {
-      const r1 = db
-        .prepare(`DELETE FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ?`)
-        .run(brandKey);
-      const r2 = db
-        .prepare(`DELETE FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ?`)
-        .run(brandKey);
-      const r3 = db
-        .prepare(`DELETE FROM ad_brand_campaigns WHERE owner_type = 'developer' AND brand_key = ?`)
-        .run(brandKey);
-      removed = r1.changes > 0 || r2.changes > 0 || r3.changes > 0;
-    }
-  });
-  tx();
-  return removed;
-}
-
-function mapAdVideo(row: any): AdVideoRecord {
-  return {
-    id: row.id,
-    ownerType: row.owner_type,
-    storeId: row.store_id ?? null,
-    brandKey: normalizeAdBrandKey(row.brand_key, row.brand_name),
-    slotNumber: Number(row.slot_number),
-    videoUrl: `/api/videos/${encodeURIComponent(row.file_name)}`,
-    mimeType: row.mime_type,
-    durationSeconds: Number(row.duration_seconds ?? 0),
-    fileSizeBytes: Number(row.file_size_bytes ?? 0),
-    brandName: row.brand_name || '',
-    packageMonths: Number(row.package_months || 3),
-    expiresAt: row.expires_at || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }
 
 export function resolveSafeBannerPath(fileName: string): string | null {
@@ -2349,91 +1692,101 @@ function removeBannerFileSilently(fileName: string): void {
   }
 }
 
+function mapAdVideo(row: any): AdVideoRecord {
+  return {
+    id: row.id,
+    ownerType: 'developer',
+    storeId: null,
+    brandKey: normalizeAdBrandKey(row.brand_key, row.brand_name),
+    slotNumber: Number(row.slot_number),
+    videoUrl: `/api/videos/${encodeURIComponent(row.file_name)}`,
+    mimeType: row.mime_type,
+    durationSeconds: Number(row.duration_seconds ?? 0),
+    fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    brandName: row.brand_name || '',
+    targetCategory: row.target_category || '',
+    targetProvince: row.target_province || '',
+    targetCity: row.target_city || '',
+    targetStoreIds: parseTargetStoreIdsJson(row.target_store_ids),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function mapAdBanner(row: any): AdBannerRecord {
   return {
     id: row.id,
-    ownerType: row.owner_type,
-    storeId: row.store_id ?? null,
+    ownerType: 'developer',
+    storeId: null,
     brandKey: normalizeAdBrandKey(row.brand_key, row.brand_name),
     slotNumber: Number(row.slot_number),
     imageUrl: `/api/banners/${encodeURIComponent(row.file_name)}`,
     mimeType: row.mime_type,
     fileSizeBytes: Number(row.file_size_bytes ?? 0),
     brandName: row.brand_name || '',
-    packageMonths: Number(row.package_months || 3),
-    expiresAt: row.expires_at || null,
+    targetCategory: row.target_category || '',
+    targetProvince: row.target_province || '',
+    targetCity: row.target_city || '',
+    targetStoreIds: parseTargetStoreIdsJson(row.target_store_ids),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
 export function listAdBanners(
-  ownerType: 'store' | 'developer',
-  storeId: number | null
+  _ownerType: 'developer' = 'developer',
+  _storeId: number | null = null
 ): AdBannerRecord[] {
-  purgeExpiredAds();
-  const rows =
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT * FROM ad_banners WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC, slot_number ASC`
-          )
-          .all(storeId)
-      : db
-          .prepare(
-            `SELECT * FROM ad_banners WHERE owner_type = 'developer' ORDER BY updated_at ASC, slot_number ASC`
-          )
-          .all();
+  const rows = db
+    .prepare(`SELECT * FROM ad_banners WHERE owner_type = 'developer' ORDER BY slot_number ASC, updated_at ASC`)
+    .all();
   return rows.map(mapAdBanner);
 }
 
 export function upsertAdBanner(input: {
-  ownerType: 'store' | 'developer';
-  storeId: number | null;
+  ownerType?: 'developer';
+  storeId?: number | null;
   brandKey?: string;
   slotNumber: number;
   fileName: string;
   mimeType: string;
   fileSizeBytes: number;
   brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
+  targetCategory?: string;
+  targetProvince?: string;
+  targetCity?: string;
+  targetStoreIds?: number[];
 }): AdBannerRecord {
-  const scopeId = input.ownerType === 'store' ? input.storeId : null;
-  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
-  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
+  const slotNumber = Math.max(1, Math.min(200, Math.round(Number(input.slotNumber) || 1)));
   const brandName = (input.brandName || '').trim().slice(0, 80);
-  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
-  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
+  const brandKey = normalizeAdBrandKey(input.brandKey || `slot-${slotNumber}`, brandName);
+  const targetCategory = String(input.targetCategory || '').trim().slice(0, 100);
+  const targetProvince = String(input.targetProvince || '').trim().slice(0, 100);
+  const targetCity = String(input.targetCity || '').trim().slice(0, 100);
+  const targetStoreIdsJson = JSON.stringify(parseTargetStoreIdsJson(input.targetStoreIds));
 
-  const existing = (
-    input.ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
-          )
-          .get(scopeId, brandKey, input.slotNumber)
-      : db
-          .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
-          )
-          .get(brandKey, input.slotNumber)
-  ) as { id: number; file_name: string } | undefined;
+  const existing = db
+    .prepare(`SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as { id: number; file_name: string } | undefined;
 
   if (existing) {
     removeBannerFileSilently(existing.file_name);
     db.prepare(
       `UPDATE ad_banners
-       SET file_name = ?, mime_type = ?, file_size_bytes = ?, brand_name = ?, package_months = ?, expires_at = ?,
+       SET brand_key = ?, file_name = ?, mime_type = ?, file_size_bytes = ?, brand_name = ?,
+           target_category = ?, target_province = ?, target_city = ?, target_store_ids = ?,
            updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     ).run(
+      brandKey,
       input.fileName,
       input.mimeType,
       input.fileSizeBytes,
       brandName,
-      packageMonths,
-      expiresAt,
+      targetCategory,
+      targetProvince,
+      targetCity,
+      targetStoreIdsJson,
       existing.id
     );
     const updated = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(existing.id);
@@ -2444,45 +1797,80 @@ export function upsertAdBanner(input: {
     .prepare(
       `INSERT INTO ad_banners (
          owner_type, store_id, brand_key, slot_number, file_name, mime_type, file_size_bytes,
-         brand_name, package_months, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         brand_name, target_category, target_province, target_city, target_store_ids
+       ) VALUES ('developer', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
-      input.ownerType,
-      scopeId,
       brandKey,
-      input.slotNumber,
+      slotNumber,
       input.fileName,
       input.mimeType,
       input.fileSizeBytes,
       brandName,
-      packageMonths,
-      expiresAt
+      targetCategory,
+      targetProvince,
+      targetCity,
+      targetStoreIdsJson
     );
   const created = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(info.lastInsertRowid);
   return mapAdBanner(created);
 }
 
-export function deleteAdBannerSlot(
-  ownerType: 'store' | 'developer',
-  storeId: number | null,
+export function updateAdBannerTargeting(
   slotNumber: number,
-  rawBrandKey?: string
+  targeting: {
+    brandName?: string;
+    targetCategory?: string;
+    targetProvince?: string;
+    targetCity?: string;
+    targetStoreIds?: number[];
+  }
+): AdBannerRecord | null {
+  const existing = db
+    .prepare(`SELECT * FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as any;
+  if (!existing) return null;
+
+  const brandName =
+    typeof targeting.brandName === 'string'
+      ? targeting.brandName.trim().slice(0, 80)
+      : String(existing.brand_name || '');
+  const targetCategory =
+    typeof targeting.targetCategory === 'string'
+      ? targeting.targetCategory.trim().slice(0, 100)
+      : String(existing.target_category || '');
+  const targetProvince =
+    typeof targeting.targetProvince === 'string'
+      ? targeting.targetProvince.trim().slice(0, 100)
+      : String(existing.target_province || '');
+  const targetCity =
+    typeof targeting.targetCity === 'string'
+      ? targeting.targetCity.trim().slice(0, 100)
+      : String(existing.target_city || '');
+  const targetStoreIdsJson =
+    targeting.targetStoreIds !== undefined
+      ? JSON.stringify(parseTargetStoreIdsJson(targeting.targetStoreIds))
+      : String(existing.target_store_ids || '[]');
+
+  db.prepare(
+    `UPDATE ad_banners
+     SET brand_name = ?, target_category = ?, target_province = ?, target_city = ?, target_store_ids = ?,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(brandName, targetCategory, targetProvince, targetCity, targetStoreIdsJson, existing.id);
+
+  const updated = db.prepare(`SELECT * FROM ad_banners WHERE id = ?`).get(existing.id);
+  return mapAdBanner(updated);
+}
+
+export function deleteAdBannerSlot(
+  _ownerType: 'developer',
+  _storeId: number | null,
+  slotNumber: number
 ): boolean {
-  const brandKey = normalizeAdBrandKey(rawBrandKey);
-  const existing = (
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
-          )
-          .get(storeId, brandKey, slotNumber)
-      : db
-          .prepare(
-            `SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
-          )
-          .get(brandKey, slotNumber)
-  ) as { id: number; file_name: string } | undefined;
+  const existing = db
+    .prepare(`SELECT id, file_name FROM ad_banners WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as { id: number; file_name: string } | undefined;
 
   if (!existing) return false;
   removeBannerFileSilently(existing.file_name);
@@ -2491,28 +1879,18 @@ export function deleteAdBannerSlot(
 }
 
 export function listAdVideos(
-  ownerType: 'store' | 'developer',
-  storeId: number | null
+  _ownerType: 'developer' = 'developer',
+  _storeId: number | null = null
 ): AdVideoRecord[] {
-  purgeExpiredAds();
-  const rows =
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT * FROM ad_videos WHERE owner_type = 'store' AND store_id = ? ORDER BY updated_at ASC, slot_number ASC`
-          )
-          .all(storeId)
-      : db
-          .prepare(
-            `SELECT * FROM ad_videos WHERE owner_type = 'developer' ORDER BY updated_at ASC, slot_number ASC`
-          )
-          .all();
+  const rows = db
+    .prepare(`SELECT * FROM ad_videos WHERE owner_type = 'developer' ORDER BY slot_number ASC, updated_at ASC`)
+    .all();
   return rows.map(mapAdVideo);
 }
 
 export function upsertAdVideo(input: {
-  ownerType: 'store' | 'developer';
-  storeId: number | null;
+  ownerType?: 'developer';
+  storeId?: number | null;
   brandKey?: string;
   slotNumber: number;
   title: string;
@@ -2521,47 +1899,43 @@ export function upsertAdVideo(input: {
   durationSeconds: number;
   fileSizeBytes: number;
   brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
+  targetCategory?: string;
+  targetProvince?: string;
+  targetCity?: string;
+  targetStoreIds?: number[];
 }): AdVideoRecord {
-  const scopeId = input.ownerType === 'store' ? input.storeId : null;
-  const packageMonths = normalizeAdPackageMonths(input.packageMonths);
-  const expiresAt = input.expiresAt || computeAdExpiryIso(packageMonths);
+  const slotNumber = Math.max(1, Math.min(200, Math.round(Number(input.slotNumber) || 1)));
   const brandName = (input.brandName || '').trim().slice(0, 80);
-  const brandKey = normalizeAdBrandKey(input.brandKey, brandName);
-  assertAdBrandLimitAvailable(input.ownerType, scopeId, brandKey);
+  const brandKey = normalizeAdBrandKey(input.brandKey || `slot-${slotNumber}`, brandName);
+  const targetCategory = String(input.targetCategory || '').trim().slice(0, 100);
+  const targetProvince = String(input.targetProvince || '').trim().slice(0, 100);
+  const targetCity = String(input.targetCity || '').trim().slice(0, 100);
+  const targetStoreIdsJson = JSON.stringify(parseTargetStoreIdsJson(input.targetStoreIds));
 
-  const existing = (
-    input.ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
-          )
-          .get(scopeId, brandKey, input.slotNumber)
-      : db
-          .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
-          )
-          .get(brandKey, input.slotNumber)
-  ) as { id: number; file_name: string } | undefined;
+  const existing = db
+    .prepare(`SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as { id: number; file_name: string } | undefined;
 
   if (existing) {
     removeVideoFileSilently(existing.file_name);
     db.prepare(
       `UPDATE ad_videos
-       SET title = ?, file_name = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
-           brand_name = ?, package_months = ?, expires_at = ?,
+       SET brand_key = ?, title = ?, file_name = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
+           brand_name = ?, target_category = ?, target_province = ?, target_city = ?, target_store_ids = ?,
            updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     ).run(
+      brandKey,
       input.title,
       input.fileName,
       input.mimeType,
       input.durationSeconds,
       input.fileSizeBytes,
       brandName,
-      packageMonths,
-      expiresAt,
+      targetCategory,
+      targetProvince,
+      targetCity,
+      targetStoreIdsJson,
       existing.id
     );
     const updated = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(existing.id);
@@ -2571,48 +1945,83 @@ export function upsertAdVideo(input: {
   const info = db
     .prepare(
       `INSERT INTO ad_videos (
-         owner_type, store_id, brand_key, slot_number, title, file_name, mime_type, duration_seconds, file_size_bytes,
-         brand_name, package_months, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         owner_type, store_id, brand_key, slot_number, title, file_name, mime_type, duration_seconds,
+         file_size_bytes, brand_name, target_category, target_province, target_city, target_store_ids
+       ) VALUES ('developer', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
-      input.ownerType,
-      scopeId,
       brandKey,
-      input.slotNumber,
+      slotNumber,
       input.title,
       input.fileName,
       input.mimeType,
       input.durationSeconds,
       input.fileSizeBytes,
       brandName,
-      packageMonths,
-      expiresAt
+      targetCategory,
+      targetProvince,
+      targetCity,
+      targetStoreIdsJson
     );
   const created = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(info.lastInsertRowid);
   return mapAdVideo(created);
 }
 
-export function deleteAdVideoSlot(
-  ownerType: 'store' | 'developer',
-  storeId: number | null,
+export function updateAdVideoTargeting(
   slotNumber: number,
-  rawBrandKey?: string
+  targeting: {
+    brandName?: string;
+    targetCategory?: string;
+    targetProvince?: string;
+    targetCity?: string;
+    targetStoreIds?: number[];
+  }
+): AdVideoRecord | null {
+  const existing = db
+    .prepare(`SELECT * FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as any;
+  if (!existing) return null;
+
+  const brandName =
+    typeof targeting.brandName === 'string'
+      ? targeting.brandName.trim().slice(0, 80)
+      : String(existing.brand_name || '');
+  const targetCategory =
+    typeof targeting.targetCategory === 'string'
+      ? targeting.targetCategory.trim().slice(0, 100)
+      : String(existing.target_category || '');
+  const targetProvince =
+    typeof targeting.targetProvince === 'string'
+      ? targeting.targetProvince.trim().slice(0, 100)
+      : String(existing.target_province || '');
+  const targetCity =
+    typeof targeting.targetCity === 'string'
+      ? targeting.targetCity.trim().slice(0, 100)
+      : String(existing.target_city || '');
+  const targetStoreIdsJson =
+    targeting.targetStoreIds !== undefined
+      ? JSON.stringify(parseTargetStoreIdsJson(targeting.targetStoreIds))
+      : String(existing.target_store_ids || '[]');
+
+  db.prepare(
+    `UPDATE ad_videos
+     SET brand_name = ?, target_category = ?, target_province = ?, target_city = ?, target_store_ids = ?,
+         updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
+  ).run(brandName, targetCategory, targetProvince, targetCity, targetStoreIdsJson, existing.id);
+
+  const updated = db.prepare(`SELECT * FROM ad_videos WHERE id = ?`).get(existing.id);
+  return mapAdVideo(updated);
+}
+
+export function deleteAdVideoSlot(
+  _ownerType: 'developer',
+  _storeId: number | null,
+  slotNumber: number
 ): boolean {
-  const brandKey = normalizeAdBrandKey(rawBrandKey);
-  const existing = (
-    ownerType === 'store'
-      ? db
-          .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'store' AND store_id = ? AND brand_key = ? AND slot_number = ?`
-          )
-          .get(storeId, brandKey, slotNumber)
-      : db
-          .prepare(
-            `SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND brand_key = ? AND slot_number = ?`
-          )
-          .get(brandKey, slotNumber)
-  ) as { id: number; file_name: string } | undefined;
+  const existing = db
+    .prepare(`SELECT id, file_name FROM ad_videos WHERE owner_type = 'developer' AND slot_number = ?`)
+    .get(slotNumber) as { id: number; file_name: string } | undefined;
 
   if (!existing) return false;
   removeVideoFileSilently(existing.file_name);
@@ -2621,33 +2030,12 @@ export function deleteAdVideoSlot(
 }
 
 export function getHomeAdVideos(storeId: number | null): HomeAdsPayload {
-  purgeExpiredAds();
-  let chosenVideos: AdVideoRecord[] = [];
-  let chosenBanners: AdBannerRecord[] = [];
-  let adSource: 'store' | 'developer' | 'none' = 'none';
+  const store = storeId && Number.isInteger(storeId) ? getStoreById(storeId) : null;
+  const allDevVideos = listAdVideos('developer', null);
+  const allDevBanners = listAdBanners('developer', null);
 
-  if (storeId && Number.isInteger(storeId)) {
-    const storeRow = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(storeId) as any;
-    if (storeRow && isAdPackageValid(storeRow)) {
-      const storeVideos = listAdVideos('store', storeId);
-      const storeBanners = listAdBanners('store', storeId);
-      if (storeVideos.length > 0 || storeBanners.length > 0) {
-        chosenVideos = storeVideos;
-        chosenBanners = storeBanners;
-        adSource = 'store';
-      }
-    }
-  }
-
-  if (chosenVideos.length === 0 && chosenBanners.length === 0) {
-    const devVideos = listAdVideos('developer', null);
-    const devBanners = listAdBanners('developer', null);
-    if (devVideos.length > 0 || devBanners.length > 0) {
-      chosenVideos = devVideos;
-      chosenBanners = devBanners;
-      adSource = 'developer';
-    }
-  }
+  let chosenVideos = allDevVideos.filter((v) => doesDeveloperAdMatchStore(v, store));
+  let chosenBanners = allDevBanners.filter((b) => doesDeveloperAdMatchStore(b, store));
 
   if (chosenVideos.length === 0 && chosenBanners.length === 0) {
     return {
@@ -2664,51 +2052,22 @@ export function getHomeAdVideos(storeId: number | null): HomeAdsPayload {
   chosenVideos = interleaveAdsFairlyByBrand(chosenVideos);
   chosenBanners = interleaveAdsFairlyByBrand(chosenBanners);
 
-  const topSlotVideos = chosenVideos.filter((v) => v.slotNumber <= 5);
-  const bottomSlotVideos = chosenVideos.filter((v) => v.slotNumber >= 6);
-
-  let topVideos = topSlotVideos;
-  let bottomVideos = bottomSlotVideos;
-
-  if (topVideos.length > 0 && bottomVideos.length === 0 && chosenVideos.length >= 2) {
-    const mid = Math.ceil(chosenVideos.length / 2);
-    topVideos = chosenVideos.slice(0, mid);
-    bottomVideos = chosenVideos.slice(mid);
-  } else if (bottomVideos.length > 0 && topVideos.length === 0 && chosenVideos.length >= 2) {
-    const mid = Math.ceil(chosenVideos.length / 2);
-    topVideos = chosenVideos.slice(0, mid);
-    bottomVideos = chosenVideos.slice(mid);
-  }
+  const mid = Math.ceil(chosenVideos.length / 2);
+  const topVideos = chosenVideos.length <= 1 ? chosenVideos : chosenVideos.slice(0, mid);
+  const bottomVideos = chosenVideos.length <= 1 ? [] : chosenVideos.slice(mid);
 
   return {
     hasAds: true,
     hasVideoAds: chosenVideos.length > 0,
     hasBannerAds: chosenBanners.length > 0,
-    adSource,
+    adSource: 'developer',
     topVideos,
     bottomVideos,
     banners: chosenBanners,
   };
 }
 
-export function deleteStorePermanently(storeId: number): boolean {
-  const storeVideos = db
-    .prepare(`SELECT file_name FROM ad_videos WHERE store_id = ?`)
-    .all(storeId) as Array<{ file_name: string }>;
-  for (const v of storeVideos) {
-    removeVideoFileSilently(v.file_name);
-  }
-  const storeBanners = db
-    .prepare(`SELECT file_name FROM ad_banners WHERE store_id = ?`)
-    .all(storeId) as Array<{ file_name: string }>;
-  for (const b of storeBanners) {
-    removeBannerFileSilently(b.file_name);
-  }
-  const info = db.prepare(`DELETE FROM stores WHERE id = ?`).run(storeId);
-  return info.changes > 0;
-}
-
-// --- STORE-SCOPED PRODUCT QUERIES ---
+// --- STORE-SCOPED PRODUCT QUERIES & EXCEL BULK IMPORT ---
 
 export function computeDiscountedPricing(input: {
   originalPrice?: number;
@@ -2770,12 +2129,13 @@ function mapProductRow(row: any): ProductRecord {
   return {
     id: row.id,
     storeId: row.store_id,
-    categorySlug: row.category_slug as CategorySlug,
+    store_id: row.store_id,
+    categorySlug: (row.category_slug || 'umum') as CategorySlug,
     name: row.name,
-    brand: row.brand,
-    variant: row.variant,
-    sizeVolume: row.size_volume,
-    barcode: row.barcode,
+    brand: row.brand || 'Umum',
+    variant: row.variant || '',
+    sizeVolume: row.size_volume || '',
+    barcode: row.barcode || '',
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -2786,14 +2146,6 @@ function mapProductRow(row: any): ProductRecord {
     usageInstructions: row.usage_instructions ?? '',
     ageRecommendation: row.age_recommendation ?? '',
     verifiedSource: row.verified_source ?? '',
-    aiVerified: Boolean(row.ai_verified),
-    aiPriceTier:
-      row.ai_price_tier === 'GOLD' ||
-      row.ai_price_tier === 'PLATINUM' ||
-      row.ai_price_tier === 'PREMIUM'
-        ? (row.ai_price_tier as PriceTier)
-        : null,
-    competitorPriceNote: row.competitor_price_note ?? '',
     primaryPhotoUrl: row.primary_photo_url ?? '',
     frontPackagingUrl: row.front_packaging_url ?? '',
     backPackagingUrl: row.back_packaging_url ?? '',
@@ -2808,16 +2160,11 @@ function mapProductRow(row: any): ProductRecord {
 export function assignCategoryPriceTiers(products: ProductRecord[]): ProductRecord[] {
   if (products.length === 0) return [];
   const sorted = [...products].sort((a, b) => a.storePrice - b.storePrice);
-
   const minPrice = sorted[0].storePrice;
   const maxPrice = sorted[sorted.length - 1].storePrice;
   const span = maxPrice - minPrice;
 
   return sorted.map((p, index) => {
-    // Prefer AI competitor-based classification when available
-    if (p.aiPriceTier) {
-      return { ...p, priceTier: p.aiPriceTier };
-    }
     let tier: PriceTier;
     if (sorted.length === 1 || span === 0) {
       tier = 'GOLD';
@@ -2842,8 +2189,7 @@ const BASE_PRODUCT_SELECT = `
     p.id, p.store_id, p.category_slug, p.name, p.brand, p.variant, p.size_volume, p.barcode, p.is_active,
     p.created_at, p.updated_at,
     ps.description, ps.composition, ps.specifications, ps.benefits,
-    ps.usage_instructions, ps.age_recommendation, ps.verified_source, ps.ai_verified,
-    ps.ai_price_tier, ps.competitor_price_note,
+    ps.usage_instructions, ps.age_recommendation, ps.verified_source,
     pp.primary_photo_url, pp.front_packaging_url, pp.back_packaging_url,
     si.original_price, si.discount_type, si.discount_value, si.store_price, si.stock_qty
   FROM products p
@@ -2945,9 +2291,6 @@ export interface ProductUpsertInput {
   usageInstructions: string;
   ageRecommendation: string;
   verifiedSource: string;
-  aiVerified: boolean;
-  aiPriceTier?: PriceTier | null;
-  competitorPriceNote?: string;
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
@@ -2974,9 +2317,9 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
       )
       .run(
         input.storeId,
-        input.categorySlug,
+        input.categorySlug || 'umum',
         input.name,
-        input.brand,
+        input.brand || 'Umum',
         input.variant,
         input.sizeVolume,
         input.barcode
@@ -2986,9 +2329,8 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
     db.prepare(
       `INSERT INTO product_specs (
         product_id, description, composition, specifications, benefits,
-        usage_instructions, age_recommendation, verified_source, ai_verified,
-        ai_price_tier, competitor_price_note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        usage_instructions, age_recommendation, verified_source, ai_verified
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`
     ).run(
       productId,
       input.description,
@@ -2997,10 +2339,7 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
       input.benefits,
       input.usageInstructions,
       input.ageRecommendation,
-      input.verifiedSource,
-      input.aiVerified ? 1 : 0,
-      input.aiPriceTier ?? null,
-      input.competitorPriceNote ?? ''
+      input.verifiedSource
     );
 
     db.prepare(
@@ -3032,6 +2371,70 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
   return getProductById(input.storeId, createdId)!;
 }
 
+export function bulkUpsertProducts(
+  storeId: number,
+  rows: Array<Pick<ExcelProductRow, 'name' | 'barcode' | 'price'>>
+): ProductRecord[] {
+  const cleanRows = rows.filter(
+    (r) => String(r.name || '').trim() && Number.isFinite(Number(r.price)) && Number(r.price) >= 0
+  );
+  if (cleanRows.length === 0) return [];
+
+  const createdOrUpdatedIds: number[] = [];
+  const findByBarcode = db.prepare(
+    `SELECT id FROM products WHERE store_id = ? AND TRIM(barcode) != '' AND LOWER(TRIM(barcode)) = ? LIMIT 1`
+  );
+  const findByName = db.prepare(
+    `SELECT id FROM products WHERE store_id = ? AND LOWER(TRIM(name)) = ? LIMIT 1`
+  );
+
+  const tx = db.transaction(() => {
+    for (const row of cleanRows) {
+      const cleanName = String(row.name).trim().slice(0, 160);
+      const cleanBarcode = String(row.barcode || '').trim().slice(0, 64);
+      const price = Math.max(0, Math.round(Number(row.price) || 0));
+
+      const existing =
+        (cleanBarcode
+          ? (findByBarcode.get(storeId, cleanBarcode.toLowerCase()) as { id: number } | undefined)
+          : undefined) ||
+        (findByName.get(storeId, cleanName.toLowerCase()) as { id: number } | undefined);
+
+      if (existing) {
+        db.prepare(
+          `UPDATE products SET name = ?, barcode = ?, is_active = 1, updated_at = datetime('now', 'localtime')
+           WHERE id = ? AND store_id = ?`
+        ).run(cleanName, cleanBarcode, existing.id, storeId);
+        db.prepare(
+          `UPDATE store_inventory SET original_price = ?, discount_type = 'none', discount_value = 0, store_price = ?,
+           stock_qty = CASE WHEN stock_qty <= 0 THEN 100 ELSE stock_qty END,
+           updated_at = datetime('now', 'localtime')
+           WHERE product_id = ?`
+        ).run(price, price, existing.id);
+        createdOrUpdatedIds.push(existing.id);
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
+             VALUES (?, 'umum', ?, 'Umum', '', '', ?, 1)`
+          )
+          .run(storeId, cleanName, cleanBarcode);
+        const productId = Number(info.lastInsertRowid);
+        db.prepare(`INSERT INTO product_specs (product_id) VALUES (?)`).run(productId);
+        db.prepare(`INSERT INTO product_photos (product_id) VALUES (?)`).run(productId);
+        db.prepare(
+          `INSERT INTO store_inventory (product_id, original_price, discount_type, discount_value, store_price, stock_qty)
+           VALUES (?, ?, 'none', 0, ?, 100)`
+        ).run(productId, price, price);
+        createdOrUpdatedIds.push(productId);
+      }
+    }
+  });
+
+  tx();
+  return getProductsByIds(storeId, createdOrUpdatedIds);
+}
+
 export function updateProduct(id: number, input: ProductUpsertInput): ProductRecord | null {
   const existing = getProductById(input.storeId, id);
   if (!existing) return null;
@@ -3050,9 +2453,9 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
            updated_at = datetime('now', 'localtime')
        WHERE id = ? AND store_id = ?`
     ).run(
-      input.categorySlug,
+      input.categorySlug || 'umum',
       input.name,
-      input.brand,
+      input.brand || 'Umum',
       input.variant,
       input.sizeVolume,
       input.barcode,
@@ -3063,8 +2466,7 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
     db.prepare(
       `UPDATE product_specs
        SET description = ?, composition = ?, specifications = ?, benefits = ?,
-           usage_instructions = ?, age_recommendation = ?, verified_source = ?, ai_verified = ?,
-           ai_price_tier = ?, competitor_price_note = ?,
+           usage_instructions = ?, age_recommendation = ?, verified_source = ?,
            updated_at = datetime('now', 'localtime')
        WHERE product_id = ?`
     ).run(
@@ -3075,9 +2477,6 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
       input.usageInstructions,
       input.ageRecommendation,
       input.verifiedSource,
-      input.aiVerified ? 1 : 0,
-      input.aiPriceTier ?? existing.aiPriceTier ?? null,
-      input.competitorPriceNote ?? existing.competitorPriceNote ?? '',
       id
     );
 
@@ -3183,20 +2582,6 @@ export function logSearchHistory(
   ).run(storeId, sessionId, queryText.trim(), categorySlug, resultCount);
 }
 
-export function logComparisonHistory(
-  storeId: number,
-  sessionId: string,
-  productIds: number[],
-  userNeeds: Record<string, unknown>,
-  aiSummary: string
-): void {
-  db.prepare(
-    `INSERT INTO search_comparison_history (
-       store_id, session_id, event_type, compared_product_ids, user_needs_json, ai_recommendation_summary
-     ) VALUES (?, ?, 'compare', ?, ?, ?)`
-  ).run(storeId, sessionId, JSON.stringify(productIds), JSON.stringify(userNeeds), aiSummary);
-}
-
 export function saveCustomerRating(
   storeId: number,
   sessionId: string,
@@ -3267,12 +2652,6 @@ export function getDashboardReport(
     )
     .get(storeId, ...params) as { cnt: number };
 
-  const comparisonsRow = db
-    .prepare(
-      `SELECT COUNT(*) as cnt FROM search_comparison_history WHERE store_id = ? AND event_type = 'compare' AND ${clause}`
-    )
-    .get(storeId, ...params) as { cnt: number };
-
   const zeroResultSearches = db
     .prepare(
       `SELECT query_text as queryText, COUNT(*) as searchCount, MAX(created_at) as lastSearchedAt
@@ -3283,24 +2662,6 @@ export function getDashboardReport(
        LIMIT 15`
     )
     .all(storeId, ...params);
-
-  const comparisonRows = db
-    .prepare(
-      `SELECT compared_product_ids FROM search_comparison_history WHERE store_id = ? AND event_type = 'compare' AND ${clause}`
-    )
-    .all(storeId, ...params) as Array<{ compared_product_ids: string }>;
-
-  const compareCountMap = new Map<number, number>();
-  for (const row of comparisonRows) {
-    try {
-      const ids = JSON.parse(row.compared_product_ids) as number[];
-      for (const pid of ids) {
-        compareCountMap.set(pid, (compareCountMap.get(pid) ?? 0) + 1);
-      }
-    } catch {
-      // ignore malformed
-    }
-  }
 
   const viewRows = db
     .prepare(
@@ -3325,20 +2686,8 @@ export function getDashboardReport(
       storePrice: p.storePrice,
       stockQty: p.stockQty,
       viewCount: viewCountMap.get(p.id) ?? 0,
-      compareCount: compareCountMap.get(p.id) ?? 0,
     }))
-    .sort((a, b) => b.compareCount + b.viewCount - (a.compareCount + a.viewCount));
-
-  const mostComparedProducts = [...productReport]
-    .filter((p) => p.compareCount > 0)
-    .sort((a, b) => b.compareCount - a.compareCount)
-    .slice(0, 6)
-    .map((p) => ({
-      productId: p.productId,
-      name: p.name,
-      brand: p.brand,
-      compareCount: p.compareCount,
-    }));
+    .sort((a, b) => b.viewCount - a.viewCount);
 
   const ratingCounts = db
     .prepare(
@@ -3371,8 +2720,6 @@ export function getDashboardReport(
       totalAppSessions: sessionsRow.cnt,
       totalSearches: searchesRow.cnt,
       totalProductViews: viewsRow.cnt,
-      totalComparisons: comparisonsRow.cnt,
-      mostComparedProducts,
       zeroResultSearches,
     },
     satisfaction: {
@@ -3502,6 +2849,9 @@ interface RawSalesOrderRow {
   note: string;
   subtotal_amount: number;
   priority_fee: number;
+  service_fee?: number;
+  developer_fee_share?: number;
+  store_fee_share?: number;
   total_amount: number;
   is_priority_order: number;
   status: string;
@@ -3523,7 +2873,7 @@ interface RawSalesOrderRow {
 }
 
 const SALES_ORDER_SELECT_COLS = `id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-  subtotal_amount, priority_fee, total_amount, is_priority_order, status, printed_at,
+  subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share, total_amount, is_priority_order, status, printed_at,
   printer_name, payment_method, payment_status, payment_channel, payment_reference,
   payment_target_summary, qris_payload, payment_verified_source, payment_commit_hash,
   payment_verification_proof, paid_at, payment_updated_at, payment_expires_at, created_at`;
@@ -3597,6 +2947,20 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
       note: row.note || '',
       subtotalAmount: row.subtotal_amount,
       priorityFee: row.priority_fee,
+      serviceFee:
+        typeof row.service_fee === 'number'
+          ? row.service_fee
+          : row.priority_fee > 0
+            ? row.priority_fee
+            : DEFAULT_SERVICE_FEE_TOTAL,
+      developerFeeShare:
+        typeof row.developer_fee_share === 'number'
+          ? row.developer_fee_share
+          : DEFAULT_DEVELOPER_FEE_SHARE,
+      storeFeeShare:
+        typeof row.store_fee_share === 'number'
+          ? row.store_fee_share
+          : DEFAULT_STORE_FEE_SHARE,
       totalAmount: row.total_amount,
       isPriorityOrder: Boolean(row.is_priority_order),
       status: row.status === 'printed' ? 'printed' : 'incoming',
@@ -3629,6 +2993,9 @@ export function recordStoreSale(input: {
   note?: string;
   subtotalAmount: number;
   priorityFee: number;
+  serviceFee?: number;
+  developerFeeShare?: number;
+  storeFeeShare?: number;
   totalAmount: number;
   isPriorityOrder: boolean;
   status?: OrderStatus;
@@ -3685,7 +3052,6 @@ export function recordStoreSale(input: {
 
   const paymentMethod = normalizePaymentMethod(input.paymentMethod);
   let paymentStatus = normalizePaymentStatus(input.paymentStatus, paymentMethod);
-  // Check if an already-paid intent exists in SQLite for this receipt
   const existingIntent =
     paymentMethod !== 'cash'
       ? (db
@@ -3700,7 +3066,6 @@ export function recordStoreSale(input: {
   if (existingIntent?.payment_status === 'paid') {
     paymentStatus = 'paid';
   } else if (paymentMethod !== 'cash' && paymentStatus === 'paid') {
-    // Prevent unverified client create payloads from forcing online payment as paid
     paymentStatus = 'pending_online';
   }
 
@@ -3743,19 +3108,31 @@ export function recordStoreSale(input: {
       ? input.paymentExpiresAt.trim().slice(0, 64)
       : null);
 
+  const activeFeeCfg = getServiceFeeConfig();
+  const feeBreakdown = resolveOrderServiceFeeBreakdown(
+    {
+      serviceFee: input.serviceFee,
+      developerFeeShare: input.developerFeeShare,
+      storeFeeShare: input.storeFeeShare,
+      priorityFee: input.priorityFee,
+    },
+    activeFeeCfg
+  );
+
   let createdOrderId = 0;
   const tx = db.transaction(() => {
     const info = db
       .prepare(
         `INSERT INTO sales_orders (
            store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-           subtotal_amount, priority_fee, total_amount, is_priority_order,
+           subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share,
+           total_amount, is_priority_order,
            status, printed_at, printer_name,
            payment_method, payment_status, payment_channel, payment_reference,
            payment_target_summary, qris_payload, payment_verified_source,
            payment_commit_hash, payment_verification_proof, paid_at, payment_updated_at,
            payment_expires_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.storeId,
@@ -3765,7 +3142,10 @@ export function recordStoreSale(input: {
         (input.whatsappNumber || '').trim(),
         (input.note || '').trim().slice(0, 300),
         Math.max(0, Math.round(Number(input.subtotalAmount) || 0)),
-        Math.max(0, Math.round(Number(input.priorityFee) || 0)),
+        feeBreakdown.serviceFee,
+        feeBreakdown.serviceFee,
+        feeBreakdown.developerShare,
+        feeBreakdown.storeShare,
         Math.max(0, Math.round(Number(input.totalAmount) || 0)),
         input.isPriorityOrder ? 1 : 0,
         status,
@@ -3805,7 +3185,7 @@ export function recordStoreSale(input: {
         input.storeId,
         Number(item.productId) || 0,
         (item.productName || 'Produk').trim(),
-        (item.brand || 'Tanpa Merek').trim() || 'Tanpa Merek',
+        (item.brand || 'Umum').trim() || 'Umum',
         String(item.variant || '').trim().slice(0, 120),
         String(item.categorySlug || '').trim(),
         qty,
@@ -4004,15 +3384,9 @@ export function markStoreOrderPrinted(
   return updated ? hydrateSalesOrders([updated])[0] || null : null;
 }
 
-// --- DEVELOPER LAST ACTIVITY STATE & DEVICE SYNC HELPERS ---
+// --- DEVELOPER LAST ACTIVITY STATE & DEVICE BACKUP ---
 
-const VALID_DEV_TABS = new Set(['pelanggan', 'berlangganan', 'berhenti', 'iklan', 'hapus']);
-
-export interface DeveloperStateRecord {
-  lastTab: 'pelanggan' | 'berlangganan' | 'berhenti' | 'iklan' | 'hapus';
-  lastActivityText: string;
-  lastUpdatedAt: string;
-}
+const VALID_DEV_TABS = new Set<DevTab>(['pelanggan', 'tagihan', 'kategori', 'iklan', 'hapus']);
 
 export function getDeveloperState(): DeveloperStateRecord {
   const row = db
@@ -4020,9 +3394,7 @@ export function getDeveloperState(): DeveloperStateRecord {
     .get() as { last_tab?: string; last_activity_text?: string; last_updated_at?: string } | undefined;
 
   const rawTab = String(row?.last_tab || 'pelanggan');
-  const lastTab = VALID_DEV_TABS.has(rawTab)
-    ? (rawTab as DeveloperStateRecord['lastTab'])
-    : 'pelanggan';
+  const lastTab = VALID_DEV_TABS.has(rawTab as DevTab) ? (rawTab as DevTab) : 'pelanggan';
 
   return {
     lastTab,
@@ -4038,8 +3410,8 @@ export function updateDeveloperState(input: {
 }): DeveloperStateRecord {
   const current = getDeveloperState();
   const nextTab =
-    input.lastTab && VALID_DEV_TABS.has(input.lastTab)
-      ? (input.lastTab as DeveloperStateRecord['lastTab'])
+    input.lastTab && VALID_DEV_TABS.has(input.lastTab as DevTab)
+      ? (input.lastTab as DevTab)
       : current.lastTab;
   const nextActivity =
     typeof input.lastActivityText === 'string'
@@ -4059,38 +3431,15 @@ export function updateDeveloperState(input: {
   return getDeveloperState();
 }
 
-export interface DeveloperStoreBackupRow {
-  id: number;
-  store_code: string;
-  user_id: string;
-  owner_user_id?: string;
-  name: string;
-  staff_password_hash: string;
-  owner_password_hash?: string;
-  is_active: number;
-  is_registered: number;
-  subscription_plan: string | null;
-  subscription_price: number;
-  subscription_start_at: string | null;
-  subscription_end_at: string | null;
-  ad_mode: string;
-  ad_plan: string | null;
-  ad_price: number;
-  ad_start_at: string | null;
-  ad_end_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 export function exportDeveloperStoreBackupRows(): DeveloperStoreBackupRow[] {
   return db
     .prepare(
-      `SELECT id, store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash,
-              is_active, is_registered,
-              subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
-              ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
+      `SELECT id, store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+              business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+              staff_password_hash, owner_password_hash, is_active, is_registered, ad_mode,
+              created_at, updated_at
        FROM stores
-       WHERE is_registered = 1 AND is_trial = 0
+       WHERE is_registered = 1
        ORDER BY id ASC`
     )
     .all() as DeveloperStoreBackupRow[];
@@ -4102,26 +3451,31 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
 
   const upsertStmt = db.prepare(`
     INSERT INTO stores (
-      store_code, user_id, owner_user_id, name, staff_password_hash, owner_password_hash, is_active, is_registered,
-      subscription_plan, subscription_price, subscription_start_at, subscription_end_at,
-      ad_mode, ad_plan, ad_price, ad_start_at, ad_end_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+      business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+      name_normalized, address_normalized, staff_password_hash, owner_password_hash,
+      is_active, is_registered, ad_mode, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       owner_user_id = excluded.owner_user_id,
       name = excluded.name,
+      owner_name = excluded.owner_name,
+      address = excluded.address,
+      province = excluded.province,
+      city = excluded.city,
+      business_category = excluded.business_category,
+      latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      parent_store_id = excluded.parent_store_id,
+      is_branch = excluded.is_branch,
+      branch_label = excluded.branch_label,
+      name_normalized = excluded.name_normalized,
+      address_normalized = excluded.address_normalized,
       staff_password_hash = excluded.staff_password_hash,
       owner_password_hash = excluded.owner_password_hash,
       is_active = excluded.is_active,
       is_registered = excluded.is_registered,
-      subscription_plan = excluded.subscription_plan,
-      subscription_price = excluded.subscription_price,
-      subscription_start_at = excluded.subscription_start_at,
-      subscription_end_at = excluded.subscription_end_at,
       ad_mode = excluded.ad_mode,
-      ad_plan = excluded.ad_plan,
-      ad_price = excluded.ad_price,
-      ad_start_at = excluded.ad_start_at,
-      ad_end_at = excluded.ad_end_at,
       updated_at = excluded.updated_at
   `);
 
@@ -4130,27 +3484,28 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
       if (!r || typeof r.user_id !== 'string' || !r.user_id.trim() || typeof r.name !== 'string') {
         continue;
       }
-      if (typeof r.staff_password_hash !== 'string' || !r.staff_password_hash.includes(':')) {
-        continue;
-      }
       upsertStmt.run(
-        String(r.store_code || `S-${crypto.randomUUID().slice(0, 8)}`),
+        String(r.store_code || `DLN-${crypto.randomUUID().slice(0, 8)}`),
         r.user_id.trim(),
         typeof r.owner_user_id === 'string' ? r.owner_user_id.trim() : '',
         r.name.trim(),
-        r.staff_password_hash,
+        typeof r.owner_name === 'string' ? r.owner_name.trim() : '',
+        typeof r.address === 'string' ? r.address.trim() : '',
+        typeof r.province === 'string' ? r.province.trim() : '',
+        typeof r.city === 'string' ? r.city.trim() : '',
+        typeof r.business_category === 'string' ? r.business_category.trim() : '',
+        parseCoordinate(r.latitude),
+        parseCoordinate(r.longitude),
+        r.parent_store_id ? Number(r.parent_store_id) : null,
+        r.is_branch ? 1 : 0,
+        typeof r.branch_label === 'string' ? r.branch_label.trim() : '',
+        normalizeStoreIdentity(r.name),
+        normalizeStoreIdentity(r.address || ''),
+        String(r.staff_password_hash || ''),
         typeof r.owner_password_hash === 'string' ? r.owner_password_hash : '',
         r.is_active ? 1 : 0,
         1,
-        r.subscription_plan || null,
-        Number(r.subscription_price) || 0,
-        r.subscription_start_at || null,
-        r.subscription_end_at || null,
-        String(r.ad_mode || 'none'),
-        r.ad_plan || null,
-        Number(r.ad_price) || 0,
-        r.ad_start_at || null,
-        r.ad_end_at || null,
+        'developer',
         r.created_at || new Date().toISOString(),
         r.updated_at || new Date().toISOString()
       );
@@ -4162,25 +3517,12 @@ export function restoreDeveloperStoreRows(rows: DeveloperStoreBackupRow[]): numb
   return restoredCount;
 }
 
-/**
- * Restores a single store row from Developer's device backup ONLY when that user_id
- * does not exist in SQLite yet (e.g. after server container restart) AND the plaintext
- * password matches the stored scrypt hash in the backup row.
- */
 export function restoreSingleStoreBackupIfAbsent(
   row: DeveloperStoreBackupRow,
   plainPassword: string,
   roleHint?: 'staff' | 'owner'
 ): { ok: boolean; role?: 'staff' | 'owner'; store?: StorePublicInfo; error?: string } {
-  if (
-    !row ||
-    typeof row.user_id !== 'string' ||
-    !row.user_id.trim() ||
-    typeof row.name !== 'string' ||
-    !row.name.trim() ||
-    typeof row.staff_password_hash !== 'string' ||
-    !row.staff_password_hash.includes(':')
-  ) {
+  if (!row || typeof row.user_id !== 'string' || !row.user_id.trim() || typeof row.name !== 'string') {
     return { ok: false, error: 'Data cadangan toko tidak lengkap.' };
   }
 
@@ -4198,7 +3540,10 @@ export function restoreSingleStoreBackupIfAbsent(
     return { ...staff, role: staff.ok ? 'staff' : undefined };
   }
 
-  const matchesStaff = verifyPasswordHash(plainPassword, row.staff_password_hash);
+  const matchesStaff =
+    typeof row.staff_password_hash === 'string' &&
+    row.staff_password_hash.includes(':') &&
+    verifyPasswordHash(plainPassword, row.staff_password_hash);
   const matchesOwner =
     typeof row.owner_password_hash === 'string' &&
     row.owner_password_hash.includes(':') &&
@@ -4219,11 +3564,6 @@ export function restoreSingleStoreBackupIfAbsent(
   return { ...staff, role: staff.ok ? 'staff' : undefined };
 }
 
-/**
- * Restores a previously authenticated store kiosk device record ONLY when that user_id
- * does not exist in SQLite yet (e.g. server reset before developer sync) and the
- * device's stored storeInfo had a valid active subscription.
- */
 export function reprovisionStoreFromDeviceIfAbsent(
   storeInfo: StorePublicInfo,
   plainPassword: string,
@@ -4235,50 +3575,12 @@ export function reprovisionStoreFromDeviceIfAbsent(
     !storeInfo.userId.trim() ||
     typeof storeInfo.name !== 'string' ||
     !storeInfo.name.trim() ||
-    !storeInfo.isRegistered ||
-    !storeInfo.isSubscriptionValid ||
     !plainPassword
   ) {
     return { ok: false, error: 'Data toko perangkat tidak valid untuk pemulihan otomatis.' };
   }
 
   const passwordHash = hashPassword(plainPassword);
-  const normalizedUser = storeInfo.userId.trim().toLowerCase();
-  const existing = db
-    .prepare(`SELECT * FROM stores WHERE LOWER(TRIM(user_id)) = ?`)
-    .get(normalizedUser) as any;
-  if (existing) {
-    if (roleHint === 'owner' && storeInfo.ownerUserId) {
-      if (!existing.owner_password_hash || !String(existing.owner_password_hash).includes(':')) {
-        db.prepare(
-          `UPDATE stores SET owner_user_id = ?, owner_password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-        ).run(storeInfo.ownerUserId.trim(), passwordHash, existing.id);
-      }
-      const own = verifyStoreOwnerLogin(storeInfo.ownerUserId, plainPassword);
-      return { ...own, role: own.ok ? 'owner' : undefined };
-    }
-    if (!existing.staff_password_hash || !String(existing.staff_password_hash).includes(':')) {
-      db.prepare(
-        `UPDATE stores SET staff_password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-      ).run(passwordHash, existing.id);
-    }
-    const staff = verifyStoreStaffLogin(storeInfo.userId, plainPassword);
-    return { ...staff, role: staff.ok ? 'staff' : undefined };
-  }
-
-  const planId: SubscriptionPlanId =
-    storeInfo.subscriptionPlan === '3_months' ||
-    storeInfo.subscriptionPlan === '6_months' ||
-    storeInfo.subscriptionPlan === '12_months'
-      ? storeInfo.subscriptionPlan
-      : '3_months';
-  const plan = PLAN_CATALOG[planId];
-  const fallbackDates = addMonthsSqlDatetime(plan.months);
-  const endTs = storeInfo.subscriptionEndAt ? Date.parse(storeInfo.subscriptionEndAt) : NaN;
-  if (Number.isNaN(endTs) || endTs <= Date.now()) {
-    return { ok: false, error: 'Masa paket berlangganan toko telah habis.' };
-  }
-
   const requestedId = Number(storeInfo.store_id ?? storeInfo.id);
   const canUseExplicitId =
     Number.isInteger(requestedId) &&
@@ -4292,47 +3594,31 @@ export function reprovisionStoreFromDeviceIfAbsent(
   if (canUseExplicitId) {
     db.prepare(
       `INSERT INTO stores (
-        id, store_code, user_id, name, staff_password_hash, owner_user_id, owner_password_hash,
-        is_active, is_registered, subscription_plan, subscription_price, subscription_start_at,
-        subscription_end_at, ad_mode, ad_plan, ad_end_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+        id, store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+        business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+        name_normalized, address_normalized, staff_password_hash, owner_password_hash,
+        is_active, is_registered, ad_mode
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'developer')`
     ).run(
       requestedId,
-      `S-${crypto.randomUUID().slice(0, 8)}`,
+      `DLN-${crypto.randomUUID().slice(0, 8)}`,
       storeInfo.userId.trim(),
-      storeInfo.name.trim(),
-      staffHash,
       ownerUserId,
-      ownerHash,
-      planId,
-      plan.price,
-      fallbackDates.start,
-      new Date(endTs).toISOString(),
-      storeInfo.adMode || 'none',
-      storeInfo.adPlan || null,
-      storeInfo.adEndAt || null
-    );
-  } else {
-    db.prepare(
-      `INSERT INTO stores (
-        store_code, user_id, name, staff_password_hash, owner_user_id, owner_password_hash,
-        is_active, is_registered, subscription_plan, subscription_price, subscription_start_at,
-        subscription_end_at, ad_mode, ad_plan, ad_end_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `S-${crypto.randomUUID().slice(0, 8)}`,
-      storeInfo.userId.trim(),
       storeInfo.name.trim(),
+      storeInfo.ownerName || '',
+      storeInfo.address || '',
+      storeInfo.province || '',
+      storeInfo.city || '',
+      storeInfo.businessCategory || '',
+      parseCoordinate(storeInfo.latitude),
+      parseCoordinate(storeInfo.longitude),
+      storeInfo.parentStoreId ?? null,
+      storeInfo.isBranch ? 1 : 0,
+      storeInfo.branchLabel || '',
+      normalizeStoreIdentity(storeInfo.name),
+      normalizeStoreIdentity(storeInfo.address || ''),
       staffHash,
-      ownerUserId,
-      ownerHash,
-      planId,
-      plan.price,
-      fallbackDates.start,
-      new Date(endTs).toISOString(),
-      storeInfo.adMode || 'none',
-      storeInfo.adPlan || null,
-      storeInfo.adEndAt || null
+      ownerHash
     );
   }
 
@@ -4719,4 +4005,316 @@ export function settleOnlinePaymentRecord(input: {
   };
 }
 
+// --- SERVICE FEE CONFIG & BILLING SETTLEMENT RECAPS ---
 
+export function getServiceFeeConfig(): ServiceFeeConfig {
+  const row = db
+    .prepare(`SELECT setting_value FROM app_settings WHERE setting_key = 'service_fee_config'`)
+    .get() as { setting_value?: string } | undefined;
+  if (!row?.setting_value) {
+    return normalizeServiceFeeConfig();
+  }
+  try {
+    const parsed = JSON.parse(row.setting_value) as Partial<ServiceFeeConfig>;
+    return normalizeServiceFeeConfig(parsed);
+  } catch {
+    return normalizeServiceFeeConfig();
+  }
+}
+
+export function saveServiceFeeConfig(input: Partial<ServiceFeeConfig>): ServiceFeeConfig {
+  const normalized = normalizeServiceFeeConfig({
+    ...input,
+    updatedAt: new Date().toISOString(),
+  });
+  db.prepare(
+    `INSERT OR REPLACE INTO app_settings (setting_key, setting_value) VALUES ('service_fee_config', ?)`
+  ).run(JSON.stringify(normalized));
+  return normalized;
+}
+
+function mapBillingSettlementRow(row: any): BillingSettlementRecord {
+  const status: BillingSettlementStatus =
+    row.status === 'paid' || row.status === 'pending_verification' ? row.status : 'unpaid';
+  return {
+    id: String(row.id),
+    rootStoreId: Number(row.root_store_id),
+    storeId: Number(row.store_id),
+    status,
+    settledUntilAt: String(row.settled_until_at || ''),
+    lastOrderCount: Number(row.last_order_count || 0),
+    lastTotalFee: Number(row.last_total_fee || 0),
+    lastDeveloperShare: Number(row.last_developer_share || 0),
+    lastStoreShare: Number(row.last_store_share || 0),
+    ownerNote: String(row.owner_note || ''),
+    confirmedAt: row.confirmed_at || null,
+    verifiedAt: row.verified_at || null,
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getBillingSettlement(rootStoreId: number): BillingSettlementRecord | null {
+  const row = db
+    .prepare(`SELECT * FROM billing_settlements WHERE root_store_id = ?`)
+    .get(rootStoreId) as any;
+  return row ? mapBillingSettlementRow(row) : null;
+}
+
+export function listAllBillingSettlements(): BillingSettlementRecord[] {
+  const rows = db.prepare(`SELECT * FROM billing_settlements ORDER BY root_store_id ASC`).all() as any[];
+  return rows.map(mapBillingSettlementRow);
+}
+
+export function upsertBillingSettlement(input: {
+  rootStoreId: number;
+  storeId?: number;
+  status: BillingSettlementStatus;
+  settledUntilAt?: string;
+  lastOrderCount?: number;
+  lastTotalFee?: number;
+  lastDeveloperShare?: number;
+  lastStoreShare?: number;
+  ownerNote?: string;
+  confirmedAt?: string | null;
+  verifiedAt?: string | null;
+}): BillingSettlementRecord {
+  const existing = getBillingSettlement(input.rootStoreId);
+  const id = `root_${input.rootStoreId}`;
+  const nowIso = new Date().toISOString();
+  const next: BillingSettlementRecord = {
+    id,
+    rootStoreId: input.rootStoreId,
+    storeId: input.storeId ?? existing?.storeId ?? input.rootStoreId,
+    status: input.status,
+    settledUntilAt:
+      input.settledUntilAt !== undefined
+        ? input.settledUntilAt
+        : existing?.settledUntilAt || '',
+    lastOrderCount:
+      input.lastOrderCount !== undefined
+        ? Math.max(0, Math.round(Number(input.lastOrderCount) || 0))
+        : existing?.lastOrderCount || 0,
+    lastTotalFee:
+      input.lastTotalFee !== undefined
+        ? Math.max(0, Math.round(Number(input.lastTotalFee) || 0))
+        : existing?.lastTotalFee || 0,
+    lastDeveloperShare:
+      input.lastDeveloperShare !== undefined
+        ? Math.max(0, Math.round(Number(input.lastDeveloperShare) || 0))
+        : existing?.lastDeveloperShare || 0,
+    lastStoreShare:
+      input.lastStoreShare !== undefined
+        ? Math.max(0, Math.round(Number(input.lastStoreShare) || 0))
+        : existing?.lastStoreShare || 0,
+    ownerNote:
+      input.ownerNote !== undefined
+        ? String(input.ownerNote || '').trim().slice(0, 300)
+        : existing?.ownerNote || '',
+    confirmedAt:
+      input.confirmedAt !== undefined ? input.confirmedAt : existing?.confirmedAt || null,
+    verifiedAt:
+      input.verifiedAt !== undefined ? input.verifiedAt : existing?.verifiedAt || null,
+    updatedAt: nowIso,
+  };
+
+  db.prepare(
+    `INSERT INTO billing_settlements (
+       id, root_store_id, store_id, status, settled_until_at,
+       last_order_count, last_total_fee, last_developer_share, last_store_share,
+       owner_note, confirmed_at, verified_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(root_store_id) DO UPDATE SET
+       store_id = excluded.store_id,
+       status = excluded.status,
+       settled_until_at = excluded.settled_until_at,
+       last_order_count = excluded.last_order_count,
+       last_total_fee = excluded.last_total_fee,
+       last_developer_share = excluded.last_developer_share,
+       last_store_share = excluded.last_store_share,
+       owner_note = excluded.owner_note,
+       confirmed_at = excluded.confirmed_at,
+       verified_at = excluded.verified_at,
+       updated_at = excluded.updated_at`
+  ).run(
+    next.id,
+    next.rootStoreId,
+    next.storeId,
+    next.status,
+    next.settledUntilAt,
+    next.lastOrderCount,
+    next.lastTotalFee,
+    next.lastDeveloperShare,
+    next.lastStoreShare,
+    next.ownerNote,
+    next.confirmedAt,
+    next.verifiedAt,
+    next.updatedAt
+  );
+
+  return next;
+}
+
+export function buildBillingRecapGroups(options?: {
+  rootStoreId?: number;
+  nowMs?: number;
+}): {
+  config: ServiceFeeConfig;
+  groups: BillingGroupSummary[];
+} {
+  const config = getServiceFeeConfig();
+  const nowMs = options?.nowMs ?? Date.now();
+  const allStores = listAllStoresForAdmin();
+  const settlements = listAllBillingSettlements();
+  const settlementMap = new Map<number, BillingSettlementRecord>();
+  for (const s of settlements) {
+    settlementMap.set(s.rootStoreId, s);
+  }
+
+  const storesByRoot = new Map<number, StorePublicInfo[]>();
+  const storeByIdMap = new Map<number, StorePublicInfo>();
+  for (const st of allStores) {
+    storeByIdMap.set(st.id, st);
+  }
+  for (const st of allStores) {
+    const rootId = st.parentStoreId && storeByIdMap.has(st.parentStoreId) ? st.parentStoreId : st.id;
+    if (options?.rootStoreId && rootId !== options.rootStoreId) continue;
+    const arr = storesByRoot.get(rootId) || [];
+    arr.push(st);
+    storesByRoot.set(rootId, arr);
+  }
+
+  const allOrdersRaw = db
+    .prepare(
+      `SELECT ${SALES_ORDER_SELECT_COLS}
+       FROM sales_orders
+       ORDER BY created_at ASC, id ASC`
+    )
+    .all() as RawSalesOrderRow[];
+  const allOrders = hydrateSalesOrders(allOrdersRaw);
+  const ordersByStore = new Map<number, SalesOrderRecord[]>();
+  for (const order of allOrders) {
+    const arr = ordersByStore.get(order.storeId) || [];
+    arr.push(order);
+    ordersByStore.set(order.storeId, arr);
+  }
+
+  const groups: BillingGroupSummary[] = [];
+  for (const [rootId, members] of storesByRoot.entries()) {
+    const sortedMembers = [...members].sort(
+      (a, b) => Number(Boolean(a.isBranch)) - Number(Boolean(b.isBranch)) || a.id - b.id
+    );
+    const mainStore = sortedMembers.find((m) => m.id === rootId) || sortedMembers[0];
+    const settlement = settlementMap.get(rootId) || null;
+    const settledUntilMs =
+      settlement?.settledUntilAt && !Number.isNaN(Date.parse(settlement.settledUntilAt))
+        ? Date.parse(settlement.settledUntilAt)
+        : 0;
+
+    let groupCash = 0;
+    let groupBank = 0;
+    let groupEwallet = 0;
+    let groupTotalTx = 0;
+    let groupTotalFee = 0;
+    let groupDevShare = 0;
+    let groupStoreShare = 0;
+    let oldestUnpaidAt: string | null = null;
+    let latestUnpaidAt: string | null = null;
+
+    const branchRows: BillingBranchBreakdown[] = sortedMembers.map((st) => {
+      const storeOrders = ordersByStore.get(st.id) || [];
+      let cashCount = 0;
+      let bankCount = 0;
+      let ewalletCount = 0;
+      let totalTransactions = 0;
+      let totalServiceFee = 0;
+      let totalDeveloperShare = 0;
+      let totalStoreShare = 0;
+      let bOldest: string | null = null;
+      let bLatest: string | null = null;
+
+      for (const ord of storeOrders) {
+        const createdMs = Date.parse(
+          ord.createdAt.includes('T') ? ord.createdAt : ord.createdAt.replace(' ', 'T')
+        );
+        if (settledUntilMs > 0 && !Number.isNaN(createdMs) && createdMs <= settledUntilMs) {
+          continue;
+        }
+        const split = resolveOrderServiceFeeBreakdown(ord, config);
+        if (ord.paymentMethod === 'bank_transfer') bankCount += 1;
+        else if (ord.paymentMethod === 'ewallet_qris') ewalletCount += 1;
+        else cashCount += 1;
+
+        totalTransactions += 1;
+        totalServiceFee += split.serviceFee;
+        totalDeveloperShare += split.developerShare;
+        totalStoreShare += split.storeShare;
+
+        if (!bOldest || ord.createdAt < bOldest) bOldest = ord.createdAt;
+        if (!bLatest || ord.createdAt > bLatest) bLatest = ord.createdAt;
+      }
+
+      groupCash += cashCount;
+      groupBank += bankCount;
+      groupEwallet += ewalletCount;
+      groupTotalTx += totalTransactions;
+      groupTotalFee += totalServiceFee;
+      groupDevShare += totalDeveloperShare;
+      groupStoreShare += totalStoreShare;
+      if (bOldest && (!oldestUnpaidAt || bOldest < oldestUnpaidAt)) oldestUnpaidAt = bOldest;
+      if (bLatest && (!latestUnpaidAt || bLatest > latestUnpaidAt)) latestUnpaidAt = bLatest;
+
+      return {
+        storeId: st.id,
+        storeName: st.name,
+        branchLabel: st.branchLabel || '',
+        isBranch: Boolean(st.isBranch),
+        city: st.city || '',
+        province: st.province || '',
+        businessCategory: st.businessCategory || '',
+        cashCount,
+        bankCount,
+        ewalletCount,
+        totalTransactions,
+        totalServiceFee,
+        totalDeveloperShare,
+        totalStoreShare,
+        oldestUnpaidAt: bOldest,
+        latestUnpaidAt: bLatest,
+      };
+    });
+
+    const overdue = calculateBillingOverdueMetrics(oldestUnpaidAt, config.maxLateDays, nowMs);
+    const settlementStatus: BillingSettlementStatus =
+      groupTotalTx === 0 && settlement?.status === 'paid'
+        ? 'paid'
+        : settlement?.status === 'pending_verification' && groupTotalTx > 0
+          ? 'pending_verification'
+          : groupTotalTx === 0
+            ? 'paid'
+            : 'unpaid';
+
+    groups.push({
+      rootStoreId: rootId,
+      mainStore,
+      branches: branchRows,
+      cashCount: groupCash,
+      bankCount: groupBank,
+      ewalletCount: groupEwallet,
+      totalTransactions: groupTotalTx,
+      totalServiceFee: groupTotalFee,
+      totalDeveloperShare: groupDevShare,
+      totalStoreShare: groupStoreShare,
+      oldestUnpaidAt,
+      latestUnpaidAt,
+      daysElapsed: overdue.daysElapsed,
+      daysRemaining: overdue.daysRemaining,
+      maxLateDays: config.maxLateDays,
+      dueStatus: overdue.dueStatus,
+      settlementStatus,
+      settlement,
+    });
+  }
+
+  groups.sort((a, b) => b.daysElapsed - a.daysElapsed || b.totalServiceFee - a.totalServiceFee);
+  return { config, groups };
+}

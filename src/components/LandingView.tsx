@@ -2,61 +2,48 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
+  Building2,
   Download,
-  ExternalLink,
   Lock,
+  MapPin,
   QrCode,
+  Smartphone,
+  Tag,
   X,
 } from 'lucide-react';
-import { HERO_IMAGE_URL } from '../constants/categories';
-import { buildStoreQrUrl } from '../config/appUrl';
+import { buildStoreQrUrl, PLAY_STORE_URL } from '../config/appUrl';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
-import {
-  NurseryBabyAvatar,
-  NurseryCornerDecorations,
-  PastelBagHeartIcon,
-  WavingHandHeartIcon,
-} from './MockupIcons';
+import { DuluinLogoMark, PastelBagHeartIcon } from './MockupIcons';
 import { useI18n } from '../i18n/I18nContext';
-import { TrialInfoBadge } from './TrialInfoBadge';
 
 interface LandingViewProps {
   selectedStore: StorePublicInfo | null;
   homeAds: HomeAdsPayload;
   isBarcodeConsumerMode?: boolean;
-  isTrialMode?: boolean;
   onSelectConsumer: () => void;
   onSelectStaff: () => void;
+  onBackToStoreSelector?: () => void;
 }
 
 export const LandingView: React.FC<LandingViewProps> = ({
   selectedStore,
   homeAds,
   isBarcodeConsumerMode = false,
-  isTrialMode = false,
   onSelectConsumer,
   onSelectStaff,
+  onBackToStoreSelector,
 }) => {
   const { t, tr } = useI18n();
-  const isPriorityLockedByTrial = Boolean(isTrialMode || selectedStore?.isTrial);
-  const isBarcodeUnlocked = Boolean(
-    !isPriorityLockedByTrial &&
-      selectedStore &&
-      selectedStore.isRegistered &&
-      selectedStore.isSubscriptionValid
-  );
   const [blockedWarning, setBlockedWarning] = useState('');
-  const [priorityLockedNotice, setPriorityLockedNotice] = useState('');
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
 
-  // Permanent, unchanging production URL per store ID so printed keychain QR codes never change shape
-  const storeBrowserUrl = useMemo(() => {
-    return buildStoreQrUrl(selectedStore?.id);
-  }, [selectedStore?.id]);
+  const isStoreReady = Boolean(selectedStore && selectedStore.isActive);
+  const storeBrowserUrl = useMemo(() => buildStoreQrUrl(selectedStore?.id), [selectedStore?.id]);
 
   useEffect(() => {
     if (!barcodeModalOpen || !storeBrowserUrl) return;
@@ -99,13 +86,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
       ctx.fillRect(0, 0, canvas.width, 132);
 
       ctx.fillStyle = '#1E293B';
-      ctx.font = 'bold 34px sans-serif';
+      ctx.font = 'bold 36px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Smart Baby Assistant', canvas.width / 2, 58);
+      ctx.fillText('Duluin', canvas.width / 2, 56);
 
       ctx.fillStyle = '#0369A1';
       ctx.font = '600 22px sans-serif';
-      ctx.fillText(selectedStore?.name || 'Toko Perlengkapan Bayi', canvas.width / 2, 98);
+      ctx.fillText(selectedStore?.name || 'Toko Resmi Duluin', canvas.width / 2, 98);
 
       const img = new Image();
       await new Promise<void>((resolve, reject) => {
@@ -117,11 +104,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       ctx.fillStyle = '#1E293B';
       ctx.font = 'bold 24px sans-serif';
-      ctx.fillText(t('landing.priorityCanvasStore'), canvas.width / 2, 706);
+      ctx.fillText('Barcode Link Toko', canvas.width / 2, 706);
 
       ctx.fillStyle = '#475569';
       ctx.font = '18px sans-serif';
-      ctx.fillText(t('landing.priorityCanvasFooter'), canvas.width / 2, 746);
+      ctx.fillText('Jalur prioritas belanja harian mu', canvas.width / 2, 746);
 
       const pngUrl = canvas.toDataURL('image/png');
       const link = document.createElement('a');
@@ -129,7 +116,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-      link.download = `orderan-prioritas-${slug || 'toko'}.png`;
+      link.download = `duluin-barcode-${slug || 'toko'}.png`;
       link.href = pngUrl;
       document.body.appendChild(link);
       link.click();
@@ -144,7 +131,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       setBlockedWarning(t('landing.blockedNotice'));
       return;
     }
-    if (!selectedStore.isSubscriptionValid) {
+    if (!selectedStore.isActive) {
       setBlockedWarning(
         selectedStore.blockReason ? tr(selectedStore.blockReason) : t('landing.blockedNotice')
       );
@@ -159,7 +146,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       setBlockedWarning(t('landing.blockedNotice'));
       return;
     }
-    if (!selectedStore.isSubscriptionValid) {
+    if (!selectedStore.isActive) {
       setBlockedWarning(
         selectedStore.blockReason ? tr(selectedStore.blockReason) : t('landing.blockedNotice')
       );
@@ -170,285 +157,240 @@ export const LandingView: React.FC<LandingViewProps> = ({
   };
 
   const hasBottomBanners = homeAds.banners.length > 0;
-  const replaceHeroBabyImage = false;
 
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-8 lg:pt-10 2xl:pt-12 pb-16 sm:pb-20 space-y-6 lg:space-y-8 overflow-x-clip">
-      {/* MAIN HERO SECTION */}
-      <section
-        className={`grid grid-cols-1 gap-6 lg:gap-8 2xl:gap-10 items-stretch ${
-          replaceHeroBabyImage ? 'lg:grid-cols-1' : 'lg:grid-cols-12'
-        }`}
-      >
-        <div
-          className={`relative animate-pastel-enter stagger-1 ${
-            replaceHeroBabyImage ? 'lg:col-span-1' : 'lg:col-span-7'
-          }`}
-        >
-          {/* 3D Peeking Baby & Nursery Toy Accents Framing the Card */}
-          <NurseryCornerDecorations />
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-8 lg:pt-10 pb-24 sm:pb-28 space-y-6 lg:space-y-8 overflow-x-clip">
+      {onBackToStoreSelector && (
+        <div>
+          <button
+            type="button"
+            onClick={onBackToStoreSelector}
+            className="min-h-[42px] px-4 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Pilih Toko Lain</span>
+          </button>
+        </div>
+      )}
 
-          {/* Clean Floating White Rounded-3xl Hero Card */}
-          <div className="relative z-10 h-full rounded-3xl bg-white/95 backdrop-blur-xs border border-sky-200/80 p-5 sm:p-8 lg:p-9 2xl:p-11 shadow-[0_18px_45px_rgba(148,163,184,0.2)] flex flex-col justify-between">
+      {/* MAIN HERO SECTION */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+        <div className="lg:col-span-7 animate-pastel-enter stagger-1">
+          <div className="h-full rounded-3xl bg-white/95 backdrop-blur-xs border border-sky-200/80 p-5 sm:p-8 lg:p-9 shadow-[0_18px_45px_rgba(148,163,184,0.2)] flex flex-col justify-between">
             <div>
-              {/* Mascot Header Lockup */}
-              <div className="flex items-center justify-between gap-3 mb-5 animate-pastel-enter stagger-1">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <NurseryBabyAvatar className="w-14 h-14 sm:w-16 sm:h-16 shrink-0" />
-                    <div className="min-w-0">
-                    <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-snug break-words">
-                      {isBarcodeConsumerMode && selectedStore?.name
-                        ? selectedStore.name
-                        : 'Smart Baby Assistant'}
-                    </p>
-                    <p className="text-xs sm:text-sm font-semibold text-[#475569] leading-snug">
-                      {t('landing.subtitle')}
-                    </p>
-                  </div>
+              {/* Brand & Store Lockup */}
+              <div className="flex items-center gap-3.5 mb-5">
+                <DuluinLogoMark className="w-14 h-14 sm:w-16 sm:h-16 shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-snug break-words">
+                    {selectedStore?.name || 'Duluin'}
+                  </p>
+                  <p className="text-xs sm:text-sm font-semibold text-[#475569] leading-snug">
+                    Duluin · Jalur prioritas belanja harian mu
+                  </p>
                 </div>
               </div>
 
-              {/* Friendly Greeting Headline */}
-              <div className="flex items-center flex-wrap gap-2 mb-2.5 sm:mb-3 animate-pastel-enter stagger-2">
-                <h1
-                  className="font-display text-[1.85rem] sm:text-4xl lg:text-[2.45rem] 2xl:text-5xl font-black leading-[1.12] tracking-tight text-[#1E293B]"
-                  style={{ textWrap: 'balance' }}
-                >
-                  {isBarcodeConsumerMode && selectedStore?.name ? (
-                    t('landing.greetingWelcome', { store: selectedStore.name })
-                  ) : (
-                    <span className="bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#059669] bg-clip-text text-transparent">
-                      {t('landing.greetingCustomer')}
+              {/* Headline */}
+              <h1
+                className="font-display text-[1.85rem] sm:text-4xl lg:text-[2.35rem] font-black leading-[1.15] tracking-tight text-[#1E293B] mb-3"
+                style={{ textWrap: 'balance' }}
+              >
+                {selectedStore?.name ? (
+                  <>
+                    Selamat Datang di{' '}
+                    <span className="bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#0D9488] bg-clip-text text-transparent">
+                      {selectedStore.name}
                     </span>
-                  )}
-                </h1>
-                <WavingHandHeartIcon className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 -mt-0.5" />
-              </div>
+                  </>
+                ) : (
+                  'Jalur prioritas belanja harian mu'
+                )}
+              </h1>
 
-              <p className="text-sm sm:text-base lg:text-lg text-[#475569] font-medium leading-relaxed max-w-2xl mb-4 sm:mb-5 animate-pastel-enter stagger-2">
-                {isBarcodeConsumerMode ? t('landing.heroDescCustomer') : t('landing.heroDescStore')}
+              <p className="text-sm sm:text-base text-[#475569] font-medium leading-relaxed max-w-2xl mb-5">
+                Pilih kebutuhan harian Anda langsung dari katalog toko, lanjutkan ke keranjang, dan selesaikan pesanan dengan cepat tanpa antre panjang.
               </p>
 
               {blockedWarning && (
                 <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2.5">
                   <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="mt-0.5">{blockedWarning}</p>
-                  </div>
+                  <p>{blockedWarning}</p>
                 </div>
               )}
 
-              {/* MAIN MENU CHOICES (Primary Actions First) */}
-              <div className="space-y-3 mb-5 sm:mb-6 animate-pastel-enter stagger-3">
+              {/* MAIN ACTION BUTTONS */}
+              <div className="space-y-3">
                 <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3`}>
-                  <div className="relative">
+                  <button
+                    type="button"
+                    onClick={handleConsumerClick}
+                    className={`btn-pastel-spring group w-full flex items-center justify-between gap-3 text-left px-5 py-4 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
+                      isStoreReady
+                        ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
+                        : 'bg-slate-200 border-slate-300 text-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span className="w-12 h-12 rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
+                        <PastelBagHeartIcon className="w-7 h-7" />
+                      </span>
+                      <div className="min-w-0">
+                        <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug text-[#1E293B]">
+                          Mulai Belanja · Konsumen
+                        </span>
+                        <span className="block text-xs sm:text-sm mt-0.5 leading-snug text-[#334155] font-medium">
+                          Lihat Katalog & Pesan Produk
+                        </span>
+                      </div>
+                    </div>
+                    <ArrowRight className="w-5 h-5 shrink-0 text-[#0F172A] opacity-85 group-hover:translate-x-1 transition-transform" />
+                  </button>
+
+                  {!isBarcodeConsumerMode && (
                     <button
                       type="button"
-                      onClick={handleConsumerClick}
-                      className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
-                        selectedStore?.isSubscriptionValid
-                          ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
-                          : 'bg-slate-200 border-slate-300 text-slate-600'
+                      onClick={handleStaffClick}
+                      className={`btn-pastel-spring group w-full flex items-center justify-between gap-3 text-left px-5 py-4 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/45 ${
+                        isStoreReady
+                          ? 'bg-gradient-to-br from-[#F8FAFC] to-[#E0F2FE]/80 hover:from-[#F0F9FF] hover:to-[#BAE6FD]/55 text-[#1E293B] border-sky-200 shadow-[0_8px_22px_rgba(148,163,184,0.16)]'
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
                       }`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <span className="w-12 h-12 rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
-                          <PastelBagHeartIcon className="w-7 h-7" />
+                        <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
+                          <Lock className="w-5 h-5" />
                         </span>
                         <div className="min-w-0">
-                          <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug text-[#1E293B]">
-                            {t('landing.shopBtn')} · {t('landing.shopBtnRole')}
+                          <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
+                            Menu Pegawai / Toko
                           </span>
-                          <span className="block text-xs sm:text-sm mt-0.5 leading-snug text-[#334155] font-medium">
-                            {selectedStore?.name || t('app.name')}
+                          <span className="block text-xs sm:text-sm text-[#475569] mt-0.5 leading-snug">
+                            Katalog · Orderan · Owner
                           </span>
                         </div>
                       </div>
-                      <ArrowRight className="w-5 h-5 shrink-0 text-[#0F172A] opacity-85 group-hover:translate-x-1 transition-transform" />
+                      <ArrowRight className="w-5 h-5 text-[#0284C7] shrink-0 group-hover:translate-x-1 transition-transform" />
                     </button>
-                    <TrialInfoBadge
-                      enabled={isPriorityLockedByTrial}
-                      featureKey="consumer_shop"
-                      positionClass="top-2 right-2"
-                    />
-                  </div>
-
-                  {!isBarcodeConsumerMode && (
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={handleStaffClick}
-                        className={`btn-pastel-spring group relative w-full h-full flex items-center justify-between gap-3 text-left pl-4 pr-9 py-4 sm:pl-5 sm:pr-10 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/45 ${
-                          selectedStore?.isSubscriptionValid
-                            ? 'bg-gradient-to-br from-[#F8FAFC] to-[#E0F2FE]/80 hover:from-[#F0F9FF] hover:to-[#BAE6FD]/55 text-[#1E293B] border-sky-200 shadow-[0_8px_22px_rgba(148,163,184,0.16)]'
-                            : 'bg-slate-100 text-slate-500 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
-                            <Lock className="w-5 h-5" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="block font-display text-base sm:text-lg font-extrabold tracking-tight leading-snug">
-                              {t('landing.staffBtn')}
-                            </span>
-                            <span className="block text-xs sm:text-sm text-[#475569] mt-0.5 leading-snug">
-                              {t('staff.tabProducts')} · {t('staff.tabOrders')}
-                            </span>
-                          </div>
-                        </div>
-                        <ArrowRight className="w-5 h-5 text-[#0284C7] shrink-0 group-hover:translate-x-1 transition-transform" />
-                      </button>
-                      <TrialInfoBadge
-                        enabled={isPriorityLockedByTrial}
-                        featureKey="staff_portal"
-                        positionClass="top-2 right-2"
-                      />
-                    </div>
                   )}
                 </div>
 
-                {/* ORDERAN PRIORITAS MENU ENTRY */}
-                {!isBarcodeConsumerMode && (
-                  <div className="space-y-2">
-                    <div className="relative">
-                      <button
-                        type="button"
-                        disabled={!isBarcodeUnlocked && !isPriorityLockedByTrial}
-                        aria-disabled={!isBarcodeUnlocked}
-                        onClick={() => {
-                          if (isPriorityLockedByTrial) {
-                            setPriorityLockedNotice(t('landing.priorityLockedMsg'));
-                            return;
-                          }
-                          if (!isBarcodeUnlocked) {
-                            setPriorityLockedNotice(t('landing.priorityBlockedMsg'));
-                            return;
-                          }
-                          setPriorityLockedNotice('');
-                          setBarcodeModalOpen(true);
-                        }}
-                        className={`btn-pastel-spring group w-full flex items-center justify-between gap-3.5 pl-4 pr-10 py-3 sm:pl-5 sm:pr-11 rounded-2xl border ${
-                          isBarcodeUnlocked
-                            ? 'bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7]/90 hover:to-[#FDE68A]/80 border-amber-200 text-[#1E293B] cursor-pointer shadow-[0_6px_16px_rgba(253,230,138,0.25)]'
-                            : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 text-left min-w-0">
-                          <span
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                              isBarcodeUnlocked
-                                ? 'bg-[#FDE68A] text-[#92400E]'
-                                : 'bg-slate-200 text-slate-400'
-                            }`}
-                          >
-                            {isPriorityLockedByTrial ? (
-                              <Lock className="w-4 h-4" />
-                            ) : (
-                              <QrCode className="w-4 h-4" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <span
-                              className={`block font-display text-sm font-extrabold ${
-                                isBarcodeUnlocked ? 'text-[#1E293B]' : 'text-slate-500'
-                              }`}
-                            >
-                              {t('landing.priorityOrderBtn')}{' '}
-                              {!isBarcodeUnlocked && `(${t('landing.priorityLocked')})`}
-                            </span>
-                            <span
-                              className={`block text-[11px] sm:text-xs leading-snug break-words ${
-                                isBarcodeUnlocked ? 'text-[#475569]' : 'text-slate-500'
-                              }`}
-                            >
-                              {isPriorityLockedByTrial
-                                ? t('landing.priorityLockedMsg')
-                                : t('landing.priorityOrderSub')}
-                            </span>
-                          </div>
-                        </div>
-                        {isBarcodeUnlocked ? (
-                          <ArrowRight className="w-4 h-4 text-[#B45309] group-hover:translate-x-0.5 transition-all shrink-0" />
-                        ) : (
-                          <Lock className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                      </button>
-                      <TrialInfoBadge
-                        enabled={isPriorityLockedByTrial}
-                        featureKey="priority_order"
-                        positionClass="top-2 right-2"
-                      />
-                    </div>
-
-                    {priorityLockedNotice && (
-                      <div
-                        role="status"
-                        className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold flex items-center gap-2"
-                      >
-                        <Lock className="w-4 h-4 shrink-0 text-amber-700" />
-                        <span>{priorityLockedNotice}</span>
+                {/* BARCODE LINK TOKO ENTRY */}
+                {!isBarcodeConsumerMode && selectedStore && (
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeModalOpen(true)}
+                    className="btn-pastel-spring group w-full flex items-center justify-between gap-3.5 px-5 py-3.5 rounded-2xl border bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7]/90 hover:to-[#FDE68A]/80 border-amber-200 text-[#1E293B] cursor-pointer shadow-[0_6px_16px_rgba(253,230,138,0.25)]"
+                  >
+                    <div className="flex items-center gap-3 text-left min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[#FDE68A] text-[#92400E] flex items-center justify-center shrink-0">
+                        <QrCode className="w-5 h-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <span className="block font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                          Barcode Link Toko
+                        </span>
+                        <span className="block text-xs text-[#475569] leading-snug break-words">
+                          Bagikan atau cetak QR toko agar pelanggan langsung masuk ke katalog toko ini
+                        </span>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-[#B45309] group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </button>
                 )}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Right Hero Image Showcase */}
-        {!replaceHeroBabyImage && (
-          <div className="lg:col-span-5 flex animate-pastel-enter stagger-3">
-            <div className="relative w-full rounded-3xl bg-white/95 p-3 shadow-[0_18px_45px_rgba(148,163,184,0.2)] border border-sky-200/80 flex">
-              <div className="relative w-full rounded-[20px] overflow-hidden bg-[#E0F2FE] aspect-[16/10] sm:aspect-[16/9] lg:aspect-auto lg:min-h-full">
-                <img
-                  src={HERO_IMAGE_URL}
-                  alt={t('app.name')}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6 bg-gradient-to-t from-slate-900/80 via-slate-900/40 to-transparent text-white">
-                  {selectedStore && (
-                    <p className="text-xs sm:text-sm font-semibold text-[#BAE6FD]">
-                      {selectedStore.name}
-                    </p>
-                  )}
-                  <p className="text-sm sm:text-lg 2xl:text-xl font-display font-bold mt-0.5">
-                    {t('app.subtitleTag')}
-                  </p>
-                </div>
+        {/* Right Store Information Showcase */}
+        <div className="lg:col-span-5 flex animate-pastel-enter stagger-3">
+          <div className="w-full rounded-3xl bg-white/95 p-5 sm:p-7 shadow-[0_18px_45px_rgba(148,163,184,0.2)] border border-sky-200/80 flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#0D9488] p-6 text-white space-y-2 shadow-sm">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-xs font-extrabold backdrop-blur-xs">
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>{selectedStore?.businessCategory || 'Toko Resmi Duluin'}</span>
+                </span>
+                <h2 className="font-display text-2xl font-black leading-snug">
+                  {selectedStore?.name || 'Duluin'}
+                </h2>
+                <p className="text-xs sm:text-sm text-sky-100 font-medium">
+                  Jalur prioritas belanja harian mu
+                </p>
+              </div>
+
+              <div className="space-y-2.5 text-xs sm:text-sm text-[#334155]">
+                {selectedStore?.address && (
+                  <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#F8FAFC] border border-sky-100">
+                    <MapPin className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+                    <span>{selectedStore.address}</span>
+                  </div>
+                )}
+
+                {(selectedStore?.city || selectedStore?.province) && (
+                  <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-[#F8FAFC] border border-sky-100">
+                    <Building2 className="w-4 h-4 text-[#059669] shrink-0" />
+                    <span className="font-semibold">
+                      {[selectedStore.city, selectedStore.province].filter(Boolean).join(', ')}
+                    </span>
+                  </div>
+                )}
+
+                {selectedStore?.isBranch && selectedStore.branchLabel && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
+                    Cabang: {selectedStore.branchLabel}
+                  </div>
+                )}
               </div>
             </div>
+
+            <div className="pt-3 border-t border-sky-100 flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-[#475569]">
+                Aplikasi Konsumen & Toko Gratis
+              </span>
+              <a
+                href={PLAY_STORE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Download Aplikasi</span>
+              </a>
+            </div>
           </div>
-        )}
+        </div>
       </section>
 
-      {/* VERY BOTTOM BANNER IMAGE ADS */}
+      {/* TARGETED BANNER IMAGE ADS */}
       {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />}
 
-      {/* ORDERAN PRIORITAS MODAL */}
+      {/* BARCODE LINK TOKO MODAL */}
       {barcodeModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="barcode-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBarcodeModalOpen(false);
+          }}
         >
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto border border-sky-200 shadow-[0_24px_60px_rgba(148,163,184,0.32)]">
             <div className="sticky top-0 z-10 px-5 sm:px-6 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200/70 text-[#1E293B] flex items-center justify-between gap-3">
               <div>
                 <h2 id="barcode-modal-title" className="font-display text-lg sm:text-xl font-extrabold">
-                  {t('landing.priorityModalTitle')}
+                  Barcode Link Toko
                 </h2>
                 <p className="text-xs font-semibold text-[#0369A1]">
-                  {selectedStore?.name || 'Smart Baby Assistant'} · {t('landing.priorityOrderSub')}
+                  {selectedStore?.name || 'Duluin'} · Akses langsung katalog toko
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setBarcodeModalOpen(false)}
-                aria-label={t('common.close')}
+                aria-label="Tutup"
                 className="w-10 h-10 rounded-full bg-white/80 hover:bg-white border border-sky-200 flex items-center justify-center text-[#1E293B] cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -456,11 +398,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 space-y-5 text-center">
-              <div className="mx-auto w-44 h-44 sm:w-56 sm:h-56 rounded-2xl border border-sky-200 bg-white p-3 flex items-center justify-center shadow-xs">
+              <div className="mx-auto w-48 h-48 sm:w-56 sm:h-56 rounded-2xl border border-sky-200 bg-white p-3 flex items-center justify-center shadow-xs">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
-                    alt={t('landing.priorityModalTitle')}
+                    alt="Barcode Link Toko"
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -469,13 +411,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
               </div>
 
               <p className="text-xs text-[#475569] leading-relaxed">
-                {t('landing.priorityScanDesc')}
+                Scan QR code ini agar pelanggan langsung membuka halaman katalog toko{' '}
+                <span className="font-bold text-[#1E293B]">{selectedStore?.name}</span> di Duluin.
               </p>
 
               <div className="bg-[#F0F9FF] rounded-2xl border border-sky-200 px-3.5 py-2.5 text-left space-y-1">
-                <p className="text-[11px] font-medium text-[#475569]">
-                  {t('landing.priorityLinkLabel')}
-                </p>
+                <p className="text-[11px] font-medium text-[#475569]">Link Resmi Toko:</p>
                 <p className="font-mono text-xs text-[#0369A1] break-all select-all">
                   {storeBrowserUrl}
                 </p>
@@ -486,20 +427,20 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   type="button"
                   disabled={!qrDataUrl || downloadingQr}
                   onClick={handleDownloadBarcode}
-                  className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-4 h-4 shrink-0 text-[#0284C7]" />
-                  <span>{downloadingQr ? t('common.loading') : t('landing.priorityDownloadBtn')}</span>
+                  <span>{downloadingQr ? 'Mengunduh...' : 'Download Barcode Link Toko'}</span>
                 </button>
 
                 <a
-                  href={storeBrowserUrl}
+                  href={PLAY_STORE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.28)]"
+                  className="btn-pastel-spring min-h-[48px] px-4 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(125,211,252,0.28)]"
                 >
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>{t('landing.priorityOrderBtn')}</span>
+                  <Smartphone className="w-4 h-4 shrink-0" />
+                  <span>Download Aplikasi</span>
                 </a>
               </div>
             </div>

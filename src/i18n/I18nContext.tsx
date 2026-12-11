@@ -12,11 +12,8 @@ import {
 import {
   CATEGORY_TRANSLATIONS,
   COMMON_DICT,
-  PLAN_LABEL_TRANSLATIONS,
   PRIORITY_TRANSLATIONS,
   TIER_TRANSLATIONS,
-  TRIAL_GUIDE_TRANSLATIONS,
-  type TrialGuideTranslation,
 } from './dictionaries/common';
 import { CONSUMER_DICT } from './dictionaries/consumer';
 import { PORTALS_DICT } from './dictionaries/portals';
@@ -42,9 +39,6 @@ interface I18nContextValue {
   getCategorySubtitle: (slug: string, fallback?: string) => string;
   getPriorityLabel: (id: string, fallback?: string) => string;
   getTierLabel: (tier: 'GOLD' | 'PLATINUM' | 'PREMIUM') => { label: string; tag: string };
-  getPlanLabel: (planId: string, fallback?: string) => string;
-  getAdDurationLabel: (months: number) => string;
-  getTrialGuide: (featureKey: string) => TrialGuideTranslation | null;
   formatDateLocalized: (iso: string | Date | null | undefined) => string;
   formatDateTimeLocalized: (iso: string | Date | null | undefined) => string;
 }
@@ -133,42 +127,6 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [language]
   );
 
-  const getPlanLabel = useCallback(
-    (planId: string, fallback = '') => {
-      const entry = PLAN_LABEL_TRANSLATIONS[planId];
-      if (!entry) return fallback || planId;
-      return entry[language] || entry[DEFAULT_LANGUAGE] || fallback || planId;
-    },
-    [language]
-  );
-
-  const getAdDurationLabel = useCallback(
-    (months: number): string => {
-      switch (language) {
-        case 'zh':
-          return `${months} 个月`;
-        case 'en':
-          return months === 1 ? '1 Month' : `${months} Months`;
-        case 'pt':
-          return months === 1 ? '1 Mês' : `${months} Meses`;
-        case 'ms':
-        case 'id':
-        default:
-          return `${months} Bulan`;
-      }
-    },
-    [language]
-  );
-
-  const getTrialGuide = useCallback(
-    (featureKey: string): TrialGuideTranslation | null => {
-      const entry = TRIAL_GUIDE_TRANSLATIONS[featureKey];
-      if (!entry) return null;
-      return entry[language] || entry[DEFAULT_LANGUAGE] || null;
-    },
-    [language]
-  );
-
   const formatDateLocalized = useCallback(
     (iso: string | Date | null | undefined): string => {
       if (!iso) return '-';
@@ -212,9 +170,6 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       getCategorySubtitle,
       getPriorityLabel,
       getTierLabel,
-      getPlanLabel,
-      getAdDurationLabel,
-      getTrialGuide,
       formatDateLocalized,
       formatDateTimeLocalized,
     }),
@@ -229,9 +184,6 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       getCategorySubtitle,
       getPriorityLabel,
       getTierLabel,
-      getPlanLabel,
-      getAdDurationLabel,
-      getTrialGuide,
       formatDateLocalized,
       formatDateTimeLocalized,
     ]

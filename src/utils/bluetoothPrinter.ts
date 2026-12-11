@@ -55,6 +55,7 @@ export interface ReceiptPrintPayload {
   createdAt: Date;
   items: Array<CartItem | SalesOrderItemRecord>;
   subtotalAmount?: number;
+  serviceFee?: number;
   priorityFee?: number;
   totalAmount: number;
   paymentMethod?: string;
@@ -222,6 +223,7 @@ export function salesOrderToReceiptPayload(
           ? 'Bayar di Kasir'
           : order.paymentStatus || '-';
 
+  const resolvedFee = Math.max(0, Math.round(Number(order.serviceFee ?? order.priorityFee) || 0));
   return {
     receiptNumber: order.receiptNumber,
     storeName,
@@ -231,7 +233,8 @@ export function salesOrderToReceiptPayload(
     createdAt: new Date(order.createdAt),
     items: order.items,
     subtotalAmount: order.subtotalAmount,
-    priorityFee: order.priorityFee,
+    serviceFee: resolvedFee,
+    priorityFee: resolvedFee,
     totalAmount: order.totalAmount,
     paymentMethod: order.paymentChannel ? `${methodLabel} (${order.paymentChannel})` : methodLabel,
     paymentStatus: statusLabel,
@@ -244,7 +247,7 @@ export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
 
   const lines: string[] = [
     toAsciiThermal(payload.storeName).toUpperCase(),
-    'Smart Baby Assistant',
+    'Duluin - Jalur Prioritas Belanja',
     `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
     `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
   ];
@@ -278,13 +281,14 @@ export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
   }
 
   lines.push('--------------------------------');
-  if ((payload.priorityFee || 0) > 0) {
+  const resolvedFee = Math.max(0, Math.round(Number(payload.serviceFee ?? payload.priorityFee) || 0));
+  if (resolvedFee > 0) {
     const subtotalAmount =
       typeof payload.subtotalAmount === 'number'
         ? payload.subtotalAmount
-        : Math.max(0, payload.totalAmount - (payload.priorityFee || 0));
+        : Math.max(0, payload.totalAmount - resolvedFee);
     lines.push(padTwoColumns('Subtotal Produk', formatRupiah(subtotalAmount), 32));
-    lines.push(padTwoColumns('Orderan Prioritas', formatRupiah(payload.priorityFee || 0), 32));
+    lines.push(padTwoColumns('Biaya Layanan', formatRupiah(resolvedFee), 32));
     lines.push('--------------------------------');
   }
 
@@ -317,7 +321,7 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   pushText([toAsciiThermal(payload.storeName).toUpperCase()]);
   pushBytes(0x1b, 0x45, 0x00);
   pushText([
-    'Smart Baby Assistant',
+    'Duluin - Jalur Prioritas Belanja',
     `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
     `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
     ...(payload.customerName
@@ -345,14 +349,15 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   }
 
   pushText(['--------------------------------']);
-  if ((payload.priorityFee || 0) > 0) {
+  const resolvedFee = Math.max(0, Math.round(Number(payload.serviceFee ?? payload.priorityFee) || 0));
+  if (resolvedFee > 0) {
     const subtotalAmount =
       typeof payload.subtotalAmount === 'number'
         ? payload.subtotalAmount
-        : Math.max(0, payload.totalAmount - (payload.priorityFee || 0));
+        : Math.max(0, payload.totalAmount - resolvedFee);
     pushText([
       padTwoColumns('Subtotal Produk', formatRupiah(subtotalAmount), 32),
-      padTwoColumns('Orderan Prioritas', formatRupiah(payload.priorityFee || 0), 32),
+      padTwoColumns('Biaya Layanan', formatRupiah(resolvedFee), 32),
       '--------------------------------',
     ]);
   }

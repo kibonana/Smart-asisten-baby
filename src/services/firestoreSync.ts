@@ -14,39 +14,33 @@ import {
 } from 'firebase/firestore';
 import type {
   AdBannerRecord,
-  AdOwnerType,
   AdVideoRecord,
+  BillingSettlementRecord,
+  BillingSettlementStatus,
+  BusinessCategoryRecord,
   CategorySlug,
+  ConsumerAccount,
   DiscountType,
   OrderPaymentStatus,
   PaymentMethodId,
-  PlanDiscountType,
-  PlanPackageConfig,
   PriceTier,
-  PricingConfigRecord,
   ProductRecord,
   ProductReviewRecord,
-  SalesAccountRecord,
   SalesOrderRecord,
   SaltedCredentialVerifierPayload,
+  ServiceFeeConfig,
   StoreAdminRecord,
   StorePaymentSettings,
   StorePublicInfo,
-  StoreRegistrationRequestRecord,
-  StoreRequestStatus,
-  SubscriptionPlanId,
+  StoreStaffAccount,
 } from '../types';
 import {
-  DEFAULT_PRICING_CONFIG,
-  SUBSCRIPTION_PLANS,
-  AD_SUBSCRIPTION_PLANS,
-  ensureCompletePricingConfig,
-  getPlanMonths,
+  DEFAULT_BUSINESS_CATEGORIES,
+  normalizeServiceFeeConfig,
+  normalizeStoreIdentity,
+  slugifyCategoryName,
 } from '../constants/categories';
-import {
-  normalizeAdBrandKey,
-  resolveRecordBrandKey,
-} from '../utils/adBrandUtils';
+import { normalizeAdBrandKey, resolveRecordBrandKey } from '../utils/adBrandUtils';
 import {
   db,
   handleFirestoreError,
@@ -55,21 +49,12 @@ import {
   OperationType,
 } from './firebase';
 
-const VALID_CATEGORY_SLUGS = new Set<CategorySlug>([
-  'susu-bayi',
-  'popok',
-  'skincare-bayi',
-  'botol-susu',
-  'dot-bayi',
-  'perlengkapan-makan',
-  'perlengkapan-ibu-bayi',
-  'perlengkapan-jalan-bayi',
-]);
-
+const CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
 const MAX_PRODUCT_PHOTO_LENGTH = 220_000;
 const MAX_BACKGROUND_PHOTO_LENGTH = 550_000;
 const MAX_AD_MEDIA_URL_LENGTH = 2000;
 const MAX_BANNER_DATA_URL_LENGTH = 260_000;
+const MAX_DEVELOPER_AD_SLOTS = 200;
 
 export interface StoreAuthSettingDoc {
   store_id: number;
@@ -94,7 +79,7 @@ export interface FirestoreStoreActivityDoc {
   id: string;
   store_id: number;
   session_id: string;
-  event_type: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai';
+  event_type: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view';
   product_id?: number | null;
   product_ids?: number[];
   query_text?: string;
@@ -111,8 +96,10 @@ function assertValidStoreId(storeId: number): number {
   return num;
 }
 
-export function isTrialStore(store?: Pick<StorePublicInfo, 'id' | 'isTrial'> | null): boolean {
-  return Boolean(store?.isTrial) || store?.id === 999901;
+function normalizeCategorySlugClient(raw: unknown): CategorySlug {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean && CATEGORY_SLUG_REGEX.test(clean)) return clean;
+  return 'umum';
 }
 
 function clampString(val: unknown, maxLen: number): string {
@@ -132,7 +119,7 @@ function sanitizeId(raw: string, fallbackPrefix = 'item'): string {
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '-')
     .replace(/-+/g, '-');
-  const candidate = cleaned.length >= 3 ? cleaned : `${fallbackPrefix}-${Date.now()}`;
+  const candidate = cleaned.length >= 2 ? cleaned : `${fallbackPrefix}-${Date.now()}`;
   return candidate.slice(0, 128);
 }
 
@@ -177,7 +164,11 @@ async function recompressDataUrl(
   });
 }
 
-async function fitImageUrlForFirestore(rawUrl: string | undefined, maxLength: number, maxDim: number): Promise<string> {
+async function fitImageUrlForFirestore(
+  rawUrl: string | undefined,
+  maxLength: number,
+  maxDim: number
+): Promise<string> {
   const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!clean) return '';
   if (clean.length <= maxLength) return clean;
@@ -207,10 +198,11 @@ export async function fitBannerMediaUrlForFirestore(
   return fitImageUrlForFirestore(dataUrl, MAX_BANNER_DATA_URL_LENGTH, 1280);
 }
 
-function checkFirestoreWritable(storeId?: number | null, store?: Pick<StorePublicInfo, 'id' | 'isTrial'> | null): boolean {
+function checkFirestoreWritable(storeId?: number | null): boolean {
   if (!isFirebaseConfigured) return false;
-  if (isTrialStore(store)) return false;
-  if (storeId !== undefined && storeId !== null && storeId === 999901) return false;
+  if (storeId !== undefined && storeId !== null && (!Number.isInteger(Number(storeId)) || Number(storeId) <= 0)) {
+    return false;
+  }
   return true;
 }
 
@@ -270,7 +262,7 @@ export async function computeSaltedVerifierHash(
 
 export async function verifySaltedVerifierHash(
   password: string,
-  verifier: Pick<StoreAuthSettingDoc, 'salt' | 'hash' | 'algo'>
+  verifier: Pick<SaltedCredentialVerifierPayload, 'salt' | 'hash' | 'algo'>
 ): Promise<boolean> {
   const candidate = await computeSaltedVerifierHash(password, verifier.salt, verifier.algo);
   if (candidate.length !== verifier.hash.length) return false;
@@ -279,6 +271,39 @@ export async function verifySaltedVerifierHash(
     diff |= candidate.charCodeAt(i) ^ verifier.hash.charCodeAt(i);
   }
   return diff === 0;
+}
+
+export async function createCredentialVerifierPayload(
+  userId: string,
+  plainPassword: string,
+  version = 1
+): Promise<SaltedCredentialVerifierPayload> {
+  const cleanUserId = clampString(userId, 80);
+  if (cleanUserId.length < 2 || !plainPassword) {
+    throw new Error('User ID minimal 2 karakter dan password wajib diisi.');
+  }
+  const randomBytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(randomBytes);
+  } else {
+    for (let i = 0; i < randomBytes.length; i += 1) {
+      randomBytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const salt = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const algo: 'pbkdf2' | 'iter-fnv' =
+    typeof crypto !== 'undefined' && Boolean(crypto.subtle) ? 'pbkdf2' : 'iter-fnv';
+  const hash = await computeSaltedVerifierHash(plainPassword, salt, algo);
+
+  return {
+    userId: cleanUserId,
+    salt,
+    hash,
+    algo,
+    version: Math.max(1, Math.round(version)),
+  };
 }
 
 // --- DTO SERIALIZERS & DESERIALIZERS ---
@@ -294,55 +319,54 @@ function serializeStoreForFirestore(
   const sid = assertValidStoreId(store.store_id ?? store.id);
   const now = new Date().toISOString();
   const adminRec = store as Partial<StoreAdminRecord>;
-  const pubRec = store as Partial<StorePublicInfo>;
-  const adMode =
-    store.adMode === 'store' || store.adMode === 'developer' ? store.adMode : 'none';
-  const discountType: DiscountType =
-    pubRec.discountType === 'percent' || pubRec.discountType === 'nominal'
-      ? pubRec.discountType
-      : 'none';
+  const name = clampString(store.name, 120) || `Toko #${sid}`;
+  const address = clampString(store.address || '', 300);
+  const ownerUserId = clampString(store.ownerUserId || store.userId, 80);
+  const userId = clampString(store.userId || ownerUserId, 80) || `toko${sid}`;
+  const isActive = Boolean(store.isActive);
+  const isRegistered = store.isRegistered !== false;
 
   const payload: Record<string, unknown> = {
     store_id: sid,
-    userId: clampString(store.userId, 80) || `toko${sid}`,
-    ownerUserId: clampString(store.ownerUserId || '', 80),
-    name: clampString(store.name, 120) || `Toko #${sid}`,
-    isActive: Boolean(store.isActive),
-    isRegistered: store.isRegistered !== false,
-    isSubscriptionValid: Boolean(store.isSubscriptionValid),
-    subscriptionPlan: store.subscriptionPlan ? clampString(store.subscriptionPlan, 32) : null,
-    subscriptionPrice: Math.max(0, Math.round(Number(adminRec.subscriptionPrice) || 0)),
-    subscriptionStartAt: adminRec.subscriptionStartAt
-      ? clampString(adminRec.subscriptionStartAt, 64)
-      : null,
-    subscriptionEndAt: store.subscriptionEndAt ? clampString(store.subscriptionEndAt, 64) : null,
+    userId,
+    ownerUserId,
+    name,
+    ownerName: clampString(store.ownerName || '', 120),
+    address,
+    province: clampString(store.province || '', 100),
+    city: clampString(store.city || '', 100),
+    businessCategory: clampString(store.businessCategory || '', 100),
+    latitude:
+      typeof store.latitude === 'number' && Number.isFinite(store.latitude)
+        ? store.latitude
+        : null,
+    longitude:
+      typeof store.longitude === 'number' && Number.isFinite(store.longitude)
+        ? store.longitude
+        : null,
+    parentStoreId:
+      typeof store.parentStoreId === 'number' && Number.isInteger(store.parentStoreId) && store.parentStoreId > 0
+        ? store.parentStoreId
+        : null,
+    isBranch: Boolean(store.isBranch),
+    branchLabel: clampString(store.branchLabel || '', 120),
+    nameNormalized: normalizeStoreIdentity(name),
+    addressNormalized: normalizeStoreIdentity(address),
+    isActive,
+    isRegistered,
+    isSubscriptionValid: isActive && isRegistered,
     blockReason: clampString(store.blockReason || '', 240),
-    adMode,
-    adPlan: store.adPlan ? clampString(store.adPlan, 32) : null,
-    adPrice: Math.max(0, Math.round(Number(adminRec.adPrice) || 0)),
-    adStartAt: adminRec.adStartAt ? clampString(adminRec.adStartAt, 64) : null,
-    adEndAt: store.adEndAt ? clampString(store.adEndAt, 64) : null,
-    isAdPackageValid: Boolean(store.isAdPackageValid),
-    createdBySalesId: clampString(pubRec.createdBySalesId || '', 80),
-    createdBySalesName: clampString(pubRec.createdBySalesName || '', 120),
-    discountType,
-    discountValue: Math.max(0, Math.round(Number(pubRec.discountValue) || 0)),
-    finalTotalPrice: Math.max(
-      0,
-      Math.round(
-        Number(
-          pubRec.finalTotalPrice ??
-            (Number(adminRec.subscriptionPrice) || 0) + (Number(adminRec.adPrice) || 0)
-        ) || 0
-      )
-    ),
-    paymentNote: clampString(pubRec.paymentNote || '', 500),
+    adMode: 'developer',
+    isAdPackageValid: isActive && isRegistered,
     createdAt: ensureIsoTimestamp(options?.existingCreatedAt || adminRec.createdAt || now),
     updatedAt: ensureIsoTimestamp(adminRec.updatedAt || now),
   };
 
   if (options?.customBackgroundUrl !== undefined) {
-    payload.customBackgroundUrl = clampString(options.customBackgroundUrl, MAX_BACKGROUND_PHOTO_LENGTH);
+    payload.customBackgroundUrl = clampString(
+      options.customBackgroundUrl,
+      MAX_BACKGROUND_PHOTO_LENGTH
+    );
   }
   if (typeof options?.staffPasswordVersion === 'number' && options.staffPasswordVersion >= 0) {
     payload.staffPasswordVersion = Math.floor(options.staffPasswordVersion);
@@ -352,52 +376,41 @@ function serializeStoreForFirestore(
 
 function deserializeStoreFromFirestore(raw: Record<string, unknown>): StoreAdminRecord {
   const sid = assertValidStoreId(Number(raw.store_id));
-  const subEnd = typeof raw.subscriptionEndAt === 'string' ? raw.subscriptionEndAt : null;
-  const subEndMs = subEnd ? Date.parse(subEnd) : NaN;
-  const subStillTimeValid = !subEnd || (!Number.isNaN(subEndMs) && subEndMs > Date.now());
   const isActive = Boolean(raw.isActive);
   const isRegistered = raw.isRegistered !== false;
-  const isSubscriptionValid = Boolean(raw.isSubscriptionValid) && isActive && isRegistered && subStillTimeValid;
-
-  const adEnd = typeof raw.adEndAt === 'string' ? raw.adEndAt : null;
-  const adEndMs = adEnd ? Date.parse(adEnd) : NaN;
-  const adStillTimeValid = !adEnd || (!Number.isNaN(adEndMs) && adEndMs > Date.now());
-  const adMode =
-    raw.adMode === 'store' || raw.adMode === 'developer' ? raw.adMode : 'none';
-  const isAdPackageValid =
-    adMode === 'store'
-      ? Boolean(raw.isAdPackageValid) && isSubscriptionValid && adStillTimeValid
-      : adMode === 'developer' && isSubscriptionValid;
-  const discountType: DiscountType =
-    raw.discountType === 'percent' || raw.discountType === 'nominal' ? raw.discountType : 'none';
+  const lat =
+    typeof raw.latitude === 'number' && Number.isFinite(raw.latitude) ? raw.latitude : null;
+  const lng =
+    typeof raw.longitude === 'number' && Number.isFinite(raw.longitude) ? raw.longitude : null;
+  const parentId =
+    typeof raw.parentStoreId === 'number' &&
+    Number.isInteger(raw.parentStoreId) &&
+    raw.parentStoreId > 0
+      ? raw.parentStoreId
+      : null;
 
   return {
     id: sid,
     store_id: sid,
     userId: String(raw.userId || ''),
-    ownerUserId: String(raw.ownerUserId || ''),
+    ownerUserId: String(raw.ownerUserId || raw.userId || ''),
     name: String(raw.name || ''),
+    ownerName: typeof raw.ownerName === 'string' ? raw.ownerName : '',
+    address: typeof raw.address === 'string' ? raw.address : '',
+    province: typeof raw.province === 'string' ? raw.province : '',
+    city: typeof raw.city === 'string' ? raw.city : '',
+    businessCategory: typeof raw.businessCategory === 'string' ? raw.businessCategory : '',
+    latitude: lat,
+    longitude: lng,
+    parentStoreId: parentId,
+    isBranch: Boolean(raw.isBranch) || parentId !== null,
+    branchLabel: typeof raw.branchLabel === 'string' ? raw.branchLabel : '',
     isActive,
     isRegistered,
-    isSubscriptionValid,
-    subscriptionPlan: (raw.subscriptionPlan as StorePublicInfo['subscriptionPlan']) ?? null,
-    subscriptionPrice: Number(raw.subscriptionPrice) || 0,
-    subscriptionStartAt: typeof raw.subscriptionStartAt === 'string' ? raw.subscriptionStartAt : null,
-    subscriptionEndAt: subEnd,
+    isSubscriptionValid: isActive && isRegistered,
     blockReason: String(raw.blockReason || ''),
-    adMode,
-    adPlan: (raw.adPlan as StorePublicInfo['adPlan']) ?? null,
-    adPrice: Number(raw.adPrice) || 0,
-    adStartAt: typeof raw.adStartAt === 'string' ? raw.adStartAt : null,
-    adEndAt: adEnd,
-    isAdPackageValid,
-    isTrial: false,
-    createdBySalesId: typeof raw.createdBySalesId === 'string' ? raw.createdBySalesId : '',
-    createdBySalesName: typeof raw.createdBySalesName === 'string' ? raw.createdBySalesName : '',
-    discountType,
-    discountValue: Number(raw.discountValue) || 0,
-    finalTotalPrice: Number(raw.finalTotalPrice) || 0,
-    paymentNote: typeof raw.paymentNote === 'string' ? raw.paymentNote : '',
+    adMode: 'developer',
+    isAdPackageValid: isActive && isRegistered,
     productCount: 0,
     createdAt: ensureIsoTimestamp(raw.createdAt as string),
     updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
@@ -414,18 +427,16 @@ async function serializeProductForFirestore(
   if (!Number.isInteger(pid) || pid <= 0) {
     throw new Error('ID produk tidak valid.');
   }
-  const categorySlug: CategorySlug = VALID_CATEGORY_SLUGS.has(product.categorySlug)
-    ? product.categorySlug
-    : 'susu-bayi';
+  const categorySlug = normalizeCategorySlugClient(product.categorySlug);
   const discountType: DiscountType =
     product.discountType === 'percent' || product.discountType === 'nominal'
       ? product.discountType
       : 'none';
-  const aiPriceTier: PriceTier | null =
-    product.aiPriceTier === 'GOLD' ||
-    product.aiPriceTier === 'PLATINUM' ||
-    product.aiPriceTier === 'PREMIUM'
-      ? product.aiPriceTier
+  const priceTier: PriceTier | null =
+    product.priceTier === 'GOLD' ||
+    product.priceTier === 'PLATINUM' ||
+    product.priceTier === 'PREMIUM'
+      ? product.priceTier
       : null;
 
   const [primaryPhotoUrl, frontPackagingUrl, backPackagingUrl] = await Promise.all([
@@ -452,9 +463,7 @@ async function serializeProductForFirestore(
     usageInstructions: clampString(product.usageInstructions, 2000),
     ageRecommendation: clampString(product.ageRecommendation, 240),
     verifiedSource: clampString(product.verifiedSource, 240),
-    aiVerified: Boolean(product.aiVerified),
-    aiPriceTier,
-    competitorPriceNote: clampString(product.competitorPriceNote, 400),
+    priceTier,
     primaryPhotoUrl,
     frontPackagingUrl,
     backPackagingUrl,
@@ -471,17 +480,22 @@ async function serializeProductForFirestore(
   };
 }
 
-function deserializeProductFromFirestore(storeId: number, raw: Record<string, unknown>): ProductRecord {
+function deserializeProductFromFirestore(
+  storeId: number,
+  raw: Record<string, unknown>
+): ProductRecord {
   const sid = assertValidStoreId(Number(raw.store_id ?? storeId));
+  const rawTier = raw.priceTier;
+  const priceTier: PriceTier | undefined =
+    rawTier === 'GOLD' || rawTier === 'PLATINUM' || rawTier === 'PREMIUM' ? rawTier : undefined;
+
   return {
     id: Number(raw.id),
     storeId: sid,
     store_id: sid,
-    categorySlug: VALID_CATEGORY_SLUGS.has(raw.categorySlug as CategorySlug)
-      ? (raw.categorySlug as CategorySlug)
-      : 'susu-bayi',
+    categorySlug: normalizeCategorySlugClient(raw.categorySlug),
     name: String(raw.name || ''),
-    brand: String(raw.brand || ''),
+    brand: String(raw.brand || 'Umum') || 'Umum',
     variant: String(raw.variant || ''),
     sizeVolume: String(raw.sizeVolume || ''),
     barcode: String(raw.barcode || ''),
@@ -493,9 +507,7 @@ function deserializeProductFromFirestore(storeId: number, raw: Record<string, un
     usageInstructions: String(raw.usageInstructions || ''),
     ageRecommendation: String(raw.ageRecommendation || ''),
     verifiedSource: String(raw.verifiedSource || ''),
-    aiVerified: Boolean(raw.aiVerified),
-    aiPriceTier: (raw.aiPriceTier as PriceTier | null) ?? null,
-    competitorPriceNote: String(raw.competitorPriceNote || ''),
+    priceTier,
     primaryPhotoUrl: String(raw.primaryPhotoUrl || ''),
     frontPackagingUrl: String(raw.frontPackagingUrl || ''),
     backPackagingUrl: String(raw.backPackagingUrl || ''),
@@ -514,7 +526,10 @@ function normalizePaymentMethodClient(raw: unknown): PaymentMethodId {
   return 'cash';
 }
 
-function normalizePaymentStatusClient(raw: unknown, method: PaymentMethodId): OrderPaymentStatus {
+function normalizePaymentStatusClient(
+  raw: unknown,
+  method: PaymentMethodId
+): OrderPaymentStatus {
   if (
     raw === 'waiting_cash' ||
     raw === 'pending_online' ||
@@ -527,17 +542,20 @@ function normalizePaymentStatusClient(raw: unknown, method: PaymentMethodId): Or
   return method === 'cash' ? 'waiting_cash' : 'pending_online';
 }
 
-function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): Record<string, unknown> {
+function serializeOrderForFirestore(
+  storeId: number,
+  order: SalesOrderRecord
+): Record<string, unknown> {
   const sid = assertValidStoreId(storeId);
-  const receiptNumber = sanitizeId(order.receiptNumber, 'SBA').slice(0, 64);
+  const receiptNumber = sanitizeId(order.receiptNumber, 'DLN').slice(0, 64);
   const cleanItems = (order.items || []).slice(0, 100).map((it) => {
     const qty = Math.max(1, Math.min(999, Math.round(Number(it.quantity) || 1)));
     const unitPrice = Math.max(0, Math.round(Number(it.unitPrice) || 0));
     const lineTotal = Math.max(0, Math.round(Number(it.lineTotal) || qty * unitPrice));
     return {
       productId: Math.max(0, Math.round(Number(it.productId) || 0)),
-      productName: clampString(it.productName, 160) || 'Produk Bayi',
-      brand: clampString(it.brand, 100) || 'Tanpa Merek',
+      productName: clampString(it.productName, 160) || 'Produk',
+      brand: clampString(it.brand, 100) || 'Umum',
       variant: clampString(it.variant || '', 120),
       categorySlug: clampString(String(it.categorySlug || ''), 60),
       quantity: qty,
@@ -554,6 +572,11 @@ function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): R
   const paymentMethod = normalizePaymentMethodClient(order.paymentMethod);
   const paymentStatus = normalizePaymentStatusClient(order.paymentStatus, paymentMethod);
   const now = new Date().toISOString();
+  const resolvedServiceFee =
+    typeof order.serviceFee === 'number' && Number.isFinite(order.serviceFee)
+      ? Math.max(0, Math.round(order.serviceFee))
+      : Math.max(0, Math.round(Number(order.priorityFee) || 0));
+
   const payload: Record<string, unknown> = {
     store_id: sid,
     receiptNumber,
@@ -562,15 +585,25 @@ function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): R
     whatsappNumber: clampString(order.whatsappNumber || '', 40),
     note: clampString(order.note || '', 300),
     subtotalAmount: Math.max(0, Math.round(Number(order.subtotalAmount) || 0)),
-    priorityFee: Math.max(0, Math.round(Number(order.priorityFee) || 0)),
+    priorityFee: resolvedServiceFee,
+    serviceFee: resolvedServiceFee,
+    ...(typeof order.developerFeeShare === 'number'
+      ? { developerFeeShare: Math.max(0, Math.round(order.developerFeeShare)) }
+      : {}),
+    ...(typeof order.storeFeeShare === 'number'
+      ? { storeFeeShare: Math.max(0, Math.round(order.storeFeeShare)) }
+      : {}),
     totalAmount: Math.max(0, Math.round(Number(order.totalAmount) || 0)),
-    isPriorityOrder: Boolean(order.isPriorityOrder) || Number(order.priorityFee || 0) > 0,
+    isPriorityOrder: Boolean(order.isPriorityOrder),
     status,
     printedAt: status === 'printed' ? ensureIsoTimestamp(order.printedAt || now) : null,
     printerName: status === 'printed' ? clampString(order.printerName || '', 120) : '',
     paymentMethod,
     paymentStatus,
-    paymentChannel: clampString(order.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : ''), 80),
+    paymentChannel: clampString(
+      order.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : ''),
+      80
+    ),
     paymentReference: clampString(order.paymentReference || '', 80),
     paymentTargetSummary: clampString(order.paymentTargetSummary || '', 240),
     qrisPayload: clampString(order.qrisPayload || '', 1024),
@@ -589,11 +622,21 @@ function serializeOrderForFirestore(storeId: number, order: SalesOrderRecord): R
   return payload;
 }
 
-function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unknown>): SalesOrderRecord {
+function deserializeOrderFromFirestore(
+  storeId: number,
+  raw: Record<string, unknown>
+): SalesOrderRecord {
   const sid = assertValidStoreId(Number(raw.store_id ?? storeId));
   const status = raw.status === 'printed' ? 'printed' : 'incoming';
   const paymentMethod = normalizePaymentMethodClient(raw.paymentMethod);
   const paymentStatus = normalizePaymentStatusClient(raw.paymentStatus, paymentMethod);
+  const priorityFee = Math.max(0, Math.round(Number(raw.priorityFee) || 0));
+  const serviceFee =
+    typeof raw.serviceFee === 'number' && Number.isFinite(raw.serviceFee)
+      ? Math.max(0, Math.round(raw.serviceFee))
+      : priorityFee > 0
+        ? priorityFee
+        : undefined;
   return {
     storeId: sid,
     store_id: sid,
@@ -603,9 +646,16 @@ function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unkn
     whatsappNumber: String(raw.whatsappNumber || ''),
     note: String(raw.note || ''),
     subtotalAmount: Math.max(0, Math.round(Number(raw.subtotalAmount) || 0)),
-    priorityFee: Math.max(0, Math.round(Number(raw.priorityFee) || 0)),
+    priorityFee,
+    ...(serviceFee !== undefined ? { serviceFee } : {}),
+    ...(typeof raw.developerFeeShare === 'number'
+      ? { developerFeeShare: Math.max(0, Math.round(raw.developerFeeShare)) }
+      : {}),
+    ...(typeof raw.storeFeeShare === 'number'
+      ? { storeFeeShare: Math.max(0, Math.round(raw.storeFeeShare)) }
+      : {}),
     totalAmount: Math.max(0, Math.round(Number(raw.totalAmount) || 0)),
-    isPriorityOrder: Boolean(raw.isPriorityOrder) || Number(raw.priorityFee || 0) > 0,
+    isPriorityOrder: Boolean(raw.isPriorityOrder),
     status,
     printedAt: status === 'printed' && typeof raw.printedAt === 'string' ? raw.printedAt : null,
     printerName: status === 'printed' ? String(raw.printerName || '') : '',
@@ -613,11 +663,14 @@ function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unkn
     paymentStatus,
     paymentChannel: typeof raw.paymentChannel === 'string' ? raw.paymentChannel : '',
     paymentReference: typeof raw.paymentReference === 'string' ? raw.paymentReference : '',
-    paymentTargetSummary: typeof raw.paymentTargetSummary === 'string' ? raw.paymentTargetSummary : '',
+    paymentTargetSummary:
+      typeof raw.paymentTargetSummary === 'string' ? raw.paymentTargetSummary : '',
     qrisPayload: typeof raw.qrisPayload === 'string' ? raw.qrisPayload : '',
-    paymentVerifiedSource: typeof raw.paymentVerifiedSource === 'string' ? raw.paymentVerifiedSource : '',
+    paymentVerifiedSource:
+      typeof raw.paymentVerifiedSource === 'string' ? raw.paymentVerifiedSource : '',
     paymentCommitHash: typeof raw.paymentCommitHash === 'string' ? raw.paymentCommitHash : '',
-    paymentVerificationProof: typeof raw.paymentVerificationProof === 'string' ? raw.paymentVerificationProof : '',
+    paymentVerificationProof:
+      typeof raw.paymentVerificationProof === 'string' ? raw.paymentVerificationProof : '',
     paidAt: typeof raw.paidAt === 'string' ? raw.paidAt : null,
     paymentUpdatedAt: typeof raw.paymentUpdatedAt === 'string' ? raw.paymentUpdatedAt : null,
     paymentExpiresAt: typeof raw.paymentExpiresAt === 'string' ? raw.paymentExpiresAt : null,
@@ -629,7 +682,7 @@ function deserializeOrderFromFirestore(storeId: number, raw: Record<string, unkn
 // --- STORE OPERATIONS (/stores/{storeId}) ---
 
 export async function ensureStoreDocInFirestore(store?: StorePublicInfo | null): Promise<void> {
-  if (!store || !checkFirestoreWritable(store.id, store)) return;
+  if (!store || !checkFirestoreWritable(store.id)) return;
   const sid = assertValidStoreId(store.store_id ?? store.id);
   const path = `stores/${sid}`;
   try {
@@ -647,7 +700,7 @@ export async function upsertStoreInFirestore(
   store: StorePublicInfo | StoreAdminRecord,
   options?: { customBackgroundUrl?: string; staffPasswordVersion?: number }
 ): Promise<void> {
-  if (!checkFirestoreWritable(store.id, store)) return;
+  if (!checkFirestoreWritable(store.id)) return;
   const sid = assertValidStoreId(store.store_id ?? store.id);
   const path = `stores/${sid}`;
   try {
@@ -692,7 +745,8 @@ export async function fetchStoreFromFirestore(
     const data = snap.data() as Record<string, unknown>;
     return {
       store: deserializeStoreFromFirestore(data),
-      customBackgroundUrl: typeof data.customBackgroundUrl === 'string' ? data.customBackgroundUrl : '',
+      customBackgroundUrl:
+        typeof data.customBackgroundUrl === 'string' ? data.customBackgroundUrl : '',
     };
   } catch (error) {
     handleOrFallback(error, OperationType.GET, path);
@@ -712,13 +766,13 @@ export async function findStoreByLoginUserIdInFirestore(
     const snap = await getDocs(q);
     for (const d of snap.docs) {
       const data = d.data() as Record<string, unknown>;
-      const staffUid = String(data.userId || '').trim().toLowerCase();
       const ownerUid = String(data.ownerUserId || '').trim().toLowerCase();
-      if (staffUid && staffUid === target) {
-        return { store: deserializeStoreFromFirestore(data), matchedRole: 'staff' };
-      }
+      const staffUid = String(data.userId || '').trim().toLowerCase();
       if (ownerUid && ownerUid === target) {
         return { store: deserializeStoreFromFirestore(data), matchedRole: 'owner' };
+      }
+      if (staffUid && staffUid === target) {
+        return { store: deserializeStoreFromFirestore(data), matchedRole: 'staff' };
       }
     }
     return null;
@@ -741,6 +795,11 @@ export async function listStoresFromFirestore(): Promise<StoreAdminRecord[]> {
     handleOrFallback(error, OperationType.LIST, path);
     return [];
   }
+}
+
+export async function discoverActiveStoresFromFirestore(): Promise<StorePublicInfo[]> {
+  const all = await listStoresFromFirestore();
+  return all.filter((s) => s.isActive && s.isRegistered !== false);
 }
 
 export function subscribeStoreInFirestore(
@@ -787,60 +846,415 @@ export function subscribeStoresInFirestore(
   );
 }
 
-export async function registerStoreInFirestore(input: {
+// --- CONSUMERS (/consumers/{consumerId}) ---
+
+export function getConsumerDocId(userId: string): string {
+  const clean = String(userId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return sanitizeId(`cons_${clean}`, 'cons').slice(0, 128);
+}
+
+function deserializeConsumerAccount(raw: Record<string, unknown>): ConsumerAccount {
+  return {
+    id: String(raw.id || ''),
+    name: String(raw.name || ''),
+    phone: String(raw.phone || ''),
+    userId: String(raw.userId || ''),
+    createdAt: ensureIsoTimestamp(raw.createdAt as string),
+    updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
+  };
+}
+
+function extractConsumerVerifier(raw: Record<string, unknown>): SaltedCredentialVerifierPayload {
+  return {
+    userId: String(raw.userId || ''),
+    salt: String(raw.salt || ''),
+    hash: String(raw.hash || ''),
+    algo: raw.algo === 'iter-fnv' ? 'iter-fnv' : 'pbkdf2',
+    version: Math.max(1, Math.round(Number(raw.version) || 1)),
+  };
+}
+
+export async function findConsumerByUserIdInFirestore(userIdInput: string): Promise<{
+  consumer: ConsumerAccount;
+  verifier: SaltedCredentialVerifierPayload;
+} | null> {
+  if (!isFirebaseConfigured) return null;
+  const cleanUser = userIdInput.trim();
+  const target = cleanUser.toLowerCase();
+  if (target.length < 2) return null;
+
+  const docId = getConsumerDocId(cleanUser);
+  const path = `consumers/${docId}`;
+  try {
+    const directSnap = await getDoc(doc(db, 'consumers', docId));
+    if (directSnap.exists()) {
+      const data = directSnap.data() as Record<string, unknown>;
+      if (String(data.userId || '').trim().toLowerCase() === target) {
+        return {
+          consumer: deserializeConsumerAccount(data),
+          verifier: extractConsumerVerifier(data),
+        };
+      }
+    }
+    const q = query(collection(db, 'consumers'), where('userId', '==', cleanUser));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (String(data.userId || '').trim().toLowerCase() === target) {
+        return {
+          consumer: deserializeConsumerAccount(data),
+          verifier: extractConsumerVerifier(data),
+        };
+      }
+    }
+    return null;
+  } catch (error) {
+    handleOrFallback(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function registerConsumerInFirestore(input: {
   name: string;
+  phone: string;
   userId: string;
-  staffPassword: string;
-  ownerUserId: string;
-  ownerPassword: string;
-  subscriptionPlan: SubscriptionPlanId;
-  subscriptionPrice: number;
-  adMode: AdOwnerType;
-  adPlan: SubscriptionPlanId | null;
-  adPrice: number;
-  discountType?: DiscountType;
-  discountValue?: number;
-  finalTotalPrice?: number;
-  paymentNote?: string;
+  password: string;
+}): Promise<ConsumerAccount> {
+  if (!isFirebaseConfigured) {
+    throw new Error('Firebase Firestore belum dikonfigurasi.');
+  }
+  const cleanName = clampString(input.name, 120);
+  const cleanPhone = clampString(input.phone, 40);
+  const cleanUserId = clampString(input.userId, 80);
+  const pass = String(input.password || '');
+
+  if (!cleanName || !cleanPhone || cleanUserId.length < 2 || pass.length < 4) {
+    throw new Error('Nama, No. HP, User ID (min 2 karakter), dan Password (min 4 karakter) wajib diisi.');
+  }
+  if (cleanUserId === '280308') {
+    throw new Error('User ID "280308" tidak dapat digunakan.');
+  }
+
+  const [existingConsumer, existingStaff, existingStore] = await Promise.all([
+    findConsumerByUserIdInFirestore(cleanUserId),
+    findStoreStaffAccountByUserIdInFirestore(cleanUserId),
+    findStoreByLoginUserIdInFirestore(cleanUserId),
+  ]);
+
+  if (existingConsumer || existingStaff || existingStore) {
+    throw new Error(`User ID "${cleanUserId}" sudah terdaftar. Gunakan User ID lain.`);
+  }
+
+  const docId = getConsumerDocId(cleanUserId);
+  const verifier = await createCredentialVerifierPayload(cleanUserId, pass, 1);
+  const now = new Date().toISOString();
+
+  const payload = {
+    id: docId,
+    name: cleanName,
+    phone: cleanPhone,
+    userId: cleanUserId,
+    salt: verifier.salt,
+    hash: verifier.hash,
+    algo: verifier.algo,
+    version: verifier.version,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const path = `consumers/${docId}`;
+  try {
+    await setDoc(doc(db, 'consumers', docId), payload);
+    return deserializeConsumerAccount(payload);
+  } catch (error) {
+    handleOrFallback(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function verifyConsumerLoginInFirestore(
+  userId: string,
+  password: string
+): Promise<ConsumerAccount | null> {
+  const match = await findConsumerByUserIdInFirestore(userId);
+  if (!match) return null;
+  const ok = await verifySaltedVerifierHash(password, match.verifier);
+  if (!ok) {
+    throw new Error('User ID atau password salah.');
+  }
+  return match.consumer;
+}
+
+// --- STORE STAFF ACCOUNTS (/store_staff_accounts/{staffId}) ---
+
+export function getStaffAccountDocId(storeId: number, userId: string): string {
+  const clean = String(userId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return sanitizeId(`staff_${storeId}_${clean}`, 'staff').slice(0, 128);
+}
+
+function deserializeStoreStaffAccount(raw: Record<string, unknown>): StoreStaffAccount {
+  return {
+    id: String(raw.id || ''),
+    storeId: Number(raw.storeId) || 0,
+    parentStoreId:
+      typeof raw.parentStoreId === 'number' && Number.isInteger(raw.parentStoreId) && raw.parentStoreId > 0
+        ? raw.parentStoreId
+        : null,
+    userId: String(raw.userId || ''),
+    name: String(raw.name || 'Pegawai Toko'),
+    isActive: raw.isActive !== false,
+    createdAt: ensureIsoTimestamp(raw.createdAt as string),
+    updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
+  };
+}
+
+function extractStaffVerifier(raw: Record<string, unknown>): SaltedCredentialVerifierPayload {
+  return {
+    userId: String(raw.userId || ''),
+    salt: String(raw.salt || ''),
+    hash: String(raw.hash || ''),
+    algo: raw.algo === 'iter-fnv' ? 'iter-fnv' : 'pbkdf2',
+    version: Math.max(1, Math.round(Number(raw.version) || 1)),
+  };
+}
+
+export async function findStoreStaffAccountByUserIdInFirestore(userIdInput: string): Promise<{
+  staffAccount: StoreStaffAccount;
+  verifier: SaltedCredentialVerifierPayload;
+  store: StoreAdminRecord | null;
+} | null> {
+  if (!isFirebaseConfigured) return null;
+  const target = userIdInput.trim().toLowerCase();
+  if (target.length < 2) return null;
+  const path = 'store_staff_accounts';
+  try {
+    const q = query(
+      collection(db, 'store_staff_accounts'),
+      where('isActive', 'in', [true, false])
+    );
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (String(data.userId || '').trim().toLowerCase() === target) {
+        const staffAccount = deserializeStoreStaffAccount(data);
+        const storeWrap = staffAccount.storeId
+          ? await fetchStoreFromFirestore(staffAccount.storeId).catch(() => null)
+          : null;
+        return {
+          staffAccount,
+          verifier: extractStaffVerifier(data),
+          store: storeWrap?.store || null,
+        };
+      }
+    }
+    return null;
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return null;
+  }
+}
+
+export async function listStoreStaffAccountsFromFirestore(
+  storeIdOrParent: number
+): Promise<StoreStaffAccount[]> {
+  if (!isFirebaseConfigured) return [];
+  const sid = assertValidStoreId(storeIdOrParent);
+  const path = 'store_staff_accounts';
+  try {
+    const q = query(
+      collection(db, 'store_staff_accounts'),
+      where('isActive', 'in', [true, false])
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => deserializeStoreStaffAccount(d.data() as Record<string, unknown>))
+      .filter((s) => s.storeId === sid || s.parentStoreId === sid)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export function subscribeStoreStaffAccountsInFirestore(
+  storeIdOrParent: number,
+  onChange: (accounts: StoreStaffAccount[]) => void
+): Unsubscribe {
+  if (!isFirebaseConfigured) return () => {};
+  const sid = assertValidStoreId(storeIdOrParent);
+  const path = 'store_staff_accounts';
+  const q = query(
+    collection(db, 'store_staff_accounts'),
+    where('isActive', 'in', [true, false])
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => deserializeStoreStaffAccount(d.data() as Record<string, unknown>))
+        .filter((s) => s.storeId === sid || s.parentStoreId === sid)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onChange(list);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createStoreStaffAccountInFirestore(input: {
+  storeId: number;
+  parentStoreId?: number | null;
+  userId: string;
+  password: string;
+  name: string;
+}): Promise<StoreStaffAccount> {
+  if (!isFirebaseConfigured) {
+    throw new Error('Firebase Firestore belum dikonfigurasi.');
+  }
+  const sid = assertValidStoreId(input.storeId);
+  const cleanUserId = clampString(input.userId, 80);
+  const cleanName = clampString(input.name, 120) || 'Pegawai Toko';
+  const pass = String(input.password || '').trim();
+
+  if (cleanUserId.length < 2 || pass.length < 4) {
+    throw new Error('User ID pegawai (min 2 karakter) dan Password (min 4 karakter) wajib diisi.');
+  }
+  if (cleanUserId === '280308') {
+    throw new Error('User ID "280308" tidak dapat digunakan.');
+  }
+
+  const [storeConflict, staffConflict, consumerConflict] = await Promise.all([
+    findStoreByLoginUserIdInFirestore(cleanUserId),
+    findStoreStaffAccountByUserIdInFirestore(cleanUserId),
+    findConsumerByUserIdInFirestore(cleanUserId),
+  ]);
+  if (storeConflict || staffConflict || consumerConflict) {
+    throw new Error(`User ID "${cleanUserId}" sudah digunakan akun lain.`);
+  }
+
+  const docId = getStaffAccountDocId(sid, cleanUserId);
+  const verifier = await createCredentialVerifierPayload(cleanUserId, pass, 1);
+  const now = new Date().toISOString();
+
+  const payload = {
+    id: docId,
+    storeId: sid,
+    parentStoreId:
+      typeof input.parentStoreId === 'number' && input.parentStoreId > 0
+        ? input.parentStoreId
+        : null,
+    userId: cleanUserId,
+    name: cleanName,
+    isActive: true,
+    salt: verifier.salt,
+    hash: verifier.hash,
+    algo: verifier.algo,
+    version: verifier.version,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const path = `store_staff_accounts/${docId}`;
+  try {
+    await setDoc(doc(db, 'store_staff_accounts', docId), payload);
+    return deserializeStoreStaffAccount(payload);
+  } catch (error) {
+    handleOrFallback(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function deleteStoreStaffAccountInFirestore(staffId: string): Promise<void> {
+  if (!isFirebaseConfigured || !staffId) return;
+  const cleanId = sanitizeId(staffId, 'staff');
+  const path = `store_staff_accounts/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'store_staff_accounts', cleanId));
+  } catch (error) {
+    handleOrFallback(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+// --- FREE STORE REGISTRATION & BRANCH MANAGEMENT (/stores/{storeId}) ---
+
+export async function registerFreeStoreInFirestore(input: {
+  name: string;
+  ownerName: string;
+  address: string;
+  province: string;
+  city: string;
+  businessCategory: string;
+  userId: string;
+  password: string;
+  latitude: number;
+  longitude: number;
   extraUsedStoreIds?: number[];
 }): Promise<StoreAdminRecord> {
   if (!isFirebaseConfigured) {
     throw new Error('Firebase Firestore belum dikonfigurasi.');
   }
   const cleanName = clampString(input.name, 120);
-  const cleanStaffId = clampString(input.userId, 80);
-  const cleanOwnerId = clampString(input.ownerUserId, 80);
-  const staffPass = String(input.staffPassword || '').trim();
-  const ownerPass = String(input.ownerPassword || '').trim();
+  const cleanOwnerName = clampString(input.ownerName, 120);
+  const cleanAddress = clampString(input.address, 300);
+  const cleanProvince = clampString(input.province, 100);
+  const cleanCity = clampString(input.city, 100);
+  const cleanCat = clampString(input.businessCategory, 100);
+  const cleanUserId = clampString(input.userId, 80);
+  const cleanPass = String(input.password || '').trim();
 
-  if (!cleanName || cleanStaffId.length < 2 || cleanOwnerId.length < 2) {
-    throw new Error('Nama toko, User ID Pegawai, dan User ID Owner wajib diisi (minimal 2 karakter).');
+  if (
+    !cleanName ||
+    !cleanOwnerName ||
+    !cleanAddress ||
+    !cleanProvince ||
+    !cleanCity ||
+    !cleanCat ||
+    cleanUserId.length < 2 ||
+    cleanPass.length < 4
+  ) {
+    throw new Error('Seluruh kolom pendaftaran toko wajib diisi dengan lengkap (User ID min 2 karakter, Password min 4 karakter).');
   }
-  if (cleanStaffId.toLowerCase() === cleanOwnerId.toLowerCase()) {
-    throw new Error('User ID Pegawai Toko dan User ID Menu Owner harus berbeda.');
+  if (!Number.isFinite(input.latitude) || !Number.isFinite(input.longitude)) {
+    throw new Error('Koordinat lokasi toko (latitude & longitude) wajib diisi.');
   }
-  const reserved = new Set(['280308', 'trial account']);
-  if (reserved.has(cleanStaffId.toLowerCase()) || reserved.has(cleanOwnerId.toLowerCase())) {
-    throw new Error('User ID "280308" atau "trial account" tidak dapat digunakan.');
-  }
-  if (staffPass.length < 4 || ownerPass.length < 4) {
-    throw new Error('Password Pegawai dan Owner minimal 4 karakter.');
+  if (cleanUserId === '280308') {
+    throw new Error('User ID "280308" tidak dapat digunakan.');
   }
 
-  const [existingFsStores, staffStoreConflict, ownerStoreConflict, salesConflict1, salesConflict2] =
-    await Promise.all([
-      listStoresFromFirestore(),
-      findStoreByLoginUserIdInFirestore(cleanStaffId),
-      findStoreByLoginUserIdInFirestore(cleanOwnerId),
-      fetchSalesAccountWithVerifierFromFirestore(cleanStaffId),
-      fetchSalesAccountWithVerifierFromFirestore(cleanOwnerId),
-    ]);
+  const [existingFsStores, staffConflict, consumerConflict] = await Promise.all([
+    listStoresFromFirestore(),
+    findStoreStaffAccountByUserIdInFirestore(cleanUserId),
+    findConsumerByUserIdInFirestore(cleanUserId),
+  ]);
 
-  if (staffStoreConflict || salesConflict1) {
-    throw new Error(`User ID Pegawai "${cleanStaffId}" sudah digunakan akun lain.`);
+  const targetNameNorm = normalizeStoreIdentity(cleanName);
+  const targetAddrNorm = normalizeStoreIdentity(cleanAddress);
+
+  for (const s of existingFsStores) {
+    if (normalizeStoreIdentity(s.name) === targetNameNorm) {
+      throw new Error(`Nama toko "${cleanName}" sudah terdaftar di sistem.`);
+    }
+    if (s.address && normalizeStoreIdentity(s.address) === targetAddrNorm) {
+      throw new Error('Alamat toko tersebut sudah terdaftar pada toko lain.');
+    }
+    if (
+      s.userId.trim().toLowerCase() === cleanUserId.toLowerCase() ||
+      (s.ownerUserId || '').trim().toLowerCase() === cleanUserId.toLowerCase()
+    ) {
+      throw new Error(`User ID "${cleanUserId}" sudah digunakan oleh toko lain.`);
+    }
   }
-  if (ownerStoreConflict || salesConflict2) {
-    throw new Error(`User ID Owner "${cleanOwnerId}" sudah digunakan akun lain.`);
+
+  if (staffConflict || consumerConflict) {
+    throw new Error(`User ID "${cleanUserId}" sudah digunakan akun lain.`);
   }
 
   const usedIds = [
@@ -848,70 +1262,182 @@ export async function registerStoreInFirestore(input: {
     ...(input.extraUsedStoreIds || []),
   ].filter((id) => Number.isInteger(id) && id > 0 && id < 900000);
   const newStoreId = (usedIds.length > 0 ? Math.max(100, ...usedIds) : 100) + 1;
-
-  const subDates = addMonthsFromNowIso(getPlanMonths(input.subscriptionPlan));
-  const resolvedAdMode: AdOwnerType =
-    input.adMode === 'store' || input.adMode === 'developer' ? input.adMode : 'none';
-  const resolvedAdPlan: SubscriptionPlanId | null =
-    resolvedAdMode === 'store' ? input.adPlan || '3_months' : null;
-  const adDates =
-    resolvedAdMode === 'store' && resolvedAdPlan
-      ? addMonthsFromNowIso(getPlanMonths(resolvedAdPlan))
-      : null;
-
-  const subPrice = Math.max(0, Math.round(Number(input.subscriptionPrice) || 0));
-  const adPrice = Math.max(0, Math.round(Number(input.adPrice) || 0));
-  const discountType: DiscountType =
-    input.discountType === 'percent' || input.discountType === 'nominal' ? input.discountType : 'none';
-  const discountValue = Math.max(0, Math.round(Number(input.discountValue) || 0));
-  const finalTotalPrice = Math.max(
-    0,
-    Math.round(Number(input.finalTotalPrice ?? subPrice + adPrice) || 0)
-  );
   const now = new Date().toISOString();
 
   const newStore: StoreAdminRecord = {
     id: newStoreId,
     store_id: newStoreId,
-    userId: cleanStaffId,
-    ownerUserId: cleanOwnerId,
+    userId: cleanUserId,
+    ownerUserId: cleanUserId,
     name: cleanName,
+    ownerName: cleanOwnerName,
+    address: cleanAddress,
+    province: cleanProvince,
+    city: cleanCity,
+    businessCategory: cleanCat,
+    latitude: input.latitude,
+    longitude: input.longitude,
+    parentStoreId: null,
+    isBranch: false,
+    branchLabel: '',
     isActive: true,
     isRegistered: true,
     isSubscriptionValid: true,
-    subscriptionPlan: input.subscriptionPlan,
-    subscriptionPrice: subPrice,
-    subscriptionStartAt: subDates.start,
-    subscriptionEndAt: subDates.end,
     blockReason: '',
-    adMode: resolvedAdMode,
-    adPlan: resolvedAdPlan,
-    adPrice,
-    adStartAt: adDates ? adDates.start : null,
-    adEndAt: adDates ? adDates.end : null,
-    isAdPackageValid: resolvedAdMode === 'store' || resolvedAdMode === 'developer',
-    isTrial: false,
-    discountType,
-    discountValue,
-    finalTotalPrice,
-    paymentNote: clampString(input.paymentNote || '', 500),
+    adMode: 'developer',
+    isAdPackageValid: true,
     productCount: 0,
     createdAt: now,
     updatedAt: now,
   };
 
-  const [staffVerifier, ownerVerifier] = await Promise.all([
-    createCredentialVerifierPayload(cleanStaffId, staffPass, 1),
-    createCredentialVerifierPayload(cleanOwnerId, ownerPass, 1),
+  const [ownerVerifier, staffVerifier] = await Promise.all([
+    createCredentialVerifierPayload(cleanUserId, cleanPass, 1),
+    createCredentialVerifierPayload(cleanUserId, cleanPass, 1),
   ]);
 
   await upsertStoreInFirestore(newStore, { staffPasswordVersion: 1 });
   await Promise.all([
-    writeStoreCredentialVerifierDoc(newStoreId, 'staff', staffVerifier, newStore),
     writeStoreCredentialVerifierDoc(newStoreId, 'owner', ownerVerifier, newStore),
+    writeStoreCredentialVerifierDoc(newStoreId, 'staff', staffVerifier, newStore),
   ]);
 
   return newStore;
+}
+
+export async function createBranchInFirestore(
+  parentStore: StorePublicInfo,
+  input: {
+    branchLabel: string;
+    address: string;
+    province: string;
+    city: string;
+    businessCategory: string;
+    latitude: number;
+    longitude: number;
+    extraUsedStoreIds?: number[];
+  }
+): Promise<StoreAdminRecord> {
+  if (!isFirebaseConfigured) {
+    throw new Error('Firebase Firestore belum dikonfigurasi.');
+  }
+  const cleanLabel = clampString(input.branchLabel, 120);
+  const cleanAddress = clampString(input.address, 300);
+  const cleanProvince = clampString(input.province, 100);
+  const cleanCity = clampString(input.city, 100);
+  const cleanCat = clampString(input.businessCategory || parentStore.businessCategory || '', 100);
+
+  if (!cleanLabel || !cleanAddress || !cleanProvince || !cleanCity || !cleanCat) {
+    throw new Error('Nama cabang, alamat, provinsi, kota, dan kategori usaha wajib diisi.');
+  }
+  if (!Number.isFinite(input.latitude) || !Number.isFinite(input.longitude)) {
+    throw new Error('Koordinat lokasi cabang (latitude & longitude) wajib diisi.');
+  }
+
+  const rootParentId = parentStore.parentStoreId || parentStore.id;
+  const baseName = parentStore.name.split(' - ')[0].trim() || parentStore.name;
+  const branchFullName = clampString(`${baseName} - ${cleanLabel}`, 120);
+
+  const existingFsStores = await listStoresFromFirestore();
+  const targetNameNorm = normalizeStoreIdentity(branchFullName);
+  const targetAddrNorm = normalizeStoreIdentity(cleanAddress);
+
+  for (const s of existingFsStores) {
+    if (normalizeStoreIdentity(s.name) === targetNameNorm) {
+      throw new Error(`Cabang "${branchFullName}" sudah terdaftar.`);
+    }
+    if (s.address && normalizeStoreIdentity(s.address) === targetAddrNorm) {
+      throw new Error('Alamat cabang tersebut sudah digunakan toko lain.');
+    }
+  }
+
+  const usedIds = [
+    ...existingFsStores.map((s) => s.id),
+    ...(input.extraUsedStoreIds || []),
+  ].filter((id) => Number.isInteger(id) && id > 0 && id < 900000);
+  const newStoreId = (usedIds.length > 0 ? Math.max(100, ...usedIds) : 100) + 1;
+  const now = new Date().toISOString();
+  const ownerUid = clampString(parentStore.ownerUserId || parentStore.userId, 80);
+
+  const branchStore: StoreAdminRecord = {
+    id: newStoreId,
+    store_id: newStoreId,
+    userId: clampString(`${ownerUid}_cab${newStoreId}`, 80),
+    ownerUserId: ownerUid,
+    name: branchFullName,
+    ownerName: parentStore.ownerName || '',
+    address: cleanAddress,
+    province: cleanProvince,
+    city: cleanCity,
+    businessCategory: cleanCat,
+    latitude: input.latitude,
+    longitude: input.longitude,
+    parentStoreId: rootParentId,
+    isBranch: true,
+    branchLabel: cleanLabel,
+    isActive: true,
+    isRegistered: true,
+    isSubscriptionValid: true,
+    blockReason: '',
+    adMode: 'developer',
+    isAdPackageValid: true,
+    productCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await upsertStoreInFirestore(branchStore, { staffPasswordVersion: 1 });
+
+  const parentOwnerAuth = await fetchStoreCredentialVerifierFromFirestore(
+    rootParentId,
+    'owner'
+  ).catch(() => null);
+  if (parentOwnerAuth) {
+    await writeStoreCredentialVerifierDoc(
+      newStoreId,
+      'owner',
+      {
+        userId: parentOwnerAuth.userId,
+        salt: parentOwnerAuth.salt,
+        hash: parentOwnerAuth.hash,
+        algo: parentOwnerAuth.algo,
+        version: parentOwnerAuth.version,
+      },
+      branchStore
+    );
+  }
+
+  return branchStore;
+}
+
+export async function listOwnerBranchesFromFirestore(
+  ownerUserId: string,
+  mainStoreId?: number
+): Promise<StoreAdminRecord[]> {
+  const all = await listStoresFromFirestore();
+  const cleanOwner = ownerUserId.trim().toLowerCase();
+  return all.filter(
+    (s) =>
+      (cleanOwner && (s.ownerUserId || '').trim().toLowerCase() === cleanOwner) ||
+      (mainStoreId && (s.id === mainStoreId || s.parentStoreId === mainStoreId))
+  );
+}
+
+export function subscribeOwnerBranchesInFirestore(
+  ownerUserId: string,
+  mainStoreId: number,
+  onChange: (branches: StoreAdminRecord[]) => void
+): Unsubscribe {
+  const cleanOwner = ownerUserId.trim().toLowerCase();
+  return subscribeStoresInFirestore((all) => {
+    const filtered = all.filter(
+      (s) =>
+        (cleanOwner && (s.ownerUserId || '').trim().toLowerCase() === cleanOwner) ||
+        s.id === mainStoreId ||
+        s.parentStoreId === mainStoreId
+    );
+    onChange(filtered);
+  });
 }
 
 export async function updateStoreAdminInFirestore(
@@ -919,42 +1445,34 @@ export async function updateStoreAdminInFirestore(
   input: {
     name: string;
     userId: string;
-    ownerUserId: string;
+    ownerUserId?: string;
     staffPassword?: string;
     ownerPassword?: string;
+    ownerName?: string;
+    address?: string;
+    province?: string;
+    city?: string;
+    businessCategory?: string;
+    latitude?: number | null;
+    longitude?: number | null;
   }
 ): Promise<StoreAdminRecord | null> {
   if (!checkFirestoreWritable(storeId)) return null;
   const sid = assertValidStoreId(storeId);
   const cleanName = clampString(input.name, 120);
   const cleanStaffId = clampString(input.userId, 80);
-  const cleanOwnerId = clampString(input.ownerUserId, 80);
+  const cleanOwnerId = clampString(input.ownerUserId || input.userId, 80);
   if (!cleanName || cleanStaffId.length < 2 || cleanOwnerId.length < 2) {
-    throw new Error('Nama toko, User ID Pegawai, dan User ID Owner wajib diisi.');
+    throw new Error('Nama toko dan User ID wajib diisi.');
   }
-  if (cleanStaffId.toLowerCase() === cleanOwnerId.toLowerCase()) {
-    throw new Error('User ID Pegawai dan User ID Owner harus berbeda.');
-  }
+
   const staffPass = String(input.staffPassword || '').trim();
   const ownerPass = String(input.ownerPassword || '').trim();
   if (staffPass && staffPass.length < 4) {
-    throw new Error('Password Pegawai baru minimal 4 karakter.');
+    throw new Error('Password baru minimal 4 karakter.');
   }
   if (ownerPass && ownerPass.length < 4) {
     throw new Error('Password Owner baru minimal 4 karakter.');
-  }
-
-  const [staffConflict, ownerConflict, sales1, sales2] = await Promise.all([
-    findStoreByLoginUserIdInFirestore(cleanStaffId),
-    findStoreByLoginUserIdInFirestore(cleanOwnerId),
-    fetchSalesAccountWithVerifierFromFirestore(cleanStaffId),
-    fetchSalesAccountWithVerifierFromFirestore(cleanOwnerId),
-  ]);
-  if ((staffConflict && staffConflict.store.id !== sid) || sales1) {
-    throw new Error(`User ID Pegawai "${cleanStaffId}" sudah dipakai akun lain.`);
-  }
-  if ((ownerConflict && ownerConflict.store.id !== sid) || sales2) {
-    throw new Error(`User ID Owner "${cleanOwnerId}" sudah dipakai akun lain.`);
   }
 
   const path = `stores/${sid}`;
@@ -963,12 +1481,45 @@ export async function updateStoreAdminInFirestore(
     const snap = await getDoc(ref);
     if (!snap.exists()) return null;
     const now = new Date().toISOString();
-    await updateDoc(ref, {
+
+    const updateFields: Record<string, unknown> = {
       name: cleanName,
+      nameNormalized: normalizeStoreIdentity(cleanName),
       userId: cleanStaffId,
       ownerUserId: cleanOwnerId,
       updatedAt: now,
-    });
+    };
+    if (input.ownerName !== undefined) {
+      updateFields.ownerName = clampString(input.ownerName, 120);
+    }
+    if (input.address !== undefined) {
+      const cleanAddr = clampString(input.address, 300);
+      updateFields.address = cleanAddr;
+      updateFields.addressNormalized = normalizeStoreIdentity(cleanAddr);
+    }
+    if (input.province !== undefined) {
+      updateFields.province = clampString(input.province, 100);
+    }
+    if (input.city !== undefined) {
+      updateFields.city = clampString(input.city, 100);
+    }
+    if (input.businessCategory !== undefined) {
+      updateFields.businessCategory = clampString(input.businessCategory, 100);
+    }
+    if (input.latitude !== undefined) {
+      updateFields.latitude =
+        typeof input.latitude === 'number' && Number.isFinite(input.latitude)
+          ? input.latitude
+          : null;
+    }
+    if (input.longitude !== undefined) {
+      updateFields.longitude =
+        typeof input.longitude === 'number' && Number.isFinite(input.longitude)
+          ? input.longitude
+          : null;
+    }
+
+    await updateDoc(ref, updateFields);
 
     const updatedSnap = await getDoc(ref);
     const updatedStore = updatedSnap.exists()
@@ -982,24 +1533,7 @@ export async function updateStoreAdminInFirestore(
         cleanStaffId,
         staffPass
       );
-    } else {
-      const existingStaffAuth = await fetchStoreCredentialVerifierFromFirestore(sid, 'staff');
-      if (existingStaffAuth && existingStaffAuth.userId !== cleanStaffId) {
-        await writeStoreCredentialVerifierDoc(
-          sid,
-          'staff',
-          {
-            userId: cleanStaffId,
-            salt: existingStaffAuth.salt,
-            hash: existingStaffAuth.hash,
-            algo: existingStaffAuth.algo,
-            version: existingStaffAuth.version + 1,
-          },
-          updatedStore
-        );
-      }
     }
-
     if (ownerPass) {
       await syncStoreCredentialVerifierToFirestore(
         updatedStore || ({ id: sid, store_id: sid, userId: cleanStaffId, ownerUserId: cleanOwnerId, name: cleanName } as StorePublicInfo),
@@ -1007,22 +1541,6 @@ export async function updateStoreAdminInFirestore(
         cleanOwnerId,
         ownerPass
       );
-    } else {
-      const existingOwnerAuth = await fetchStoreCredentialVerifierFromFirestore(sid, 'owner');
-      if (existingOwnerAuth && existingOwnerAuth.userId !== cleanOwnerId) {
-        await writeStoreCredentialVerifierDoc(
-          sid,
-          'owner',
-          {
-            userId: cleanOwnerId,
-            salt: existingOwnerAuth.salt,
-            hash: existingOwnerAuth.hash,
-            algo: existingOwnerAuth.algo,
-            version: existingOwnerAuth.version + 1,
-          },
-          updatedStore
-        );
-      }
     }
 
     return updatedStore;
@@ -1044,148 +1562,16 @@ export async function toggleStoreActiveInFirestore(
     const ref = doc(db, 'stores', String(sid));
     const snap = await getDoc(ref);
     if (!snap.exists()) return null;
-    const raw = snap.data() as Record<string, unknown>;
-    const subEnd = typeof raw.subscriptionEndAt === 'string' ? raw.subscriptionEndAt : null;
-    const subEndMs = subEnd ? Date.parse(subEnd) : NaN;
-    const subStillTimeValid = !subEnd || (!Number.isNaN(subEndMs) && subEndMs > Date.now());
-    const nextSubValid = Boolean(isActive) && subStillTimeValid;
-    const adMode = raw.adMode === 'store' || raw.adMode === 'developer' ? raw.adMode : 'none';
-    const adEnd = typeof raw.adEndAt === 'string' ? raw.adEndAt : null;
-    const adEndMs = adEnd ? Date.parse(adEnd) : NaN;
-    const adStillTimeValid = !adEnd || (!Number.isNaN(adEndMs) && adEndMs > Date.now());
-    const nextAdValid =
-      adMode === 'store'
-        ? nextSubValid && adStillTimeValid
-        : adMode === 'developer' && nextSubValid;
     const now = new Date().toISOString();
+    const activeBool = Boolean(isActive);
 
     await updateDoc(ref, {
-      isActive: Boolean(isActive),
-      isSubscriptionValid: nextSubValid,
-      isAdPackageValid: nextAdValid,
-      blockReason: isActive
+      isActive: activeBool,
+      isSubscriptionValid: activeBool,
+      isAdPackageValid: activeBool,
+      blockReason: activeBool
         ? ''
-        : clampString(blockReason || 'Dinonaktifkan oleh Pengembang', 240),
-      updatedAt: now,
-    });
-    const updatedSnap = await getDoc(ref);
-    return updatedSnap.exists()
-      ? deserializeStoreFromFirestore(updatedSnap.data() as Record<string, unknown>)
-      : null;
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-export async function stopStoreSubscriptionInFirestore(
-  storeId: number,
-  reason = 'Berlangganan dihentikan oleh Pengembang.'
-): Promise<StoreAdminRecord | null> {
-  if (!checkFirestoreWritable(storeId)) return null;
-  const sid = assertValidStoreId(storeId);
-  const path = `stores/${sid}`;
-  try {
-    const ref = doc(db, 'stores', String(sid));
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return null;
-    const now = new Date().toISOString();
-    await updateDoc(ref, {
-      isActive: false,
-      isSubscriptionValid: false,
-      isAdPackageValid: false,
-      subscriptionEndAt: now,
-      blockReason: clampString(reason, 240),
-      updatedAt: now,
-    });
-    const updatedSnap = await getDoc(ref);
-    return updatedSnap.exists()
-      ? deserializeStoreFromFirestore(updatedSnap.data() as Record<string, unknown>)
-      : null;
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-export async function renewStoreInFirestore(
-  storeId: number,
-  subscriptionPlan: SubscriptionPlanId,
-  subscriptionPrice: number
-): Promise<StoreAdminRecord | null> {
-  if (!checkFirestoreWritable(storeId)) return null;
-  const sid = assertValidStoreId(storeId);
-  const path = `stores/${sid}`;
-  try {
-    const ref = doc(db, 'stores', String(sid));
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return null;
-    const raw = snap.data() as Record<string, unknown>;
-    const dates = addMonthsFromNowIso(getPlanMonths(subscriptionPlan));
-    const price = Math.max(0, Math.round(Number(subscriptionPrice) || 0));
-    const adPrice = Math.max(0, Math.round(Number(raw.adPrice) || 0));
-    const adMode = raw.adMode === 'store' || raw.adMode === 'developer' ? raw.adMode : 'none';
-    const adEnd = typeof raw.adEndAt === 'string' ? raw.adEndAt : null;
-    const adEndMs = adEnd ? Date.parse(adEnd) : NaN;
-    const adStillValid = !adEnd || (!Number.isNaN(adEndMs) && adEndMs > Date.now());
-    const isAdValid = adMode === 'store' ? adStillValid : adMode === 'developer';
-
-    await updateDoc(ref, {
-      isActive: true,
-      isRegistered: true,
-      isSubscriptionValid: true,
-      subscriptionPlan,
-      subscriptionPrice: price,
-      subscriptionStartAt: dates.start,
-      subscriptionEndAt: dates.end,
-      blockReason: '',
-      isAdPackageValid: isAdValid,
-      finalTotalPrice: price + adPrice,
-      updatedAt: dates.start,
-    });
-    const updatedSnap = await getDoc(ref);
-    return updatedSnap.exists()
-      ? deserializeStoreFromFirestore(updatedSnap.data() as Record<string, unknown>)
-      : null;
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-export async function assignStoreAdPlanInFirestore(
-  storeId: number,
-  adMode: AdOwnerType,
-  adPlan: SubscriptionPlanId | null,
-  adPrice: number
-): Promise<StoreAdminRecord | null> {
-  if (!checkFirestoreWritable(storeId)) return null;
-  const sid = assertValidStoreId(storeId);
-  const path = `stores/${sid}`;
-  try {
-    const ref = doc(db, 'stores', String(sid));
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return null;
-    const raw = snap.data() as Record<string, unknown>;
-    const resolvedMode: AdOwnerType =
-      adMode === 'store' || adMode === 'developer' ? adMode : 'none';
-    const resolvedPlan = resolvedMode === 'store' ? adPlan || '3_months' : null;
-    const dates =
-      resolvedMode === 'store' && resolvedPlan
-        ? addMonthsFromNowIso(getPlanMonths(resolvedPlan))
-        : null;
-    const cleanAdPrice = resolvedMode === 'store' ? Math.max(0, Math.round(Number(adPrice) || 0)) : 0;
-    const subPrice = Math.max(0, Math.round(Number(raw.subscriptionPrice) || 0));
-    const now = new Date().toISOString();
-
-    await updateDoc(ref, {
-      adMode: resolvedMode,
-      adPlan: resolvedPlan,
-      adPrice: cleanAdPrice,
-      adStartAt: dates ? dates.start : null,
-      adEndAt: dates ? dates.end : null,
-      isAdPackageValid: resolvedMode === 'store' || resolvedMode === 'developer',
-      finalTotalPrice: subPrice + cleanAdPrice,
+        : clampString(blockReason || 'Dinonaktifkan sementara oleh Pengembang', 240),
       updatedAt: now,
     });
     const updatedSnap = await getDoc(ref);
@@ -1203,7 +1589,7 @@ export async function updateStoreBackgroundInFirestore(
   dataUrl: string,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const path = `stores/${sid}`;
   try {
@@ -1228,7 +1614,7 @@ export async function deleteStoreWithSubcollectionsFromFirestore(storeId: number
   try {
     await deleteDoc(doc(db, 'stores', String(sid)));
 
-    const subcollections = ['settings', 'products', 'orders', 'reviews', 'ads', 'activity'] as const;
+    const subcollections = ['settings', 'products', 'orders', 'reviews', 'activity'] as const;
     for (const sub of subcollections) {
       const colRef = collection(db, 'stores', String(sid), sub);
       const q = query(colRef, where('store_id', '==', sid));
@@ -1249,6 +1635,13 @@ export async function deleteStoreWithSubcollectionsFromFirestore(storeId: number
         await batch.commit();
       }
     }
+
+    const staffList = await listStoreStaffAccountsFromFirestore(sid).catch(() => []);
+    for (const st of staffList) {
+      if (st.storeId === sid) {
+        await deleteStoreStaffAccountInFirestore(st.id).catch(() => {});
+      }
+    }
   } catch (error) {
     handleOrFallback(error, OperationType.DELETE, rootPath);
   }
@@ -1256,46 +1649,13 @@ export async function deleteStoreWithSubcollectionsFromFirestore(storeId: number
 
 // --- CREDENTIAL VERIFIERS (/stores/{storeId}/settings/{settingId}) ---
 
-export async function createCredentialVerifierPayload(
-  userId: string,
-  plainPassword: string,
-  version = 1
-): Promise<SaltedCredentialVerifierPayload> {
-  const cleanUserId = clampString(userId, 80);
-  if (cleanUserId.length < 2 || !plainPassword) {
-    throw new Error('User ID minimal 2 karakter dan password wajib diisi.');
-  }
-  const randomBytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(randomBytes);
-  } else {
-    for (let i = 0; i < randomBytes.length; i += 1) {
-      randomBytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  const salt = Array.from(randomBytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  const algo: 'pbkdf2' | 'iter-fnv' =
-    typeof crypto !== 'undefined' && Boolean(crypto.subtle) ? 'pbkdf2' : 'iter-fnv';
-  const hash = await computeSaltedVerifierHash(plainPassword, salt, algo);
-
-  return {
-    userId: cleanUserId,
-    salt,
-    hash,
-    algo,
-    version: Math.max(1, Math.round(version)),
-  };
-}
-
 export async function writeStoreCredentialVerifierDoc(
   storeId: number,
   role: 'staff' | 'owner',
   verifier: SaltedCredentialVerifierPayload,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const settingId = role === 'owner' ? 'owner_auth' : 'staff_auth';
   const path = `stores/${sid}/settings/${settingId}`;
@@ -1335,7 +1695,7 @@ export async function syncStoreCredentialVerifierToFirestore(
   userId: string,
   plainPassword: string
 ): Promise<void> {
-  if (!checkFirestoreWritable(store.id, store)) return;
+  if (!checkFirestoreWritable(store.id)) return;
   const cleanUserId = clampString(userId, 80);
   if (cleanUserId.length < 2 || !plainPassword) return;
   const sid = assertValidStoreId(store.store_id ?? store.id);
@@ -1385,7 +1745,7 @@ export async function ensureCredentialVerifierSyncedInFirestore(
   userId: string,
   plainPassword: string
 ): Promise<void> {
-  if (!checkFirestoreWritable(store.id, store)) return;
+  if (!checkFirestoreWritable(store.id)) return;
   const cleanUserId = clampString(userId, 80);
   if (cleanUserId.length < 2 || !plainPassword) return;
   const sid = assertValidStoreId(store.store_id ?? store.id);
@@ -1402,7 +1762,9 @@ export async function ensureCredentialVerifierSyncedInFirestore(
 
 // --- PRODUCTS (/stores/{storeId}/products/{productId}) ---
 
-export async function fetchStoreProductsFromFirestore(storeId: number): Promise<ProductRecord[]> {
+export async function fetchStoreProductsFromFirestore(
+  storeId: number
+): Promise<ProductRecord[]> {
   if (!checkFirestoreWritable(storeId)) return [];
   const sid = assertValidStoreId(storeId);
   const path = `stores/${sid}/products`;
@@ -1423,7 +1785,7 @@ export async function upsertProductInFirestore(
   product: ProductRecord,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const pid = Number(product.id);
   if (!Number.isInteger(pid) || pid <= 0) return;
@@ -1447,7 +1809,7 @@ export async function updateProductInventoryInFirestore(
   product: ProductRecord,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const pid = Number(product.id);
   if (!Number.isInteger(pid) || pid <= 0) return;
@@ -1479,7 +1841,10 @@ export async function updateProductInventoryInFirestore(
   }
 }
 
-export async function deleteProductInFirestore(storeId: number, productId: number): Promise<void> {
+export async function deleteProductInFirestore(
+  storeId: number,
+  productId: number
+): Promise<void> {
   if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const pid = Number(productId);
@@ -1497,7 +1862,7 @@ export async function syncProductsBatchToFirestore(
   products: ProductRecord[],
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore) || products.length === 0) return;
+  if (!checkFirestoreWritable(storeId) || products.length === 0) return;
   const sid = assertValidStoreId(storeId);
   const path = `stores/${sid}/products`;
   try {
@@ -1565,7 +1930,7 @@ export async function createOrderInFirestore(
   order: SalesOrderRecord,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
   const payload = serializeOrderForFirestore(sid, order);
   const receiptId = String(payload.receiptNumber);
@@ -1590,9 +1955,9 @@ export async function markOrderPrintedInFirestore(
   orderFallback?: SalesOrderRecord,
   storeFallback?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, storeFallback)) return;
+  if (!checkFirestoreWritable(storeId)) return;
   const sid = assertValidStoreId(storeId);
-  const receiptId = sanitizeId(receiptNumber, 'SBA').slice(0, 64);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
   const path = `stores/${sid}/orders/${receiptId}`;
   const cleanPrinter = clampString(printerName || 'Struk Digital / Browser Print', 120);
   const cleanPrintedAt = ensureIsoTimestamp(printedAt);
@@ -1620,7 +1985,6 @@ export async function markOrderPrintedInFirestore(
 
     const existingData = snap.data() as Record<string, unknown>;
     if (existingData.status === 'printed') {
-      // Terminal state lock: printed orders stay printed
       return;
     }
 
@@ -1655,7 +2019,9 @@ export async function markOrderPrintedInFirestore(
   }
 }
 
-export async function fetchStoreOrdersFromFirestore(storeId: number): Promise<SalesOrderRecord[]> {
+export async function fetchStoreOrdersFromFirestore(
+  storeId: number
+): Promise<SalesOrderRecord[]> {
   if (!checkFirestoreWritable(storeId)) return [];
   const sid = assertValidStoreId(storeId);
   const path = `stores/${sid}/orders`;
@@ -1700,7 +2066,7 @@ export function subscribeSingleOrderInFirestore(
 ): Unsubscribe {
   if (!checkFirestoreWritable(storeId)) return () => {};
   const sid = assertValidStoreId(storeId);
-  const receiptId = sanitizeId(receiptNumber, 'SBA').slice(0, 64);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
   const path = `stores/${sid}/orders/${receiptId}`;
   return onSnapshot(
     doc(db, 'stores', String(sid), 'orders', receiptId),
@@ -1771,7 +2137,10 @@ export async function fetchStorePaymentSettingsFromFirestore(
   try {
     const snap = await getDoc(doc(db, 'stores', String(sid), 'settings', 'payment_config'));
     if (!snap.exists()) return null;
-    return deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>);
+    return deserializeStorePaymentSettingsFromFirestore(
+      sid,
+      snap.data() as Record<string, unknown>
+    );
   } catch (error) {
     handleOrFallback(error, OperationType.GET, path);
     return null;
@@ -1807,7 +2176,7 @@ export async function upsertStorePaymentSettingsInFirestore(
     updatedAt: ensureIsoTimestamp(settings.updatedAt || now),
   };
 
-  if (checkFirestoreWritable(sid, fallbackStore)) {
+  if (checkFirestoreWritable(sid)) {
     const path = `stores/${sid}/settings/payment_config`;
     try {
       await ensureStoreDocInFirestore(fallbackStore);
@@ -1834,7 +2203,9 @@ export function subscribeStorePaymentSettingsInFirestore(
         onChange(defaultStorePaymentSettingsClient(sid));
         return;
       }
-      onChange(deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>));
+      onChange(
+        deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>)
+      );
     },
     (error) => {
       logListenerError(error, OperationType.GET, path);
@@ -1848,7 +2219,7 @@ export async function saveProductReviewInFirestore(
   review: ProductReviewRecord,
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(review.store_id, fallbackStore)) return;
+  if (!checkFirestoreWritable(review.store_id)) return;
   const sid = assertValidStoreId(review.store_id);
   const docId = sanitizeId(review.id, 'rev');
   const path = `stores/${sid}/reviews/${docId}`;
@@ -1862,7 +2233,7 @@ export async function saveProductReviewInFirestore(
       kind: 'product_review',
       session_id: clampString(review.session_id, 128) || 'anon',
       rating: Math.min(5, Math.max(1, Math.round(Number(review.rating) || 5))),
-      customer_name: clampString(review.customer_name || 'Ayah/Bunda', 60) || 'Ayah/Bunda',
+      customer_name: clampString(review.customer_name || 'Konsumen', 60) || 'Konsumen',
       comment: clampString(review.comment || '', 400),
       created_at: ensureIsoTimestamp(review.created_at),
     };
@@ -1876,7 +2247,7 @@ export async function saveAppRatingInFirestore(
   input: { store_id: number; session_id: string; rating: 1 | 2 | 3 },
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(input.store_id, fallbackStore)) return;
+  if (!checkFirestoreWritable(input.store_id)) return;
   const sid = assertValidStoreId(input.store_id);
   const docId = sanitizeId(`app-${sid}-${input.session_id}`, 'app-rating');
   const path = `stores/${sid}/reviews/${docId}`;
@@ -1930,7 +2301,7 @@ export async function fetchStoreReviewsFromFirestore(
           product_id: typeof data.product_id === 'number' ? data.product_id : null,
           session_id: String(data.session_id || ''),
           rating: Math.min(5, Math.max(1, Number(data.rating) || 5)) as 1 | 2 | 3 | 4 | 5,
-          customer_name: typeof data.customer_name === 'string' ? data.customer_name : 'Ayah/Bunda',
+          customer_name: typeof data.customer_name === 'string' ? data.customer_name : 'Konsumen',
           comment: typeof data.comment === 'string' ? data.comment : '',
           created_at: ensureIsoTimestamp(data.created_at as string),
         });
@@ -1979,7 +2350,8 @@ export function subscribeStoreReviewsInFirestore(
             product_id: typeof data.product_id === 'number' ? data.product_id : null,
             session_id: String(data.session_id || ''),
             rating: Math.min(5, Math.max(1, Number(data.rating) || 5)) as 1 | 2 | 3 | 4 | 5,
-            customer_name: typeof data.customer_name === 'string' ? data.customer_name : 'Ayah/Bunda',
+            customer_name:
+              typeof data.customer_name === 'string' ? data.customer_name : 'Konsumen',
             comment: typeof data.comment === 'string' ? data.comment : '',
             created_at: ensureIsoTimestamp(data.created_at as string),
           });
@@ -1995,13 +2367,13 @@ export function subscribeStoreReviewsInFirestore(
   );
 }
 
-// --- STORE CONSUMER ACTIVITY & SEARCH ANALYTICS (/stores/{storeId}/activity/{activityId}) ---
+// --- STORE CONSUMER ACTIVITY (/stores/{storeId}/activity/{activityId}) ---
 
 export async function logStoreActivityInFirestore(
   storeId: number,
   input: {
     sessionId: string;
-    eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai';
+    eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view';
     productId?: number | null;
     productIds?: number[];
     queryText?: string;
@@ -2010,7 +2382,7 @@ export async function logStoreActivityInFirestore(
   },
   fallbackStore?: StorePublicInfo | null
 ): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore) || !input.sessionId) return;
+  if (!checkFirestoreWritable(storeId) || !input.sessionId) return;
   const sid = assertValidStoreId(storeId);
   const cleanSession = clampString(input.sessionId, 128) || 'anon';
   const docId =
@@ -2058,13 +2430,15 @@ export async function logStoreActivityInFirestore(
   }
 }
 
-function deserializeActivityDoc(sid: number, data: Record<string, unknown>): FirestoreStoreActivityDoc {
+function deserializeActivityDoc(
+  sid: number,
+  data: Record<string, unknown>
+): FirestoreStoreActivityDoc {
   const rawType = String(data.event_type || 'app_session_start');
   const eventType: FirestoreStoreActivityDoc['event_type'] =
     rawType === 'browse_category' ||
     rawType === 'search_product' ||
-    rawType === 'product_view' ||
-    rawType === 'compare_ai'
+    rawType === 'product_view'
       ? rawType
       : 'app_session_start';
   return {
@@ -2110,7 +2484,9 @@ export function subscribeStoreActivityInFirestore(
   return onSnapshot(
     q,
     (snap) => {
-      onChange(snap.docs.map((d) => deserializeActivityDoc(sid, d.data() as Record<string, unknown>)));
+      onChange(
+        snap.docs.map((d) => deserializeActivityDoc(sid, d.data() as Record<string, unknown>))
+      );
     },
     (error) => {
       logListenerError(error, OperationType.LIST, path);
@@ -2118,148 +2494,149 @@ export function subscribeStoreActivityInFirestore(
   );
 }
 
-// --- PAID ADS METADATA (/stores/{storeId}/ads/{adId} & /developer_ads/{adId}) ---
+// --- BUSINESS CATEGORIES (/business_categories/{categoryId}) ---
 
-function isAdExpiredIso(expiresAt?: string | null): boolean {
-  if (!expiresAt) return false;
-  const ts = Date.parse(expiresAt);
-  return !Number.isNaN(ts) && ts <= Date.now();
+function deserializeBusinessCategory(raw: Record<string, unknown>): BusinessCategoryRecord {
+  const name = String(raw.name || '').trim();
+  const slug = String(raw.slug || slugifyCategoryName(name));
+  return {
+    id: String(raw.id || `cat_${slug}`),
+    name,
+    slug,
+    isDefault: Boolean(raw.isDefault),
+    createdAt: ensureIsoTimestamp(raw.createdAt as string),
+    updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
+  };
 }
 
-export async function upsertStoreAdInFirestore(
-  storeId: number,
-  mediaKind: 'video' | 'banner',
-  record: AdVideoRecord | AdBannerRecord,
-  fallbackStore?: StorePublicInfo | null
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
-  const sid = assertValidStoreId(storeId);
-  const rawMediaUrl =
-    mediaKind === 'video'
-      ? (record as AdVideoRecord).videoUrl
-      : (record as AdBannerRecord).imageUrl;
-  const cleanUrl =
-    mediaKind === 'banner'
-      ? await fitBannerMediaUrlForFirestore(rawMediaUrl)
-      : clampString(rawMediaUrl, MAX_AD_MEDIA_URL_LENGTH);
-  if (!cleanUrl || cleanUrl.startsWith('blob:')) return;
-
-  const slot = Math.min(10, Math.max(1, Math.round(Number(record.slotNumber) || 1)));
-  const bKey = resolveRecordBrandKey(record);
-  const adId = sanitizeId(`store_${bKey}_${mediaKind}_${slot}`, `store-ad-${slot}`);
-  const path = `stores/${sid}/ads/${adId}`;
-
+export async function fetchBusinessCategoriesFromFirestore(): Promise<BusinessCategoryRecord[]> {
+  if (!isFirebaseConfigured) return [];
+  const path = 'business_categories';
   try {
-    await ensureStoreDocInFirestore(fallbackStore);
-    const ref = doc(db, 'stores', String(sid), 'ads', adId);
-    const snap = await getDoc(ref);
-    const existingCreatedAt = snap.exists()
-      ? String((snap.data() as Record<string, unknown>).createdAt || '')
-      : undefined;
+    const q = query(collection(db, 'business_categories'), where('slug', '!=', ''));
+    const snap = await getDocs(q);
+    const list = snap.docs
+      .map((d) => deserializeBusinessCategory(d.data() as Record<string, unknown>))
+      .filter((c) => Boolean(c.name));
+    if (list.length === 0) return DEFAULT_BUSINESS_CATEGORIES;
+    const map = new Map<string, BusinessCategoryRecord>();
+    for (const def of DEFAULT_BUSINESS_CATEGORIES) {
+      map.set(def.name.toLowerCase(), def);
+    }
+    for (const c of list) {
+      map.set(c.name.toLowerCase(), c);
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return DEFAULT_BUSINESS_CATEGORIES;
+  }
+}
 
-    await setDoc(ref, {
-      id: adId,
-      ownerType: 'store',
-      mediaKind,
-      store_id: sid,
-      slotNumber: slot,
-      mediaUrl: cleanUrl,
-      mimeType: clampString(record.mimeType || (mediaKind === 'video' ? 'video/mp4' : 'image/jpeg'), 64),
-      durationSeconds:
-        mediaKind === 'video'
-          ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
-          : 0,
-      fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
-      brandKey: clampString(bKey, 64),
-      brandName: clampString(record.brandName || '', 80),
-      packageMonths: Math.min(24, Math.max(1, Math.round(Number(record.packageMonths) || 3))),
-      expiresAt: record.expiresAt ? clampString(record.expiresAt, 64) : null,
-      createdAt: ensureIsoTimestamp(existingCreatedAt || record.createdAt),
-      updatedAt: ensureIsoTimestamp(record.updatedAt),
-    });
+export async function saveBusinessCategoryInFirestore(
+  nameInput: string
+): Promise<BusinessCategoryRecord> {
+  if (!isFirebaseConfigured) {
+    throw new Error('Firebase Firestore belum dikonfigurasi.');
+  }
+  const cleanName = clampString(nameInput, 80);
+  if (cleanName.length < 2) {
+    throw new Error('Nama kategori usaha minimal 2 karakter.');
+  }
+  const slug = slugifyCategoryName(cleanName);
+  const id = sanitizeId(`cat_${slug}`, 'cat');
+  const now = new Date().toISOString();
+  const payload: BusinessCategoryRecord = {
+    id,
+    name: cleanName,
+    slug,
+    isDefault: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const path = `business_categories/${id}`;
+  try {
+    await setDoc(doc(db, 'business_categories', id), payload);
+    return payload;
   } catch (error) {
     handleOrFallback(error, OperationType.WRITE, path);
+    throw error;
   }
 }
 
-export async function deleteStoreAdInFirestore(
-  storeId: number,
-  mediaKind: 'video' | 'banner',
-  slotNumber: number,
-  brandKey = 'default'
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId)) return;
-  const sid = assertValidStoreId(storeId);
-  const slot = Math.min(10, Math.max(1, Math.round(Number(slotNumber) || 1)));
-  const bKey = normalizeAdBrandKey(brandKey);
-  const adId = sanitizeId(`store_${bKey}_${mediaKind}_${slot}`, `store-ad-${slot}`);
-  const path = `stores/${sid}/ads/${adId}`;
+export async function deleteBusinessCategoryInFirestore(categoryId: string): Promise<void> {
+  if (!isFirebaseConfigured || !categoryId) return;
+  const cleanId = sanitizeId(categoryId, 'cat');
+  const path = `business_categories/${cleanId}`;
   try {
-    await deleteDoc(doc(db, 'stores', String(sid), 'ads', adId));
-    if (bKey === 'default') {
-      await deleteDoc(doc(db, 'stores', String(sid), 'ads', `store_${mediaKind}_${slot}`)).catch(
-        () => {}
-      );
-    }
+    await deleteDoc(doc(db, 'business_categories', cleanId));
   } catch (error) {
     handleOrFallback(error, OperationType.DELETE, path);
+    throw error;
   }
 }
 
-export async function upsertStoreAdBrandSettingsInFirestore(
-  storeId: number,
-  videos: AdVideoRecord[],
-  banners: AdBannerRecord[],
-  fallbackStore?: StorePublicInfo | null
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId, fallbackStore)) return;
-  await Promise.all([
-    ...videos.map((v) => upsertStoreAdInFirestore(storeId, 'video', v, fallbackStore)),
-    ...banners.map((b) => upsertStoreAdInFirestore(storeId, 'banner', b, fallbackStore)),
-  ]);
+export function subscribeBusinessCategoriesInFirestore(
+  onChange: (categories: BusinessCategoryRecord[]) => void
+): Unsubscribe {
+  if (!isFirebaseConfigured) return () => {};
+  const path = 'business_categories';
+  const q = query(collection(db, 'business_categories'), where('slug', '!=', ''));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => deserializeBusinessCategory(d.data() as Record<string, unknown>))
+        .filter((c) => Boolean(c.name));
+      const map = new Map<string, BusinessCategoryRecord>();
+      for (const def of DEFAULT_BUSINESS_CATEGORIES) {
+        map.set(def.name.toLowerCase(), def);
+      }
+      for (const c of list) {
+        map.set(c.name.toLowerCase(), c);
+      }
+      onChange(Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id')));
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, path);
+    }
+  );
 }
 
-export async function deleteStoreAdBrandInFirestore(
-  storeId: number,
-  brandKey: string,
-  videoSlots: number[],
-  bannerSlots: number[]
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId)) return;
-  const bKey = normalizeAdBrandKey(brandKey);
-  await Promise.all([
-    ...videoSlots.map((slot) => deleteStoreAdInFirestore(storeId, 'video', slot, bKey)),
-    ...bannerSlots.map((slot) => deleteStoreAdInFirestore(storeId, 'banner', slot, bKey)),
-  ]);
-}
+// --- TARGETED DEVELOPER ADS (/developer_ads/{adId}) ---
 
-function splitAdsDocs(
-  docs: Array<Record<string, unknown>>,
-  ownerType: 'store' | 'developer',
-  storeId: number | null
-): { videos: AdVideoRecord[]; banners: AdBannerRecord[] } {
+function splitAdsDocs(docs: Array<Record<string, unknown>>): {
+  videos: AdVideoRecord[];
+  banners: AdBannerRecord[];
+} {
   const videos: AdVideoRecord[] = [];
   const banners: AdBannerRecord[] = [];
 
   for (const data of docs) {
-    const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : null;
-    if (isAdExpiredIso(expiresAt)) continue;
     const brandName = typeof data.brandName === 'string' ? data.brandName : '';
     const brandKey = normalizeAdBrandKey(
       typeof data.brandKey === 'string' ? data.brandKey : undefined,
       brandName
     );
+    const targetStoreIds = Array.isArray(data.targetStoreIds)
+      ? data.targetStoreIds
+          .map((x) => Number(x))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+
     const base = {
       id: String(data.id || ''),
-      ownerType,
-      storeId,
+      ownerType: 'developer' as const,
+      storeId: null,
       slotNumber: Number(data.slotNumber) || 1,
       mimeType: String(data.mimeType || ''),
       fileSizeBytes: Number(data.fileSizeBytes) || 0,
       brandKey,
       brandName,
-      packageMonths: Number(data.packageMonths) || 3,
-      expiresAt,
+      targetCategory: typeof data.targetCategory === 'string' ? data.targetCategory : '',
+      targetProvince: typeof data.targetProvince === 'string' ? data.targetProvince : '',
+      targetCity: typeof data.targetCity === 'string' ? data.targetCity : '',
+      targetStoreIds,
       createdAt: ensureIsoTimestamp(data.createdAt as string),
       updatedAt: ensureIsoTimestamp(data.updatedAt as string),
     };
@@ -2277,54 +2654,20 @@ function splitAdsDocs(
     }
   }
 
-  videos.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber);
-  banners.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.slotNumber - b.slotNumber);
+  videos.sort((a, b) => a.slotNumber - b.slotNumber || a.updatedAt.localeCompare(b.updatedAt));
+  banners.sort((a, b) => a.slotNumber - b.slotNumber || a.updatedAt.localeCompare(b.updatedAt));
   return { videos, banners };
 }
 
-export async function fetchStoreAdsFromFirestore(
-  storeId: number
-): Promise<{ videos: AdVideoRecord[]; banners: AdBannerRecord[] }> {
-  if (!checkFirestoreWritable(storeId)) return { videos: [], banners: [] };
-  const sid = assertValidStoreId(storeId);
-  const path = `stores/${sid}/ads`;
-  try {
-    const q = query(collection(db, 'stores', String(sid), 'ads'), where('store_id', '==', sid));
-    const snap = await getDocs(q);
-    return splitAdsDocs(
-      snap.docs.map((d) => d.data() as Record<string, unknown>),
-      'store',
-      sid
-    );
-  } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
-    return { videos: [], banners: [] };
-  }
-}
-
-export function subscribeStoreAdsInFirestore(
-  storeId: number,
-  onChange: (payload: { videos: AdVideoRecord[]; banners: AdBannerRecord[] }) => void
-): Unsubscribe {
-  if (!checkFirestoreWritable(storeId)) return () => {};
-  const sid = assertValidStoreId(storeId);
-  const path = `stores/${sid}/ads`;
-  const q = query(collection(db, 'stores', String(sid), 'ads'), where('store_id', '==', sid));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onChange(
-        splitAdsDocs(
-          snap.docs.map((d) => d.data() as Record<string, unknown>),
-          'store',
-          sid
-        )
-      );
-    },
-    (error) => {
-      logListenerError(error, OperationType.LIST, path);
-    }
-  );
+function normalizeTargetStoreIdsForFirestore(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((x) => Number(x))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  ).slice(0, 50);
 }
 
 export async function upsertDeveloperAdInFirestore(
@@ -2342,7 +2685,10 @@ export async function upsertDeveloperAdInFirestore(
       : clampString(rawMediaUrl, MAX_AD_MEDIA_URL_LENGTH);
   if (!cleanUrl || cleanUrl.startsWith('blob:')) return;
 
-  const slot = Math.min(10, Math.max(1, Math.round(Number(record.slotNumber) || 1)));
+  const slot = Math.min(
+    MAX_DEVELOPER_AD_SLOTS,
+    Math.max(1, Math.round(Number(record.slotNumber) || 1))
+  );
   const bKey = resolveRecordBrandKey(record);
   const adId = sanitizeId(`dev_${bKey}_${mediaKind}_${slot}`, `dev-ad-${slot}`);
   const path = `developer_ads/${adId}`;
@@ -2360,21 +2706,65 @@ export async function upsertDeveloperAdInFirestore(
       mediaKind,
       slotNumber: slot,
       mediaUrl: cleanUrl,
-      mimeType: clampString(record.mimeType || (mediaKind === 'video' ? 'video/mp4' : 'image/jpeg'), 64),
+      mimeType: clampString(
+        record.mimeType || (mediaKind === 'video' ? 'video/mp4' : 'image/jpeg'),
+        64
+      ),
       durationSeconds:
         mediaKind === 'video'
           ? Math.min(185, Math.max(0, Number((record as AdVideoRecord).durationSeconds) || 0))
           : 0,
-      fileSizeBytes: Math.min(104_857_600, Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))),
+      fileSizeBytes: Math.min(
+        104_857_600,
+        Math.max(0, Math.round(Number(record.fileSizeBytes) || 0))
+      ),
       brandKey: clampString(bKey, 64),
       brandName: clampString(record.brandName || '', 80),
-      packageMonths: Math.min(24, Math.max(1, Math.round(Number(record.packageMonths) || 3))),
-      expiresAt: record.expiresAt ? clampString(record.expiresAt, 64) : null,
+      targetCategory: clampString(record.targetCategory || '', 100),
+      targetProvince: clampString(record.targetProvince || '', 100),
+      targetCity: clampString(record.targetCity || '', 100),
+      targetStoreIds: normalizeTargetStoreIdsForFirestore(record.targetStoreIds),
       createdAt: ensureIsoTimestamp(existingCreatedAt || record.createdAt),
       updatedAt: ensureIsoTimestamp(record.updatedAt),
     });
   } catch (error) {
     handleOrFallback(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateDeveloperAdTargetingInFirestore(
+  mediaKind: 'video' | 'banner',
+  slotNumber: number,
+  brandKey: string,
+  targeting: {
+    brandName?: string;
+    targetCategory?: string;
+    targetProvince?: string;
+    targetCity?: string;
+    targetStoreIds?: number[];
+  }
+): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const slot = Math.min(MAX_DEVELOPER_AD_SLOTS, Math.max(1, Math.round(Number(slotNumber) || 1)));
+  const bKey = normalizeAdBrandKey(brandKey);
+  const adId = sanitizeId(`dev_${bKey}_${mediaKind}_${slot}`, `dev-ad-${slot}`);
+  const path = `developer_ads/${adId}`;
+  try {
+    const ref = doc(db, 'developer_ads', adId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      ...(targeting.brandName !== undefined
+        ? { brandName: clampString(targeting.brandName, 80) }
+        : {}),
+      targetCategory: clampString(targeting.targetCategory || '', 100),
+      targetProvince: clampString(targeting.targetProvince || '', 100),
+      targetCity: clampString(targeting.targetCity || '', 100),
+      targetStoreIds: normalizeTargetStoreIdsForFirestore(targeting.targetStoreIds),
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2384,7 +2774,10 @@ export async function deleteDeveloperAdInFirestore(
   brandKey = 'default'
 ): Promise<void> {
   if (!isFirebaseConfigured) return;
-  const slot = Math.min(10, Math.max(1, Math.round(Number(slotNumber) || 1)));
+  const slot = Math.min(
+    MAX_DEVELOPER_AD_SLOTS,
+    Math.max(1, Math.round(Number(slotNumber) || 1))
+  );
   const bKey = normalizeAdBrandKey(brandKey);
   const adId = sanitizeId(`dev_${bKey}_${mediaKind}_${slot}`, `dev-ad-${slot}`);
   const path = `developer_ads/${adId}`;
@@ -2431,11 +2824,7 @@ export async function fetchDeveloperAdsFromFirestore(): Promise<{
   try {
     const q = query(collection(db, 'developer_ads'), where('ownerType', '==', 'developer'));
     const snap = await getDocs(q);
-    return splitAdsDocs(
-      snap.docs.map((d) => d.data() as Record<string, unknown>),
-      'developer',
-      null
-    );
+    return splitAdsDocs(snap.docs.map((d) => d.data() as Record<string, unknown>));
   } catch (error) {
     handleOrFallback(error, OperationType.LIST, path);
     return { videos: [], banners: [] };
@@ -2451,13 +2840,7 @@ export function subscribeDeveloperAdsInFirestore(
   return onSnapshot(
     q,
     (snap) => {
-      onChange(
-        splitAdsDocs(
-          snap.docs.map((d) => d.data() as Record<string, unknown>),
-          'developer',
-          null
-        )
-      );
+      onChange(splitAdsDocs(snap.docs.map((d) => d.data() as Record<string, unknown>)));
     },
     (error) => {
       logListenerError(error, OperationType.LIST, path);
@@ -2561,895 +2944,250 @@ export async function upsertAppVersionInfoInFirestore(
   }
 }
 
-// --- GLOBAL PRICING & DISCOUNT CONFIG (/app_config/pricing_config) ---
+// --- SERVICE FEE CONFIG & BILLING SETTLEMENTS ---
 
-function normalizePricingConfig(raw?: Record<string, unknown> | null): PricingConfigRecord {
-  if (!raw) return DEFAULT_PRICING_CONFIG;
-  const parsePrice = (v: unknown, fallback: number) => {
-    const n = Math.round(Number(v));
-    return Number.isFinite(n) && n >= 0 ? Math.min(1_000_000_000, n) : fallback;
-  };
-  const parseDiscountType = (v: unknown): DiscountType =>
-    v === 'percent' || v === 'nominal' ? v : 'none';
-
-  const storePlans = {
-    '3_months': parsePrice(raw.store_plan_3, DEFAULT_PRICING_CONFIG.storePlans['3_months']),
-    '6_months': parsePrice(raw.store_plan_6, DEFAULT_PRICING_CONFIG.storePlans['6_months']),
-    '12_months': parsePrice(raw.store_plan_12, DEFAULT_PRICING_CONFIG.storePlans['12_months']),
-  };
-  const adPlans = {
-    '3_months': parsePrice(raw.ad_plan_3, DEFAULT_PRICING_CONFIG.adPlans['3_months']),
-    '6_months': parsePrice(raw.ad_plan_6, DEFAULT_PRICING_CONFIG.adPlans['6_months']),
-    '12_months': parsePrice(raw.ad_plan_12, DEFAULT_PRICING_CONFIG.adPlans['12_months']),
-  };
-
-  const parsePackageMap = (
-    rawMap: unknown,
-    defaults: Array<{ id: SubscriptionPlanId; label: string }>,
-    fallbackPrices: Record<SubscriptionPlanId, number>
-  ): Partial<Record<SubscriptionPlanId, PlanPackageConfig>> | undefined => {
-    if (!rawMap || typeof rawMap !== 'object') return undefined;
-    const obj = rawMap as Record<string, unknown>;
-    const out: Partial<Record<SubscriptionPlanId, PlanPackageConfig>> = {};
-    for (const def of defaults) {
-      const entry = obj[def.id];
-      if (!entry || typeof entry !== 'object') continue;
-      const item = entry as Record<string, unknown>;
-      const rawName = String(item.name || '').trim().slice(0, 80);
-      const dType: PlanDiscountType = item.discount_type === 'nominal' ? 'nominal' : 'percent';
-      const rawVal = parsePrice(item.discount_value, 0);
-      out[def.id] = {
-        name: rawName || def.label,
-        price: parsePrice(item.price, fallbackPrices[def.id]),
-        discountEnabled: Boolean(item.discount_enabled),
-        discountType: dType,
-        discountValue: dType === 'percent' ? Math.min(100, rawVal) : rawVal,
-      };
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
-  };
-
-  return ensureCompletePricingConfig({
-    storePlans,
-    adPlans,
-    storePlanPackages: parsePackageMap(raw.store_plan_details, SUBSCRIPTION_PLANS, storePlans) as PricingConfigRecord['storePlanPackages'],
-    adPlanPackages: parsePackageMap(raw.ad_plan_details, AD_SUBSCRIPTION_PLANS, adPlans) as PricingConfigRecord['adPlanPackages'],
-    storeDiscountType: parseDiscountType(raw.store_discount_type),
-    storeDiscountValue: parsePrice(raw.store_discount_value, 0),
-    adDiscountType: parseDiscountType(raw.ad_discount_type),
-    adDiscountValue: parsePrice(raw.ad_discount_value, 0),
-    updatedAt: ensureIsoTimestamp(raw.updated_at as string),
-  });
-}
-
-export async function fetchPricingConfigFromFirestore(): Promise<PricingConfigRecord | null> {
+export async function fetchServiceFeeConfigFromFirestore(): Promise<ServiceFeeConfig | null> {
   if (!isFirebaseConfigured) return null;
-  const path = 'app_config/pricing_config';
+  const path = 'app_config/service_fee_config';
   try {
-    const snap = await getDoc(doc(db, 'app_config', 'pricing_config'));
+    const snap = await getDoc(doc(db, 'app_config', 'service_fee_config'));
     if (!snap.exists()) return null;
-    return normalizePricingConfig(snap.data() as Record<string, unknown>);
+    const raw = snap.data() as Record<string, unknown>;
+    return normalizeServiceFeeConfig({
+      totalFee: Number(raw.totalFee),
+      developerShare: Number(raw.developerShare),
+      storeShare: Number(raw.storeShare),
+      maxLateDays: Number(raw.maxLateDays),
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+    });
   } catch (error) {
     handleOrFallback(error, OperationType.GET, path);
     return null;
   }
 }
 
-export async function upsertPricingConfigInFirestore(
-  config: PricingConfigRecord
-): Promise<PricingConfigRecord> {
+export function subscribeServiceFeeConfigInFirestore(
+  onUpdate: (config: ServiceFeeConfig) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured) return null;
+  const path = 'app_config/service_fee_config';
+  return onSnapshot(
+    doc(db, 'app_config', 'service_fee_config'),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(normalizeServiceFeeConfig());
+        return;
+      }
+      const raw = snap.data() as Record<string, unknown>;
+      onUpdate(
+        normalizeServiceFeeConfig({
+          totalFee: Number(raw.totalFee),
+          developerShare: Number(raw.developerShare),
+          storeShare: Number(raw.storeShare),
+          maxLateDays: Number(raw.maxLateDays),
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+        })
+      );
+    },
+    (error) => {
+      handleOrFallback(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function upsertServiceFeeConfigInFirestore(
+  input: Partial<ServiceFeeConfig>
+): Promise<ServiceFeeConfig> {
   if (!isFirebaseConfigured) {
     throw new Error('Firebase Firestore belum dikonfigurasi.');
   }
-  const normalized = ensureCompletePricingConfig(config);
-  const now = new Date().toISOString();
-
-  const serializePkg = (pkg: PlanPackageConfig, fallbackName: string) => {
-    const price = Math.min(1_000_000_000, Math.max(0, Math.round(Number(pkg.price) || 0)));
-    const discountType: PlanDiscountType = pkg.discountType === 'nominal' ? 'nominal' : 'percent';
-    const rawVal = Math.max(0, Math.round(Number(pkg.discountValue) || 0));
-    const discountValue =
-      discountType === 'percent' ? Math.min(100, rawVal) : Math.min(1_000_000_000, rawVal);
-    return {
-      name: String(pkg.name || '').trim().slice(0, 80) || fallbackName,
-      price,
-      discount_enabled: Boolean(pkg.discountEnabled),
-      discount_type: discountType,
-      discount_value: discountValue,
-    };
-  };
-
-  const storeDetails = {
-    '3_months': serializePkg(normalized.storePlanPackages!['3_months'], SUBSCRIPTION_PLANS[0].label),
-    '6_months': serializePkg(normalized.storePlanPackages!['6_months'], SUBSCRIPTION_PLANS[1].label),
-    '12_months': serializePkg(normalized.storePlanPackages!['12_months'], SUBSCRIPTION_PLANS[2].label),
-  };
-  const adDetails = {
-    '3_months': serializePkg(normalized.adPlanPackages!['3_months'], AD_SUBSCRIPTION_PLANS[0].label),
-    '6_months': serializePkg(normalized.adPlanPackages!['6_months'], AD_SUBSCRIPTION_PLANS[1].label),
-    '12_months': serializePkg(normalized.adPlanPackages!['12_months'], AD_SUBSCRIPTION_PLANS[2].label),
-  };
-
-  const payload = {
-    store_plan_3: storeDetails['3_months'].price,
-    store_plan_6: storeDetails['6_months'].price,
-    store_plan_12: storeDetails['12_months'].price,
-    ad_plan_3: adDetails['3_months'].price,
-    ad_plan_6: adDetails['6_months'].price,
-    ad_plan_12: adDetails['12_months'].price,
-    store_plan_details: storeDetails,
-    ad_plan_details: adDetails,
-    store_discount_type: 'none' as const,
-    store_discount_value: 0,
-    ad_discount_type: 'none' as const,
-    ad_discount_value: 0,
-    updated_at: now,
-  };
-
-  const path = 'app_config/pricing_config';
+  const normalized = normalizeServiceFeeConfig({
+    ...input,
+    updatedAt: new Date().toISOString(),
+  });
+  const path = 'app_config/service_fee_config';
   try {
-    await setDoc(doc(db, 'app_config', 'pricing_config'), payload);
-    return normalizePricingConfig(payload);
+    await setDoc(doc(db, 'app_config', 'service_fee_config'), normalized);
+    return normalized;
   } catch (error) {
     handleOrFallback(error, OperationType.WRITE, path);
     throw error;
   }
 }
 
-export function subscribePricingConfigInFirestore(
-  onChange: (config: PricingConfigRecord) => void
-): Unsubscribe {
-  if (!isFirebaseConfigured) return () => {};
-  const path = 'app_config/pricing_config';
-  return onSnapshot(
-    doc(db, 'app_config', 'pricing_config'),
-    (snap) => {
-      if (!snap.exists()) return;
-      onChange(normalizePricingConfig(snap.data() as Record<string, unknown>));
-    },
-    (error) => {
-      logListenerError(error, OperationType.GET, path);
-    }
-  );
-}
-
-// --- SALES ACCOUNTS (/sales_accounts/{salesId}) ---
-
-export function getSalesAccountDocId(userId: string): string {
-  const clean = String(userId || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_');
-  return sanitizeId(`sales_${clean}`, 'sales').slice(0, 128);
-}
-
-function deserializeSalesAccount(raw: Record<string, unknown>): SalesAccountRecord {
+function deserializeBillingSettlement(
+  docId: string,
+  raw: Record<string, unknown>
+): BillingSettlementRecord {
+  const status: BillingSettlementStatus =
+    raw.status === 'paid' || raw.status === 'pending_verification' ? raw.status : 'unpaid';
   return {
-    id: String(raw.id || ''),
-    userId: String(raw.user_id || ''),
-    name: String(raw.name || ''),
-    region: String(raw.region || ''),
-    isActive: Boolean(raw.is_active),
-    createdAt: ensureIsoTimestamp(raw.created_at as string),
-    updatedAt: ensureIsoTimestamp(raw.updated_at as string),
+    id: String(raw.id || docId),
+    rootStoreId: Math.max(1, Math.round(Number(raw.rootStoreId) || 1)),
+    storeId: Math.max(1, Math.round(Number(raw.storeId) || Number(raw.rootStoreId) || 1)),
+    status,
+    settledUntilAt: typeof raw.settledUntilAt === 'string' ? raw.settledUntilAt : '',
+    lastOrderCount: Math.max(0, Math.round(Number(raw.lastOrderCount) || 0)),
+    lastTotalFee: Math.max(0, Math.round(Number(raw.lastTotalFee) || 0)),
+    lastDeveloperShare: Math.max(0, Math.round(Number(raw.lastDeveloperShare) || 0)),
+    lastStoreShare: Math.max(0, Math.round(Number(raw.lastStoreShare) || 0)),
+    ownerNote: typeof raw.ownerNote === 'string' ? raw.ownerNote : '',
+    confirmedAt: typeof raw.confirmedAt === 'string' ? raw.confirmedAt : null,
+    verifiedAt: typeof raw.verifiedAt === 'string' ? raw.verifiedAt : null,
+    updatedAt: ensureIsoTimestamp(typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined),
   };
 }
 
-function extractSalesVerifier(raw: Record<string, unknown>): SaltedCredentialVerifierPayload {
-  return {
-    userId: String(raw.user_id || ''),
-    salt: String(raw.salt || ''),
-    hash: String(raw.hash || ''),
-    algo: raw.algo === 'iter-fnv' ? 'iter-fnv' : 'pbkdf2',
-    version: Math.max(1, Math.round(Number(raw.version) || 1)),
-  };
-}
-
-export async function listSalesAccountsFromFirestore(): Promise<SalesAccountRecord[]> {
-  if (!isFirebaseConfigured) return [];
-  const path = 'sales_accounts';
-  try {
-    const q = query(collection(db, 'sales_accounts'), where('is_active', 'in', [true, false]));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => deserializeSalesAccount(d.data() as Record<string, unknown>))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
-    return [];
-  }
-}
-
-export function subscribeSalesAccountsInFirestore(
-  onChange: (accounts: SalesAccountRecord[]) => void
-): Unsubscribe {
-  if (!isFirebaseConfigured) return () => {};
-  const path = 'sales_accounts';
-  const q = query(collection(db, 'sales_accounts'), where('is_active', 'in', [true, false]));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => deserializeSalesAccount(d.data() as Record<string, unknown>))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onChange(list);
-    },
-    (error) => {
-      logListenerError(error, OperationType.LIST, path);
-    }
-  );
-}
-
-export function subscribeSalesAccountByIdInFirestore(
-  salesId: string,
-  onChange: (account: SalesAccountRecord | null) => void
-): Unsubscribe {
-  if (!isFirebaseConfigured || !salesId) return () => {};
-  const cleanId = sanitizeId(salesId, 'sales');
-  const path = `sales_accounts/${cleanId}`;
-  return onSnapshot(
-    doc(db, 'sales_accounts', cleanId),
-    (snap) => {
-      onChange(snap.exists() ? deserializeSalesAccount(snap.data() as Record<string, unknown>) : null);
-    },
-    (error) => {
-      logListenerError(error, OperationType.GET, path);
-    }
-  );
-}
-
-export async function fetchSalesAccountWithVerifierFromFirestore(
-  userIdInput: string
-): Promise<{
-  account: SalesAccountRecord;
-  verifier: SaltedCredentialVerifierPayload;
-} | null> {
+export async function fetchBillingSettlementFromFirestore(
+  rootStoreId: number
+): Promise<BillingSettlementRecord | null> {
   if (!isFirebaseConfigured) return null;
-  const cleanUser = userIdInput.trim();
-  const normalizedTarget = cleanUser.toLowerCase();
-  if (normalizedTarget.length < 2) return null;
-
-  const docId = getSalesAccountDocId(cleanUser);
-  const path = `sales_accounts/${docId}`;
+  const rid = assertValidStoreId(rootStoreId);
+  const id = `root_${rid}`;
+  const path = `billing_settlements/${id}`;
   try {
-    const directSnap = await getDoc(doc(db, 'sales_accounts', docId));
-    if (directSnap.exists()) {
-      const data = directSnap.data() as Record<string, unknown>;
-      if (String(data.user_id || '').trim().toLowerCase() === normalizedTarget) {
-        return {
-          account: deserializeSalesAccount(data),
-          verifier: extractSalesVerifier(data),
-        };
-      }
-    }
-
-    const q = query(collection(db, 'sales_accounts'), where('is_active', 'in', [true, false]));
-    const snap = await getDocs(q);
-    for (const d of snap.docs) {
-      const data = d.data() as Record<string, unknown>;
-      if (String(data.user_id || '').trim().toLowerCase() === normalizedTarget) {
-        return {
-          account: deserializeSalesAccount(data),
-          verifier: extractSalesVerifier(data),
-        };
-      }
-    }
-    return null;
+    const snap = await getDoc(doc(db, 'billing_settlements', id));
+    if (!snap.exists()) return null;
+    return deserializeBillingSettlement(id, snap.data() as Record<string, unknown>);
   } catch (error) {
     handleOrFallback(error, OperationType.GET, path);
     return null;
   }
 }
 
-export async function createSalesAccountInFirestore(input: {
-  userId: string;
-  password: string;
-  name: string;
-  region: string;
-}): Promise<SalesAccountRecord> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-  const cleanUserId = clampString(input.userId, 80);
-  const cleanName = clampString(input.name, 120);
-  const cleanRegion = clampString(input.region, 120);
-  const cleanPass = String(input.password || '').trim();
-  const lowerUid = cleanUserId.toLowerCase();
-
-  if (cleanUserId.length < 2) {
-    throw new Error('User ID Sales minimal 2 karakter.');
-  }
-  if (lowerUid === '280308' || lowerUid === 'trial account') {
-    throw new Error(`User ID "${cleanUserId}" dicadangkan sistem dan tidak dapat digunakan.`);
-  }
-  if (cleanPass.length < 4) {
-    throw new Error('Password Sales minimal 4 karakter.');
-  }
-  if (!cleanName || !cleanRegion) {
-    throw new Error('Nama Sales dan Wilayah tugas wajib diisi.');
-  }
-
-  const existingSales = await fetchSalesAccountWithVerifierFromFirestore(cleanUserId);
-  if (existingSales) {
-    throw new Error(`User ID Sales "${cleanUserId}" sudah terdaftar.`);
-  }
-
-  const storeConflict = await findStoreByLoginUserIdInFirestore(cleanUserId);
-  if (storeConflict) {
-    throw new Error(`User ID "${cleanUserId}" sudah digunakan oleh akun toko.`);
-  }
-
-  const salesId = getSalesAccountDocId(cleanUserId);
+export async function listAllBillingSettlementsFromFirestore(): Promise<BillingSettlementRecord[]> {
+  if (!isFirebaseConfigured) return [];
+  const path = 'billing_settlements';
   try {
-    const collisionSnap = await getDoc(doc(db, 'sales_accounts', salesId));
-    if (collisionSnap.exists()) {
-      throw new Error(
-        `User ID Sales "${cleanUserId}" sudah terdaftar atau terlalu mirip dengan akun Sales lain.`
+    const q = query(collection(db, 'billing_settlements'), where('rootStoreId', '>', 0));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) =>
+      deserializeBillingSettlement(d.id, d.data() as Record<string, unknown>)
+    );
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export function subscribeBillingSettlementInFirestore(
+  rootStoreId: number,
+  onUpdate: (settlement: BillingSettlementRecord | null) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured) return null;
+  const rid = assertValidStoreId(rootStoreId);
+  const id = `root_${rid}`;
+  const path = `billing_settlements/${id}`;
+  return onSnapshot(
+    doc(db, 'billing_settlements', id),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(deserializeBillingSettlement(id, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      handleOrFallback(error, OperationType.GET, path);
+    }
+  );
+}
+
+export function subscribeAllBillingSettlementsInFirestore(
+  onUpdate: (settlements: BillingSettlementRecord[]) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured) return null;
+  const path = 'billing_settlements';
+  const q = query(collection(db, 'billing_settlements'), where('rootStoreId', '>', 0));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        deserializeBillingSettlement(d.id, d.data() as Record<string, unknown>)
       );
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('sudah terdaftar')) {
-      throw err;
-    }
-    handleOrFallback(err, OperationType.GET, `sales_accounts/${salesId}`);
-  }
-  const verifier = await createCredentialVerifierPayload(cleanUserId, cleanPass, 1);
-  const now = new Date().toISOString();
-  const payload = {
-    id: salesId,
-    user_id: cleanUserId,
-    name: cleanName,
-    region: cleanRegion,
-    is_active: true,
-    salt: verifier.salt,
-    hash: verifier.hash,
-    algo: verifier.algo,
-    version: verifier.version,
-    created_at: now,
-    updated_at: now,
-  };
-
-  const path = `sales_accounts/${salesId}`;
-  try {
-    await setDoc(doc(db, 'sales_accounts', salesId), payload);
-    return deserializeSalesAccount(payload);
-  } catch (error) {
-    handleOrFallback(error, OperationType.CREATE, path);
-    throw error;
-  }
-}
-
-export async function updateSalesAccountStatusInFirestore(
-  salesId: string,
-  isActive: boolean
-): Promise<void> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-  const cleanId = sanitizeId(salesId, 'sales');
-  const path = `sales_accounts/${cleanId}`;
-  try {
-    await updateDoc(doc(db, 'sales_accounts', cleanId), {
-      is_active: Boolean(isActive),
-      updated_at: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-export async function updateSalesAccountPasswordInFirestore(
-  salesId: string,
-  userId: string,
-  newPassword: string
-): Promise<void> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-  const cleanPass = String(newPassword || '').trim();
-  if (cleanPass.length < 4) {
-    throw new Error('Password Sales baru minimal 4 karakter.');
-  }
-  const cleanId = sanitizeId(salesId, 'sales');
-  const path = `sales_accounts/${cleanId}`;
-  try {
-    const ref = doc(db, 'sales_accounts', cleanId);
-    const snap = await getDoc(ref);
-    const prevVersion = snap.exists()
-      ? Number((snap.data() as Record<string, unknown>).version) || 1
-      : 1;
-    const verifier = await createCredentialVerifierPayload(userId, cleanPass, prevVersion + 1);
-    await updateDoc(ref, {
-      salt: verifier.salt,
-      hash: verifier.hash,
-      algo: verifier.algo,
-      version: verifier.version,
-      updated_at: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-// --- STORE REGISTRATION REQUESTS (/store_requests/{requestId}) ---
-
-function parseVerifierMap(raw: unknown): SaltedCredentialVerifierPayload {
-  const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
-    userId: String(m.userId || ''),
-    salt: String(m.salt || ''),
-    hash: String(m.hash || ''),
-    algo: m.algo === 'iter-fnv' ? 'iter-fnv' : 'pbkdf2',
-    version: Math.max(1, Math.round(Number(m.version) || 1)),
-  };
-}
-
-function deserializeStoreRequest(raw: Record<string, unknown>): StoreRegistrationRequestRecord {
-  const statusRaw = String(raw.status || 'pending');
-  const status: StoreRequestStatus =
-    statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
-  const subPlanRaw = String(raw.subscription_plan || '3_months');
-  const subscriptionPlan: SubscriptionPlanId =
-    subPlanRaw === '6_months' || subPlanRaw === '12_months' ? subPlanRaw : '3_months';
-  const adModeRaw = String(raw.ad_mode || 'none');
-  const adMode: AdOwnerType =
-    adModeRaw === 'store' || adModeRaw === 'developer' ? adModeRaw : 'none';
-  const adPlanRaw = raw.ad_plan ? String(raw.ad_plan) : null;
-  const adPlan: SubscriptionPlanId | null =
-    adPlanRaw === '3_months' || adPlanRaw === '6_months' || adPlanRaw === '12_months'
-      ? adPlanRaw
-      : null;
-  const discountTypeRaw = String(raw.discount_type || 'none');
-  const discountType: DiscountType =
-    discountTypeRaw === 'percent' || discountTypeRaw === 'nominal' ? discountTypeRaw : 'none';
-
-  return {
-    id: String(raw.id || ''),
-    status,
-    isActive: Boolean(raw.is_active),
-    createdBySalesId: String(raw.created_by_sales_id || ''),
-    createdBySalesName: String(raw.created_by_sales_name || ''),
-    createdBySalesRegion: String(raw.created_by_sales_region || ''),
-    storeName: String(raw.store_name || ''),
-    staffUserId: String(raw.staff_user_id || ''),
-    ownerUserId: String(raw.owner_user_id || ''),
-    staffAuthVerifier: parseVerifierMap(raw.staff_auth_verifier),
-    ownerAuthVerifier: parseVerifierMap(raw.owner_auth_verifier),
-    subscriptionPlan,
-    subscriptionBasePrice: Math.max(0, Math.round(Number(raw.subscription_base_price) || 0)),
-    subscriptionPrice: Math.max(0, Math.round(Number(raw.subscription_price) || 0)),
-    adMode,
-    adPlan,
-    adBasePrice: Math.max(0, Math.round(Number(raw.ad_base_price) || 0)),
-    adPrice: Math.max(0, Math.round(Number(raw.ad_price) || 0)),
-    discountType,
-    discountValue: Math.max(0, Math.round(Number(raw.discount_value) || 0)),
-    finalTotalPrice: Math.max(0, Math.round(Number(raw.final_total_price) || 0)),
-    paymentNote: String(raw.payment_note || ''),
-    paymentProofUrl: String(raw.payment_proof_url || ''),
-    rejectionReason: String(raw.rejection_reason || ''),
-    approvedStoreId:
-      typeof raw.approved_store_id === 'number' && raw.approved_store_id > 0
-        ? raw.approved_store_id
-        : null,
-    reviewedBy: String(raw.reviewed_by || ''),
-    createdAt: ensureIsoTimestamp(raw.created_at as string),
-    updatedAt: ensureIsoTimestamp(raw.updated_at as string),
-    reviewedAt: typeof raw.reviewed_at === 'string' ? raw.reviewed_at : null,
-  };
-}
-
-export async function listStoreRequestsFromFirestore(): Promise<StoreRegistrationRequestRecord[]> {
-  if (!isFirebaseConfigured) return [];
-  const path = 'store_requests';
-  try {
-    const q = query(
-      collection(db, 'store_requests'),
-      where('status', 'in', ['pending', 'approved', 'rejected'])
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => deserializeStoreRequest(d.data() as Record<string, unknown>))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
-    return [];
-  }
-}
-
-export async function listSalesStoreRequestsFromFirestore(
-  salesUserId: string
-): Promise<StoreRegistrationRequestRecord[]> {
-  if (!isFirebaseConfigured) return [];
-  const cleanSales = salesUserId.trim();
-  if (!cleanSales) return [];
-  const path = 'store_requests';
-  try {
-    const q = query(
-      collection(db, 'store_requests'),
-      where('created_by_sales_id', '==', cleanSales)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => deserializeStoreRequest(d.data() as Record<string, unknown>))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
-    return [];
-  }
-}
-
-export function subscribeAllStoreRequestsInFirestore(
-  onChange: (requests: StoreRegistrationRequestRecord[]) => void
-): Unsubscribe {
-  if (!isFirebaseConfigured) return () => {};
-  const path = 'store_requests';
-  const q = query(
-    collection(db, 'store_requests'),
-    where('status', 'in', ['pending', 'approved', 'rejected'])
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => deserializeStoreRequest(d.data() as Record<string, unknown>))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onChange(list);
+      onUpdate(list);
     },
     (error) => {
-      logListenerError(error, OperationType.LIST, path);
+      handleOrFallback(error, OperationType.LIST, path);
     }
   );
 }
 
-export function subscribeSalesStoreRequestsInFirestore(
-  salesUserId: string,
-  onChange: (requests: StoreRegistrationRequestRecord[]) => void
-): Unsubscribe {
-  if (!isFirebaseConfigured || !salesUserId.trim()) return () => {};
-  const path = 'store_requests';
-  const q = query(
-    collection(db, 'store_requests'),
-    where('created_by_sales_id', '==', salesUserId.trim())
+export async function upsertBillingSettlementInFirestore(
+  record: BillingSettlementRecord
+): Promise<BillingSettlementRecord> {
+  if (!isFirebaseConfigured) return record;
+  const rid = assertValidStoreId(record.rootStoreId);
+  const id = `root_${rid}`;
+  const nowIso = new Date().toISOString();
+  const payload: BillingSettlementRecord = {
+    id,
+    rootStoreId: rid,
+    storeId: Math.max(1, Math.round(Number(record.storeId) || rid)),
+    status:
+      record.status === 'paid' || record.status === 'pending_verification'
+        ? record.status
+        : 'unpaid',
+    settledUntilAt: clampString(record.settledUntilAt || '', 64),
+    lastOrderCount: Math.max(0, Math.round(Number(record.lastOrderCount) || 0)),
+    lastTotalFee: Math.max(0, Math.round(Number(record.lastTotalFee) || 0)),
+    lastDeveloperShare: Math.max(0, Math.round(Number(record.lastDeveloperShare) || 0)),
+    lastStoreShare: Math.max(0, Math.round(Number(record.lastStoreShare) || 0)),
+    ownerNote: clampString(record.ownerNote || '', 300),
+    confirmedAt: record.confirmedAt ? ensureIsoTimestamp(record.confirmedAt) : null,
+    verifiedAt: record.verifiedAt ? ensureIsoTimestamp(record.verifiedAt) : null,
+    updatedAt: nowIso,
+  };
+  const path = `billing_settlements/${id}`;
+  try {
+    await setDoc(doc(db, 'billing_settlements', id), payload);
+    return payload;
+  } catch (error) {
+    handleOrFallback(error, OperationType.WRITE, path);
+    return payload;
+  }
+}
+
+export function subscribeMultipleStoreOrdersInFirestore(
+  storeIds: number[],
+  onUpdate: (ordersByStore: Record<number, SalesOrderRecord[]>) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured) return null;
+  const uniqueIds = Array.from(
+    new Set(storeIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
   );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => deserializeStoreRequest(d.data() as Record<string, unknown>))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      onChange(list);
-    },
-    (error) => {
-      logListenerError(error, OperationType.LIST, path);
+  if (uniqueIds.length === 0) return null;
+
+  const currentMap: Record<number, SalesOrderRecord[]> = {};
+  const unsubs: Unsubscribe[] = [];
+
+  for (const sid of uniqueIds) {
+    const path = `stores/${sid}/orders`;
+    const q = query(collection(db, 'stores', String(sid), 'orders'), where('store_id', '==', sid));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const orders = snap.docs
+          .map((d) => deserializeOrderFromFirestore(sid, d.data() as Record<string, unknown>))
+          .filter((o) => Boolean(o.receiptNumber))
+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+        currentMap[sid] = orders;
+        onUpdate({ ...currentMap });
+      },
+      (error) => {
+        handleOrFallback(error, OperationType.LIST, path);
+      }
+    );
+    unsubs.push(unsub);
+  }
+
+  return () => {
+    for (const u of unsubs) {
+      try {
+        u();
+      } catch {
+        // ignore unsubscribe errors
+      }
     }
-  );
-}
-
-export async function createStoreRequestInFirestore(input: {
-  sales: SalesAccountRecord;
-  storeName: string;
-  staffUserId: string;
-  staffPassword: string;
-  ownerUserId: string;
-  ownerPassword: string;
-  subscriptionPlan: SubscriptionPlanId;
-  subscriptionBasePrice: number;
-  subscriptionPrice: number;
-  adMode: AdOwnerType;
-  adPlan: SubscriptionPlanId | null;
-  adBasePrice: number;
-  adPrice: number;
-  discountType: DiscountType;
-  discountValue: number;
-  finalTotalPrice: number;
-  paymentNote?: string;
-  paymentProofUrl?: string;
-}): Promise<StoreRegistrationRequestRecord> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-
-  const cleanStoreName = clampString(input.storeName, 120);
-  const cleanStaffId = clampString(input.staffUserId, 80);
-  const cleanOwnerId = clampString(input.ownerUserId, 80);
-  const staffPass = String(input.staffPassword || '').trim();
-  const ownerPass = String(input.ownerPassword || '').trim();
-
-  if (!cleanStoreName || cleanStaffId.length < 2 || cleanOwnerId.length < 2) {
-    throw new Error('Nama toko, User ID Pegawai, dan User ID Owner wajib diisi.');
-  }
-  if (cleanStaffId.toLowerCase() === cleanOwnerId.toLowerCase()) {
-    throw new Error('User ID Pegawai Toko dan User ID Menu Owner tidak boleh sama.');
-  }
-  const reserved = new Set(['280308', 'trial account']);
-  if (
-    reserved.has(cleanStaffId.toLowerCase()) ||
-    reserved.has(cleanOwnerId.toLowerCase())
-  ) {
-    throw new Error('User ID "280308" atau "trial account" tidak dapat digunakan.');
-  }
-  if (staffPass.length < 4 || ownerPass.length < 4) {
-    throw new Error('Password Pegawai dan Owner minimal 4 karakter.');
-  }
-
-  const [staffStoreConflict, ownerStoreConflict, salesConflict1, salesConflict2, existingReqs] =
-    await Promise.all([
-      findStoreByLoginUserIdInFirestore(cleanStaffId),
-      findStoreByLoginUserIdInFirestore(cleanOwnerId),
-      fetchSalesAccountWithVerifierFromFirestore(cleanStaffId),
-      fetchSalesAccountWithVerifierFromFirestore(cleanOwnerId),
-      listStoreRequestsFromFirestore(),
-    ]);
-
-  if (staffStoreConflict || salesConflict1) {
-    throw new Error(`User ID Pegawai "${cleanStaffId}" sudah dipakai akun lain.`);
-  }
-  if (ownerStoreConflict || salesConflict2) {
-    throw new Error(`User ID Owner "${cleanOwnerId}" sudah dipakai akun lain.`);
-  }
-  const pendingConflict = existingReqs.find(
-    (r) =>
-      r.status === 'pending' &&
-      (r.staffUserId.toLowerCase() === cleanStaffId.toLowerCase() ||
-        r.ownerUserId.toLowerCase() === cleanStaffId.toLowerCase() ||
-        r.staffUserId.toLowerCase() === cleanOwnerId.toLowerCase() ||
-        r.ownerUserId.toLowerCase() === cleanOwnerId.toLowerCase())
-  );
-  if (pendingConflict) {
-    throw new Error(
-      `User ID "${cleanStaffId}" atau "${cleanOwnerId}" sedang menunggu persetujuan pada pengajuan toko lain.`
-    );
-  }
-
-  const [staffAuthVerifier, ownerAuthVerifier, compressedProofUrl] = await Promise.all([
-    createCredentialVerifierPayload(cleanStaffId, staffPass, 1),
-    createCredentialVerifierPayload(cleanOwnerId, ownerPass, 1),
-    fitImageUrlForFirestore(input.paymentProofUrl, 220_000, 960),
-  ]);
-
-  const requestId = sanitizeId(
-    `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    'req'
-  );
-  const now = new Date().toISOString();
-  const resolvedAdMode: AdOwnerType =
-    input.adMode === 'store' || input.adMode === 'developer' ? input.adMode : 'none';
-  const resolvedAdPlan: SubscriptionPlanId | null =
-    resolvedAdMode === 'store' ? input.adPlan || '3_months' : null;
-
-  const payload: Record<string, unknown> = {
-    id: requestId,
-    status: 'pending',
-    is_active: false,
-    created_by_sales_id: clampString(input.sales.userId, 80),
-    created_by_sales_name: clampString(input.sales.name, 120) || 'Sales',
-    created_by_sales_region: clampString(input.sales.region, 120),
-    store_name: cleanStoreName,
-    staff_user_id: cleanStaffId,
-    owner_user_id: cleanOwnerId,
-    staff_auth_verifier: staffAuthVerifier,
-    owner_auth_verifier: ownerAuthVerifier,
-    subscription_plan: input.subscriptionPlan,
-    subscription_base_price: Math.max(0, Math.round(Number(input.subscriptionBasePrice) || 0)),
-    subscription_price: Math.max(0, Math.round(Number(input.subscriptionPrice) || 0)),
-    ad_mode: resolvedAdMode,
-    ad_plan: resolvedAdPlan,
-    ad_base_price: Math.max(0, Math.round(Number(input.adBasePrice) || 0)),
-    ad_price: Math.max(0, Math.round(Number(input.adPrice) || 0)),
-    discount_type:
-      input.discountType === 'percent' || input.discountType === 'nominal'
-        ? input.discountType
-        : 'none',
-    discount_value: Math.max(0, Math.round(Number(input.discountValue) || 0)),
-    final_total_price: Math.max(0, Math.round(Number(input.finalTotalPrice) || 0)),
-    payment_note: clampString(input.paymentNote || '', 500),
-    payment_proof_url: compressedProofUrl,
-    rejection_reason: '',
-    approved_store_id: null,
-    reviewed_by: '',
-    created_at: now,
-    updated_at: now,
-    reviewed_at: null,
-  };
-
-  const path = `store_requests/${requestId}`;
-  try {
-    await setDoc(doc(db, 'store_requests', requestId), payload);
-    return deserializeStoreRequest(payload);
-  } catch (error) {
-    handleOrFallback(error, OperationType.CREATE, path);
-    throw error;
-  }
-}
-
-function addMonthsFromNowIso(months: number): { start: string; end: string } {
-  const start = new Date();
-  const end = new Date(start.getTime());
-  end.setMonth(end.getMonth() + months);
-  return {
-    start: start.toISOString(),
-    end: end.toISOString(),
   };
 }
-
-export async function approveStoreRequestInFirestore(
-  request: StoreRegistrationRequestRecord,
-  options?: {
-    extraUsedStoreIds?: number[];
-    subscriptionPlan?: SubscriptionPlanId;
-    subscriptionBasePrice?: number;
-    subscriptionPrice?: number;
-    adMode?: AdOwnerType;
-    adPlan?: SubscriptionPlanId | null;
-    adBasePrice?: number;
-    adPrice?: number;
-    discountType?: DiscountType;
-    discountValue?: number;
-    finalTotalPrice?: number;
-    paymentNote?: string;
-    reviewedBy?: string;
-  }
-): Promise<{ store: StoreAdminRecord; approvedStoreId: number }> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-  if (request.status !== 'pending') {
-    throw new Error('Pengajuan toko ini sudah diproses sebelumnya.');
-  }
-
-  const [existingFsStores, staffConflict, ownerConflict] = await Promise.all([
-    listStoresFromFirestore(),
-    findStoreByLoginUserIdInFirestore(request.staffUserId),
-    findStoreByLoginUserIdInFirestore(request.ownerUserId),
-  ]);
-
-  if (staffConflict) {
-    throw new Error(
-      `User ID Pegawai "${request.staffUserId}" sudah digunakan oleh toko "${staffConflict.store.name}".`
-    );
-  }
-  if (ownerConflict) {
-    throw new Error(
-      `User ID Owner "${request.ownerUserId}" sudah digunakan oleh toko "${ownerConflict.store.name}".`
-    );
-  }
-
-  const usedIds = [
-    ...existingFsStores.map((s) => s.id),
-    ...(options?.extraUsedStoreIds || []),
-  ].filter((id) => Number.isInteger(id) && id > 0 && id < 900000);
-  const newStoreId = (usedIds.length > 0 ? Math.max(100, ...usedIds) : 100) + 1;
-
-  const subPlan = options?.subscriptionPlan ?? request.subscriptionPlan;
-  const subBasePrice = Math.max(
-    0,
-    Math.round(Number(options?.subscriptionBasePrice ?? request.subscriptionBasePrice) || 0)
-  );
-  const subPrice = Math.max(
-    0,
-    Math.round(Number(options?.subscriptionPrice ?? request.subscriptionPrice) || 0)
-  );
-  const adMode: AdOwnerType =
-    options?.adMode ?? request.adMode ?? 'developer';
-  const adPlan: SubscriptionPlanId | null =
-    adMode === 'store' ? options?.adPlan ?? request.adPlan ?? '3_months' : null;
-  const adBasePrice = Math.max(
-    0,
-    Math.round(Number(options?.adBasePrice ?? request.adBasePrice) || 0)
-  );
-  const adPrice = Math.max(
-    0,
-    Math.round(Number(options?.adPrice ?? request.adPrice) || 0)
-  );
-  const discountType: DiscountType =
-    options?.discountType ?? request.discountType ?? 'none';
-  const discountValue = Math.max(
-    0,
-    Math.round(Number(options?.discountValue ?? request.discountValue) || 0)
-  );
-  const finalTotalPrice = Math.max(
-    0,
-    Math.round(Number(options?.finalTotalPrice ?? request.finalTotalPrice) || 0)
-  );
-  const paymentNote = clampString(options?.paymentNote ?? request.paymentNote ?? '', 500);
-
-  const subDates = addMonthsFromNowIso(getPlanMonths(subPlan));
-  const adDates =
-    adMode === 'store' && adPlan ? addMonthsFromNowIso(getPlanMonths(adPlan)) : null;
-  const now = new Date().toISOString();
-
-  const newStore: StoreAdminRecord = {
-    id: newStoreId,
-    store_id: newStoreId,
-    userId: request.staffUserId,
-    ownerUserId: request.ownerUserId,
-    name: request.storeName,
-    isActive: true,
-    isRegistered: true,
-    isSubscriptionValid: true,
-    subscriptionPlan: subPlan,
-    subscriptionPrice: subPrice,
-    subscriptionStartAt: subDates.start,
-    subscriptionEndAt: subDates.end,
-    blockReason: '',
-    adMode,
-    adPlan,
-    adPrice,
-    adStartAt: adDates ? adDates.start : null,
-    adEndAt: adDates ? adDates.end : null,
-    isAdPackageValid: adMode === 'store' || adMode === 'developer',
-    isTrial: false,
-    createdBySalesId: request.createdBySalesId,
-    createdBySalesName: request.createdBySalesName,
-    discountType,
-    discountValue,
-    finalTotalPrice,
-    paymentNote,
-    productCount: 0,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  await upsertStoreInFirestore(newStore, { staffPasswordVersion: 1 });
-  await writeStoreCredentialVerifierDoc(newStoreId, 'staff', request.staffAuthVerifier, newStore);
-  await writeStoreCredentialVerifierDoc(newStoreId, 'owner', request.ownerAuthVerifier, newStore);
-
-  const reqPath = `store_requests/${request.id}`;
-  try {
-    await updateDoc(doc(db, 'store_requests', request.id), {
-      status: 'approved',
-      is_active: true,
-      approved_store_id: newStoreId,
-      reviewed_by: clampString(options?.reviewedBy || 'Pengembang', 80),
-      reviewed_at: now,
-      updated_at: now,
-      subscription_plan: subPlan,
-      subscription_base_price: subBasePrice,
-      subscription_price: subPrice,
-      ad_mode: adMode,
-      ad_plan: adPlan,
-      ad_base_price: adBasePrice,
-      ad_price: adPrice,
-      discount_type: discountType,
-      discount_value: discountValue,
-      final_total_price: finalTotalPrice,
-      payment_note: paymentNote,
-    });
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, reqPath);
-    throw error;
-  }
-
-  return { store: newStore, approvedStoreId: newStoreId };
-}
-
-export async function rejectStoreRequestInFirestore(
-  requestId: string,
-  reason: string,
-  reviewedBy = 'Pengembang'
-): Promise<void> {
-  if (!isFirebaseConfigured) {
-    throw new Error('Firebase Firestore belum dikonfigurasi.');
-  }
-  const cleanId = sanitizeId(requestId, 'req');
-  const now = new Date().toISOString();
-  const path = `store_requests/${cleanId}`;
-  try {
-    await updateDoc(doc(db, 'store_requests', cleanId), {
-      status: 'rejected',
-      is_active: false,
-      rejection_reason: clampString(reason || 'Pengajuan ditolak oleh Pengembang.', 300),
-      reviewed_by: clampString(reviewedBy, 80),
-      reviewed_at: now,
-      updated_at: now,
-    });
-  } catch (error) {
-    handleOrFallback(error, OperationType.UPDATE, path);
-    throw error;
-  }
-}
-
-

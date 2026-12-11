@@ -1,36 +1,10 @@
-export type CategorySlug =
-  | 'susu-bayi'
-  | 'popok'
-  | 'skincare-bayi'
-  | 'botol-susu'
-  | 'dot-bayi'
-  | 'perlengkapan-makan'
-  | 'perlengkapan-ibu-bayi'
-  | 'perlengkapan-jalan-bayi';
+export type CategorySlug = string;
 
 export type PriceTier = 'GOLD' | 'PLATINUM' | 'PREMIUM';
 
 export type DiscountType = 'none' | 'percent' | 'nominal';
-export type PlanDiscountType = 'percent' | 'nominal';
 
-export interface PlanPackageConfig {
-  name: string;
-  price: number;
-  discountEnabled: boolean;
-  discountType: PlanDiscountType;
-  discountValue: number;
-}
-
-export type SubscriptionPlanId = '3_months' | '6_months' | '12_months';
-export type AdOwnerType = 'none' | 'store' | 'developer';
-
-export interface SubscriptionPlanOption {
-  id: SubscriptionPlanId;
-  label: string;
-  months: number;
-  price: number;
-  priceLabel: string;
-}
+export type AdOwnerType = 'none' | 'developer';
 
 export interface StorePublicInfo {
   id: number;
@@ -38,40 +12,74 @@ export interface StorePublicInfo {
   userId: string;
   ownerUserId?: string;
   name: string;
+  ownerName?: string;
+  address?: string;
+  province?: string;
+  city?: string;
+  businessCategory?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  parentStoreId?: number | null;
+  isBranch?: boolean;
+  branchLabel?: string;
   isActive: boolean;
   isRegistered?: boolean;
   isSubscriptionValid: boolean;
-  subscriptionPlan: SubscriptionPlanId | null;
-  subscriptionEndAt: string | null;
   blockReason: string;
   adMode: AdOwnerType;
-  adPlan: SubscriptionPlanId | null;
-  adEndAt: string | null;
   isAdPackageValid: boolean;
-  isTrial?: boolean;
-  createdBySalesId?: string;
-  createdBySalesName?: string;
-  discountType?: DiscountType;
-  discountValue?: number;
-  finalTotalPrice?: number;
-  paymentNote?: string;
 }
 
 export interface StoreAdminRecord extends StorePublicInfo {
-  subscriptionPrice: number;
-  subscriptionStartAt: string | null;
-  adPrice: number;
-  adStartAt: string | null;
   productCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export const MAX_AD_BRANDS = 10;
+export interface SaltedCredentialVerifierPayload {
+  userId: string;
+  salt: string;
+  hash: string;
+  algo: 'pbkdf2' | 'iter-fnv';
+  version: number;
+}
+
+export interface StoreStaffAccount {
+  id: string;
+  storeId: number;
+  parentStoreId?: number | null;
+  userId: string;
+  name: string;
+  isActive: boolean;
+  authVerifier?: SaltedCredentialVerifierPayload;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConsumerAccount {
+  id: string;
+  name: string;
+  phone: string;
+  userId: string;
+  authVerifier?: SaltedCredentialVerifierPayload;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessCategoryRecord {
+  id: string;
+  name: string;
+  slug: string;
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_AD_SLOT_COUNT = 5;
 
 export interface AdVideoRecord {
   id: number | string;
-  ownerType: 'store' | 'developer';
+  ownerType: 'developer';
   storeId: number | null;
   brandKey?: string;
   slotNumber: number;
@@ -80,15 +88,17 @@ export interface AdVideoRecord {
   durationSeconds: number;
   fileSizeBytes: number;
   brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
+  targetCategory?: string;
+  targetProvince?: string;
+  targetCity?: string;
+  targetStoreIds?: number[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface AdBannerRecord {
   id: number | string;
-  ownerType: 'store' | 'developer';
+  ownerType: 'developer';
   storeId: number | null;
   brandKey?: string;
   slotNumber: number;
@@ -96,19 +106,11 @@ export interface AdBannerRecord {
   mimeType: string;
   fileSizeBytes: number;
   brandName?: string;
-  packageMonths?: number;
-  expiresAt?: string | null;
+  targetCategory?: string;
+  targetProvince?: string;
+  targetCity?: string;
+  targetStoreIds?: number[];
   createdAt: string;
-  updatedAt: string;
-}
-
-export interface AdBrandCampaignSummary {
-  brandKey: string;
-  brandName: string;
-  packageMonths: number;
-  expiresAt: string | null;
-  videoCount: number;
-  bannerCount: number;
   updatedAt: string;
 }
 
@@ -116,7 +118,7 @@ export interface HomeAdsPayload {
   hasAds: boolean;
   hasVideoAds: boolean;
   hasBannerAds: boolean;
-  adSource: 'store' | 'developer' | 'none';
+  adSource: 'developer' | 'none';
   topVideos: AdVideoRecord[];
   bottomVideos: AdVideoRecord[];
   banners: AdBannerRecord[];
@@ -148,7 +150,6 @@ export interface ProductRecord {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
-  // Layer 2: Specs & Info
   description: string;
   composition: string;
   specifications: string;
@@ -156,21 +157,24 @@ export interface ProductRecord {
   usageInstructions: string;
   ageRecommendation: string;
   verifiedSource: string;
-  aiVerified: boolean;
-  aiPriceTier: PriceTier | null;
-  competitorPriceNote: string;
-  // Layer 3: Photos
+  priceTier?: PriceTier;
   primaryPhotoUrl: string;
   frontPackagingUrl: string;
   backPackagingUrl: string;
-  // Layer 4: Store Inventory & Pricing
   originalPrice?: number;
   discountType?: DiscountType;
   discountValue?: number;
   storePrice: number;
   stockQty: number;
-  // Computed display tier
-  priceTier?: PriceTier;
+}
+
+export interface ExcelProductRow {
+  rowNumber: number;
+  name: string;
+  barcode: string;
+  price: number;
+  valid: boolean;
+  reason?: string;
 }
 
 export interface ProductReviewRecord {
@@ -184,29 +188,6 @@ export interface ProductReviewRecord {
   created_at: string;
 }
 
-export interface AIProductSummary {
-  id: number;
-  store_id: number;
-  categorySlug: CategorySlug;
-  name: string;
-  brand: string;
-  variant: string;
-  sizeVolume: string;
-  storePrice: number;
-  stockQty: number;
-  priceTier?: PriceTier;
-  aiPriceTier?: PriceTier | null;
-  ageRecommendation: string;
-  description: string;
-  composition: string;
-  specifications: string;
-  benefits: string;
-  usageInstructions: string;
-  verifiedSource: string;
-  aiVerified: boolean;
-  competitorPriceNote: string;
-}
-
 export interface CartItem {
   product: ProductRecord;
   quantity: number;
@@ -216,51 +197,6 @@ export interface CustomerOrderInfo {
   customerName: string;
   whatsappNumber: string;
   note?: string;
-}
-
-export interface ProductComparisonItemAnalysis {
-  productId: number;
-  productName: string;
-  brand: string;
-  storePrice: number;
-  sizeVolume: string;
-  compositionOrSpecs: string;
-  pros: string[];
-  consOrLimitations: string[];
-  suitabilityScoreNote: string;
-}
-
-export interface AIComparisonResult {
-  summaryHeadline: string;
-  recommendedProductId: number;
-  recommendedProductName: string;
-  recommendationReason: string;
-  keyDifferences: string[];
-  sizeAndPriceComparison: string;
-  productBreakdowns: ProductComparisonItemAnalysis[];
-  missingDataNotes: string[];
-  medicalConsultNotice: string;
-  requiresHealthcareConsultation: boolean;
-}
-
-export interface AIStaffLookupResult {
-  name: string;
-  brand: string;
-  categorySlug?: CategorySlug;
-  variant: string;
-  description: string;
-  composition: string;
-  specifications: string;
-  benefits: string;
-  sizeVolume: string;
-  usageInstructions: string;
-  ageRecommendation: string;
-  officialPhotoUrl: string;
-  verifiedSourceSummary: string;
-  recommendedPriceTier: PriceTier;
-  competitorPriceNote: string;
-  groundingUrls: Array<{ title: string; uri: string }>;
-  missingFieldsNote: string;
 }
 
 export type ReportDateFilter = 'today' | 'week' | 'month' | 'custom';
@@ -317,13 +253,6 @@ export interface DashboardReport {
     totalAppSessions: number;
     totalSearches: number;
     totalProductViews: number;
-    totalComparisons: number;
-    mostComparedProducts: Array<{
-      productId: number;
-      name: string;
-      brand: string;
-      compareCount: number;
-    }>;
     zeroResultSearches: Array<{
       queryText: string;
       searchCount: number;
@@ -348,7 +277,6 @@ export interface DashboardReport {
     storePrice: number;
     stockQty: number;
     viewCount: number;
-    compareCount: number;
   }>;
   brandSalesSummary: BrandSalesSummary;
   brandSalesReport: BrandSalesRow[];
@@ -365,6 +293,74 @@ export interface SalesOrderItemRecord {
   lineTotal: number;
 }
 
+export interface ServiceFeeConfig {
+  totalFee: number;
+  developerShare: number;
+  storeShare: number;
+  maxLateDays: number;
+  updatedAt: string;
+}
+
+export type BillingSettlementStatus = 'unpaid' | 'pending_verification' | 'paid';
+
+export type BillingDueStatus = 'settled' | 'ok' | 'warning' | 'overdue';
+
+export interface BillingSettlementRecord {
+  id: string;
+  rootStoreId: number;
+  storeId: number;
+  status: BillingSettlementStatus;
+  settledUntilAt: string;
+  lastOrderCount: number;
+  lastTotalFee: number;
+  lastDeveloperShare: number;
+  lastStoreShare: number;
+  ownerNote: string;
+  confirmedAt: string | null;
+  verifiedAt: string | null;
+  updatedAt: string;
+}
+
+export interface BillingBranchBreakdown {
+  storeId: number;
+  storeName: string;
+  branchLabel: string;
+  isBranch: boolean;
+  city: string;
+  province: string;
+  businessCategory: string;
+  cashCount: number;
+  bankCount: number;
+  ewalletCount: number;
+  totalTransactions: number;
+  totalServiceFee: number;
+  totalDeveloperShare: number;
+  totalStoreShare: number;
+  oldestUnpaidAt: string | null;
+  latestUnpaidAt: string | null;
+}
+
+export interface BillingGroupSummary {
+  rootStoreId: number;
+  mainStore: StorePublicInfo;
+  branches: BillingBranchBreakdown[];
+  cashCount: number;
+  bankCount: number;
+  ewalletCount: number;
+  totalTransactions: number;
+  totalServiceFee: number;
+  totalDeveloperShare: number;
+  totalStoreShare: number;
+  oldestUnpaidAt: string | null;
+  latestUnpaidAt: string | null;
+  daysElapsed: number;
+  daysRemaining: number;
+  maxLateDays: number;
+  dueStatus: BillingDueStatus;
+  settlementStatus: BillingSettlementStatus;
+  settlement: BillingSettlementRecord | null;
+}
+
 export interface SalesOrderRecord {
   id?: number;
   storeId: number;
@@ -376,6 +372,9 @@ export interface SalesOrderRecord {
   note?: string;
   subtotalAmount: number;
   priorityFee: number;
+  serviceFee?: number;
+  developerFeeShare?: number;
+  storeFeeShare?: number;
   totalAmount: number;
   isPriorityOrder: boolean;
   status?: OrderStatus;
@@ -423,94 +422,7 @@ export interface BrandSalesSummary {
   topBrandUnits: number;
 }
 
-export type DevTab =
-  | 'pelanggan'
-  | 'antrean'
-  | 'sales'
-  | 'berlangganan'
-  | 'berhenti'
-  | 'iklan'
-  | 'hapus';
-
-export interface PricingConfigRecord {
-  storePlans: {
-    '3_months': number;
-    '6_months': number;
-    '12_months': number;
-  };
-  adPlans: {
-    '3_months': number;
-    '6_months': number;
-    '12_months': number;
-  };
-  storePlanPackages?: {
-    '3_months': PlanPackageConfig;
-    '6_months': PlanPackageConfig;
-    '12_months': PlanPackageConfig;
-  };
-  adPlanPackages?: {
-    '3_months': PlanPackageConfig;
-    '6_months': PlanPackageConfig;
-    '12_months': PlanPackageConfig;
-  };
-  storeDiscountType: DiscountType;
-  storeDiscountValue: number;
-  adDiscountType: DiscountType;
-  adDiscountValue: number;
-  updatedAt: string;
-}
-
-export interface SalesAccountRecord {
-  id: string;
-  userId: string;
-  name: string;
-  region: string;
-  isActive: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SaltedCredentialVerifierPayload {
-  userId: string;
-  salt: string;
-  hash: string;
-  algo: 'pbkdf2' | 'iter-fnv';
-  version: number;
-}
-
-export type StoreRequestStatus = 'pending' | 'approved' | 'rejected';
-
-export interface StoreRegistrationRequestRecord {
-  id: string;
-  status: StoreRequestStatus;
-  isActive: boolean;
-  createdBySalesId: string;
-  createdBySalesName: string;
-  createdBySalesRegion: string;
-  storeName: string;
-  staffUserId: string;
-  ownerUserId: string;
-  staffAuthVerifier: SaltedCredentialVerifierPayload;
-  ownerAuthVerifier: SaltedCredentialVerifierPayload;
-  subscriptionPlan: SubscriptionPlanId;
-  subscriptionBasePrice: number;
-  subscriptionPrice: number;
-  adMode: AdOwnerType;
-  adPlan: SubscriptionPlanId | null;
-  adBasePrice: number;
-  adPrice: number;
-  discountType: DiscountType;
-  discountValue: number;
-  finalTotalPrice: number;
-  paymentNote: string;
-  paymentProofUrl: string;
-  rejectionReason?: string;
-  approvedStoreId?: number | null;
-  reviewedBy?: string;
-  createdAt: string;
-  updatedAt: string;
-  reviewedAt?: string | null;
-}
+export type DevTab = 'pelanggan' | 'tagihan' | 'kategori' | 'iklan' | 'hapus';
 
 export interface DeveloperStateRecord {
   lastTab: DevTab;
@@ -524,20 +436,21 @@ export interface DeveloperStoreBackupRow {
   user_id: string;
   owner_user_id?: string;
   name: string;
+  owner_name?: string;
+  address?: string;
+  province?: string;
+  city?: string;
+  business_category?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  parent_store_id?: number | null;
+  is_branch?: number;
+  branch_label?: string;
   staff_password_hash: string;
   owner_password_hash?: string;
   is_active: number;
   is_registered: number;
-  subscription_plan: string | null;
-  subscription_price: number;
-  subscription_start_at: string | null;
-  subscription_end_at: string | null;
   ad_mode: string;
-  ad_plan: string | null;
-  ad_price: number;
-  ad_start_at: string | null;
-  ad_end_at: string | null;
   created_at: string;
   updated_at: string;
 }
-

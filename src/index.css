@@ -5,17 +5,16 @@
     --font-display: 'Nunito', 'Quicksand', system-ui, -apple-system, sans-serif;
     --font-sans: 'Quicksand', 'Nunito', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --pastel-text: #1E293B;
-    --pastel-muted: #475569;
-    --pastel-sky: #E0F2FE;
-    --pastel-mint: #F0FDF4;
-    --pastel-peach: #FFFBEB;
+    --duluin-text: #0F172A;
+    --duluin-muted: #475569;
+    --duluin-sky: #E0F2FE;
+    --duluin-mint: #F0FDF4;
   }
 
   html,
   body {
     font-family: var(--font-sans);
-    color: var(--pastel-text);
+    color: var(--duluin-text);
     -webkit-tap-highlight-color: transparent;
     overflow-x: clip;
     max-width: 100%;
@@ -30,24 +29,19 @@
   }
 }
 
-/* Smooth focus visibility for accessibility & touchscreen kiosks */
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2.5px solid #38BDF8;
+  outline: 2.5px solid #0284C7;
   outline-offset: 2px;
 }
-
-/* =====================================================
-   Soft Baby Pastel Micro-Animations & Entrance Timing
-   ===================================================== */
 
 @keyframes pastel-fade-up {
   0% {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.985);
+    transform: translate3d(0, 12px, 0) scale(0.988);
   }
   100% {
     opacity: 1;
@@ -56,287 +50,49 @@ textarea:focus-visible {
 }
 
 .animate-pastel-enter {
-  animation: pastel-fade-up 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pastel-fade-up 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
   will-change: transform, opacity;
 }
 
 .stagger-1 { animation-delay: 40ms; }
-.stagger-2 { animation-delay: 100ms; }
-.stagger-3 { animation-delay: 160ms; }
-.stagger-4 { animation-delay: 220ms; }
-.stagger-5 { animation-delay: 280ms; }
-.stagger-6 { animation-delay: 340ms; }
+.stagger-2 { animation-delay: 90ms; }
+.stagger-3 { animation-delay: 140ms; }
+.stagger-4 { animation-delay: 190ms; }
+.stagger-5 { animation-delay: 240ms; }
+.stagger-6 { animation-delay: 290ms; }
 
-/* Continuous gentle nodding / bobbing for baby mascot avatars */
-@keyframes mascot-nod {
+@keyframes duluin-float-soft {
   0%,
   100% {
-    transform: translate3d(0, 0, 0) rotate(-1.8deg);
+    transform: translate3d(0px, 0px, 0);
   }
   50% {
-    transform: translate3d(0, -4px, 0) rotate(1.8deg);
+    transform: translate3d(8px, -12px, 0);
   }
 }
 
-.animate-mascot-nod {
-  animation: mascot-nod 3.8s ease-in-out infinite;
-  transform-origin: center bottom;
+.animate-duluin-float {
+  animation: duluin-float-soft 12s ease-in-out infinite;
   will-change: transform;
 }
 
-/* Continuous friendly waving animation for welcome hand icon */
-@keyframes mascot-wave {
-  0%,
-  100% {
-    transform: rotate(-4deg) translate3d(0, 0, 0);
-  }
-  25% {
-    transform: rotate(12deg) translate3d(1px, -2px, 0);
-  }
-  50% {
-    transform: rotate(-6deg) translate3d(0, 0, 0);
-  }
-  75% {
-    transform: rotate(10deg) translate3d(1px, -1px, 0);
-  }
-}
-
-.animate-mascot-wave {
-  animation: mascot-wave 2.8s ease-in-out infinite;
-  transform-origin: 70% 80%;
-  will-change: transform;
-}
-
-/* Tactile springy hover & active press feedback on cards and buttons */
 .btn-pastel-spring {
   transition:
-    transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    box-shadow 200ms ease,
-    background-color 180ms ease,
-    border-color 180ms ease,
-    filter 180ms ease;
+    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 180ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease,
+    filter 160ms ease;
 }
 
 @media (hover: hover) {
   .btn-pastel-spring:hover:not(:disabled) {
-    transform: translate3d(0, -2px, 0) scale(1.012);
+    transform: translate3d(0, -1.5px, 0) scale(1.01);
   }
 }
 
 .btn-pastel-spring:active:not(:disabled) {
-  transform: translate3d(0, 0, 0) scale(0.975);
-}
-
-/* Subtle shimmer sheen on primary CTA buttons */
-@keyframes pastel-shimmer {
-  0% {
-    transform: translate3d(-120%, 0, 0) skewX(-18deg);
-  }
-  45%,
-  100% {
-    transform: translate3d(220%, 0, 0) skewX(-18deg);
-  }
-}
-
-.btn-pastel-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-
-.btn-pastel-shimmer::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 48%;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.42) 50%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  pointer-events: none;
-  animation: pastel-shimmer 4.6s ease-in-out infinite;
-  will-change: transform;
-}
-
-/* =====================================================
-   Soft Background Float, Cloud & Bubble Keyframes
-   ===================================================== */
-
-@keyframes baby-float-a {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) rotate(-3deg);
-  }
-  50% {
-    transform: translate3d(10px, -16px, 0) rotate(4deg);
-  }
-}
-
-@keyframes baby-float-b {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) rotate(4deg);
-  }
-  50% {
-    transform: translate3d(-12px, -14px, 0) rotate(-4deg);
-  }
-}
-
-@keyframes baby-float-c {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(8px, -12px, 0) scale(1.035);
-  }
-}
-
-@keyframes baby-sway {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) rotate(-5deg);
-  }
-  50% {
-    transform: translate3d(0px, -8px, 0) rotate(5deg);
-  }
-}
-
-@keyframes baby-cloud-drift {
-  0%,
-  100% {
-    transform: translate3d(-16px, 0px, 0);
-  }
-  50% {
-    transform: translate3d(18px, -6px, 0);
-  }
-}
-
-@keyframes baby-bubble-drift {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) scale(1);
-    opacity: 0.45;
-  }
-  50% {
-    transform: translate3d(8px, -22px, 0) scale(1.08);
-    opacity: 0.72;
-  }
-}
-
-@keyframes baby-twinkle {
-  0%,
-  100% {
-    opacity: 0.42;
-    transform: scale(0.9) rotate(0deg);
-  }
-  50% {
-    opacity: 0.85;
-    transform: scale(1.08) rotate(10deg);
-  }
-}
-
-@keyframes baby-backdrop-breathe {
-  0%,
-  100% {
-    transform: scale(1) translate3d(0px, 0px, 0);
-  }
-  50% {
-    transform: scale(1.04) translate3d(0px, -6px, 0);
-  }
-}
-
-.animate-baby-float-a {
-  animation: baby-float-a 11s ease-in-out infinite;
-  will-change: transform;
-}
-
-.animate-baby-float-b {
-  animation: baby-float-b 13.5s ease-in-out infinite;
-  will-change: transform;
-}
-
-.animate-baby-float-c {
-  animation: baby-float-c 12s ease-in-out infinite;
-  will-change: transform;
-}
-
-.animate-baby-sway {
-  animation: baby-sway 9s ease-in-out infinite;
-  transform-origin: top center;
-  will-change: transform;
-}
-
-.animate-baby-cloud {
-  animation: baby-cloud-drift 18s ease-in-out infinite;
-  will-change: transform;
-}
-
-.animate-baby-bubble {
-  animation: baby-bubble-drift 10s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-.animate-baby-twinkle {
-  animation: baby-twinkle 5.5s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-.animate-baby-backdrop {
-  animation: baby-backdrop-breathe 26s ease-in-out infinite;
-  will-change: transform;
-}
-
-@keyframes holiday-snow-fall {
-  0% {
-    transform: translate3d(0px, -18px, 0) rotate(0deg);
-    opacity: 0;
-  }
-  15% {
-    opacity: 0.78;
-  }
-  85% {
-    opacity: 0.75;
-  }
-  100% {
-    transform: translate3d(18px, 82vh, 0) rotate(140deg);
-    opacity: 0;
-  }
-}
-
-@keyframes holiday-gear-spin {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes holiday-flag-wave {
-  0%,
-  100% {
-    transform: translate3d(0px, 0px, 0) skewY(-1.5deg);
-  }
-  50% {
-    transform: translate3d(6px, -4px, 0) skewY(1.5deg);
-  }
-}
-
-.animate-holiday-snow {
-  animation: holiday-snow-fall 15s linear infinite;
-  will-change: transform, opacity;
-}
-
-.animate-holiday-gear {
-  animation: holiday-gear-spin 22s linear infinite;
-  will-change: transform;
-}
-
-.animate-holiday-flag {
-  animation: holiday-flag-wave 6s ease-in-out infinite;
-  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(0.98);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -344,9 +100,5 @@ textarea:focus-visible {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-  }
-  .btn-pastel-shimmer::after {
-    animation: none !important;
-    display: none;
   }
 }

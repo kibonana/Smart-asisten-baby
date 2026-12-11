@@ -99,7 +99,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   open,
   videos,
   skipDelaySeconds,
-  contextLabel = 'Sponsor Smart Baby Assistant',
+  contextLabel = 'Sponsor Duluin',
   onVideoShown,
   onComplete,
 }) => {

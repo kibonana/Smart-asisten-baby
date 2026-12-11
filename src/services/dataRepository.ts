@@ -1,9 +1,18 @@
-import { CATEGORIES, CATEGORY_MAP } from '../constants/categories';
+import {
+  CATEGORIES,
+  CATEGORY_MAP,
+  DEFAULT_BUSINESS_CATEGORIES,
+  calculateBillingOverdueMetrics,
+  haversineDistanceKm,
+  normalizeServiceFeeConfig,
+  resolveCategoryName,
+  resolveOrderServiceFeeBreakdown,
+} from '../constants/categories';
 import { safeParseJsonResponse } from './apiClient';
 import {
   bindDeviceToStore,
+  bulkUpsertDeviceProducts,
   clearDeviceCustomBackground,
-  clearTrialDeviceSession,
   computeClientDiscountedPricing,
   deleteDeviceProduct,
   exportStoreBackupJson,
@@ -13,6 +22,7 @@ import {
   getDeviceProductsByCategory,
   getDeviceSaleOrdersByStore,
   getDeviceStorageSummary,
+  getHomeAdsForDevice,
   hasDeviceSessionRated,
   importStoreBackupJson,
   logDeviceActivity,
@@ -35,34 +45,59 @@ import {
   verifyOfflineStoreLogin,
   type UpsertDeviceProductInput,
 } from '../storage/deviceStoreDb';
+import {
+  loadDevCategoriesFromDevice,
+  saveDevCategoriesToDevice,
+} from '../storage/developerDeviceDb';
 import type {
-  AIProductSummary,
+  BillingBranchBreakdown,
+  BillingGroupSummary,
+  BillingSettlementRecord,
+  BillingSettlementStatus,
+  BusinessCategoryRecord,
   CategorySlug,
   DiscountType,
+  HomeAdsPayload,
   OnlinePaymentIntentResult,
   OrderHistoryPeriod,
   PaymentMethodId,
   ProductRecord,
   ProductReviewRecord,
   SalesOrderRecord,
+  ServiceFeeConfig,
   StoreCategoryRecord,
   StorePaymentSettings,
   StorePublicInfo,
+  StoreStaffAccount,
 } from '../types';
 import { isFirebaseConfigured } from './firebase';
 import {
+  createBranchInFirestore,
   createOrderInFirestore,
+  createStoreStaffAccountInFirestore,
   defaultStorePaymentSettingsClient,
+  deleteBusinessCategoryInFirestore,
   deleteProductInFirestore,
+  deleteStoreStaffAccountInFirestore,
+  discoverActiveStoresFromFirestore,
+  fetchBillingSettlementFromFirestore,
+  fetchBusinessCategoriesFromFirestore,
+  fetchServiceFeeConfigFromFirestore,
   fetchStoreFromFirestore,
   fetchStoreOrdersFromFirestore,
   fetchStorePaymentSettingsFromFirestore,
   fetchStoreProductsFromFirestore,
   fetchStoreReviewsFromFirestore,
-  isTrialStore,
+  listAllBillingSettlementsFromFirestore,
+  subscribeServiceFeeConfigInFirestore,
+  upsertBillingSettlementInFirestore,
+  upsertServiceFeeConfigInFirestore,
+  listOwnerBranchesFromFirestore,
+  listStoreStaffAccountsFromFirestore,
   logStoreActivityInFirestore,
   markOrderPrintedInFirestore,
   saveAppRatingInFirestore,
+  saveBusinessCategoryInFirestore,
   saveProductReviewInFirestore,
   syncProductsBatchToFirestore,
   syncStoreCredentialVerifierToFirestore,
@@ -73,10 +108,7 @@ import {
   upsertStorePaymentSettingsInFirestore,
 } from './firestoreSync';
 
-const REPO_PREFIX = 'sba_repo_v1';
-const MAX_AI_RELEVANT_PRODUCTS = 8;
-const HARD_AI_PRODUCT_LIMIT = 10;
-const MAX_AI_TEXT_LENGTH = 220;
+const REPO_PREFIX = 'duluin_repo_v1';
 
 function assertValidStoreId(storeId: number): number {
   const numeric = Number(storeId);
@@ -92,14 +124,10 @@ function isOnlineBrowser(): boolean {
 
 function isStoreSyncEligible(
   storeId: number,
-  storeSnapshot?: StorePublicInfo | null
+  _storeSnapshot?: StorePublicInfo | null
 ): boolean {
   if (!isFirebaseConfigured) return false;
-  if (storeId === 999901) return false;
-  if (storeSnapshot && storeSnapshot.id === storeId && isTrialStore(storeSnapshot)) {
-    return false;
-  }
-  return true;
+  return Number.isInteger(Number(storeId)) && Number(storeId) > 0;
 }
 
 function getProductsStorageKey(storeId: number): string {
@@ -120,6 +148,14 @@ function getOrdersStorageKey(storeId: number): string {
 
 function getActiveStoreStorageKey(): string {
   return `${REPO_PREFIX}:active_store`;
+}
+
+function getDiscoveredStoresStorageKey(): string {
+  return `${REPO_PREFIX}:discovered_stores`;
+}
+
+function getBusinessCategoriesStorageKey(): string {
+  return `${REPO_PREFIX}:business_categories`;
 }
 
 function safeReadLocalStorageJson<T>(key: string, fallback: T): T {
@@ -154,7 +190,6 @@ function safeWriteLocalStorageJson(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Graceful quota handling for large product photo snapshots
     if (Array.isArray(value) && key.endsWith(':products')) {
       try {
         window.localStorage.setItem(
@@ -168,21 +203,15 @@ function safeWriteLocalStorageJson(key: string, value: unknown): void {
   }
 }
 
-function compactText(text: string | undefined | null, maxLen = MAX_AI_TEXT_LENGTH): string {
-  const clean = String(text || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!clean) return '';
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
-}
-
 export function normalizeStoreEntity(store: StorePublicInfo): StorePublicInfo {
   const storeId = assertValidStoreId(store.store_id ?? store.id);
   const normalized: StorePublicInfo = {
     ...store,
     id: storeId,
     store_id: storeId,
+    isSubscriptionValid: store.isActive,
+    isAdPackageValid: store.isActive,
+    adMode: store.adMode || 'developer',
   };
   safeWriteLocalStorageJson(getActiveStoreStorageKey(), normalized);
   return normalized;
@@ -197,6 +226,8 @@ export function normalizeProductEntity(
     ...product,
     storeId: resolvedStoreId,
     store_id: resolvedStoreId,
+    categorySlug: (product.categorySlug || 'umum').trim().toLowerCase() || 'umum',
+    brand: (product.brand || 'Umum').trim() || 'Umum',
     stockQty: Math.max(0, Math.round(Number(product.stockQty) || 0)),
     storePrice: Math.max(0, Math.round(Number(product.storePrice) || 0)),
     isActive: product.isActive !== false,
@@ -211,7 +242,7 @@ function assignLocalCategoryTiers(list: ProductRecord[]): ProductRecord[] {
   const span = max - min;
 
   return sorted.map((item, idx) => {
-    let tier = item.aiPriceTier ?? item.priceTier;
+    let tier = item.priceTier;
     if (!tier) {
       if (span <= 0) {
         tier = 'PLATINUM';
@@ -241,18 +272,6 @@ export interface BrandCategoryGroup {
   count: number;
 }
 
-export interface AIRelevantSelectionOptions {
-  categorySlug?: CategorySlug;
-  preferredProductIds?: number[];
-  keywords?: string[];
-  maxItems?: number;
-}
-
-/**
- * Abstract Repository Adapter contract.
- * Currently implemented with LocalStorage + IndexedDB (hybrid offline-first);
- * swap this adapter with a Supabase or Firebase adapter in the future without touching UI components.
- */
 export interface DataRepositoryAdapter {
   readonly adapterName: string;
   getActiveStoreSnapshot(): StorePublicInfo | null;
@@ -321,14 +340,6 @@ export interface DataRepositoryAdapter {
     rating: 1 | 2 | 3;
   }): Promise<{ duplicate: boolean }>;
   hasSessionRatedApp(storeId: number, sessionId: string): Promise<boolean>;
-  selectRelevantInStockProductsForAI(
-    storeId: number,
-    options?: AIRelevantSelectionOptions
-  ): Promise<AIProductSummary[]>;
-  prepareComparisonProductsForAI(
-    storeId: number,
-    selectedProducts: ProductRecord[]
-  ): AIProductSummary[];
 }
 
 function buildStoreCategories(
@@ -344,17 +355,25 @@ function buildStoreCategories(
   const photosMap = new Map<CategorySlug, string[]>();
   const countMap = new Map<CategorySlug, number>();
   const availableCountMap = new Map<CategorySlug, number>();
+  const knownOrder: string[] = [];
 
   for (const cat of CATEGORIES) {
     photosMap.set(cat.slug, []);
     countMap.set(cat.slug, 0);
     availableCountMap.set(cat.slug, 0);
+    knownOrder.push(cat.slug);
   }
 
   for (const raw of products) {
     const p = normalizeProductEntity(raw, storeId);
     if (p.store_id !== storeId || p.isActive === false) continue;
-    const slug = p.categorySlug;
+    const slug = p.categorySlug || 'umum';
+    if (!photosMap.has(slug)) {
+      photosMap.set(slug, []);
+      countMap.set(slug, 0);
+      availableCountMap.set(slug, 0);
+      knownOrder.push(slug);
+    }
     countMap.set(slug, (countMap.get(slug) || 0) + 1);
     if (p.stockQty > 0) {
       availableCountMap.set(slug, (availableCountMap.get(slug) || 0) + 1);
@@ -369,12 +388,19 @@ function buildStoreCategories(
     }
   }
 
-  const allCategories: StoreCategoryRecord[] = CATEGORIES.map((cat) => ({
-    ...cat,
-    store_id: storeId,
-    productCount: countMap.get(cat.slug) || 0,
-    availableCount: availableCountMap.get(cat.slug) || 0,
-  }));
+  const allCategories: StoreCategoryRecord[] = knownOrder.map((slug) => {
+    const base = CATEGORY_MAP[slug] || {
+      slug,
+      name: resolveCategoryName(slug),
+      subtitle: 'Kategori produk toko',
+    };
+    return {
+      ...base,
+      store_id: storeId,
+      productCount: countMap.get(slug) || 0,
+      availableCount: availableCountMap.get(slug) || 0,
+    };
+  });
 
   safeWriteLocalStorageJson(getCategoriesStorageKey(storeId), allCategories);
 
@@ -501,7 +527,6 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       return normalized;
     }
 
-    // Fallback to localStorage snapshot if IndexedDB is temporarily empty
     const lsProducts = safeReadLocalStorageJson<ProductRecord[]>(getProductsStorageKey(sid), [])
       .filter((p) => (p.store_id ?? p.storeId) === sid)
       .map((p) => normalizeProductEntity(p, sid));
@@ -514,14 +539,15 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     options?: { preferServer?: boolean; sessionId?: string }
   ): Promise<ProductRecord[]> {
     const sid = assertValidStoreId(storeId);
-
+    const cleanSlug = (categorySlug || 'umum').trim().toLowerCase() || 'umum';
     const preferServer = options?.preferServer ?? true;
     const activeStore = this.getActiveStoreSnapshot();
+
     if (preferServer && isOnlineBrowser()) {
       try {
         const params = new URLSearchParams({
           storeId: String(sid),
-          category: categorySlug,
+          category: cleanSlug,
         });
         if (options?.sessionId) params.set('sessionId', options.sessionId);
         const res = await fetch(`/api/products?${params.toString()}`);
@@ -540,11 +566,11 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
           includeInactive: false,
           preferServer: true,
         });
-        const matchedCat = allRemote.filter((p) => p.categorySlug === categorySlug);
+        const matchedCat = allRemote.filter((p) => p.categorySlug === cleanSlug);
         if (matchedCat.length > 0) {
           if (options?.sessionId) {
             await logDeviceActivity(sid, options.sessionId, 'browse_category', null, {
-              category: categorySlug,
+              category: cleanSlug,
             });
           }
           return assignLocalCategoryTiers(matchedCat);
@@ -552,23 +578,22 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       }
     }
 
-    const list = await getDeviceProductsByCategory(sid, categorySlug);
+    const list = await getDeviceProductsByCategory(sid, cleanSlug);
     if (list.length > 0) {
       if (options?.sessionId) {
         await logDeviceActivity(sid, options.sessionId, 'browse_category', null, {
-          category: categorySlug,
+          category: cleanSlug,
         });
       }
       return list.map((p) => normalizeProductEntity(p, sid));
     }
 
-    // localStorage backup fallback
     const lsProducts = safeReadLocalStorageJson<ProductRecord[]>(getProductsStorageKey(sid), [])
       .filter(
         (p) =>
           (p.store_id ?? p.storeId) === sid &&
           p.isActive !== false &&
-          p.categorySlug === categorySlug
+          p.categorySlug === cleanSlug
       )
       .map((p) => normalizeProductEntity(p, sid));
     return assignLocalCategoryTiers(lsProducts);
@@ -617,7 +642,7 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
               .filter((p) => {
                 if ((p.store_id ?? p.storeId) !== sid || p.isActive === false) return false;
                 const q = cleanQ.toLowerCase();
-                const catName = (CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
+                const catName = resolveCategoryName(p.categorySlug).toLowerCase();
                 return (
                   p.name.toLowerCase().includes(q) ||
                   p.brand.toLowerCase().includes(q) ||
@@ -850,7 +875,7 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       product_id: pid,
       session_id: String(input.session_id || '').trim() || 'anon',
       rating: cleanRating,
-      customer_name: String(input.customer_name || 'Ayah/Bunda').trim().slice(0, 60) || 'Ayah/Bunda',
+      customer_name: String(input.customer_name || 'Konsumen').trim().slice(0, 60) || 'Konsumen',
       comment: String(input.comment || '').trim().slice(0, 400),
       created_at: new Date().toISOString(),
     };
@@ -914,89 +939,12 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
     return hasDeviceSessionRated(sid, sessionId);
   }
-
-  async selectRelevantInStockProductsForAI(
-    storeId: number,
-    options?: AIRelevantSelectionOptions
-  ): Promise<AIProductSummary[]> {
-    const sid = assertValidStoreId(storeId);
-    const maxItems = Math.min(
-      HARD_AI_PRODUCT_LIMIT,
-      Math.max(1, options?.maxItems ?? MAX_AI_RELEVANT_PRODUCTS)
-    );
-    const allActive = await this.listProducts(sid, { includeInactive: false });
-    const inStock = allActive.filter(
-      (p) => (p.store_id ?? p.storeId) === sid && p.isActive !== false && p.stockQty > 0
-    );
-
-    const preferredSet = new Set(options?.preferredProductIds || []);
-    const keywords = (options?.keywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
-
-    const scored = inStock.map((p) => {
-      let score = 0;
-      if (preferredSet.has(p.id)) score += 1000;
-      if (options?.categorySlug && p.categorySlug === options.categorySlug) score += 200;
-      if (keywords.length > 0) {
-        const hay = `${p.name} ${p.brand} ${p.description} ${p.benefits} ${p.composition}`.toLowerCase();
-        for (const kw of keywords) {
-          if (hay.includes(kw)) score += 25;
-        }
-      }
-      score += Math.min(20, p.stockQty);
-      return { p, score };
-    });
-
-    scored.sort((a, b) => b.score - a.score || a.p.storePrice - b.p.storePrice);
-
-    return scored.slice(0, maxItems).map(({ p }) => toCompactAIProductSummary(sid, p));
-  }
-
-  prepareComparisonProductsForAI(
-    storeId: number,
-    selectedProducts: ProductRecord[]
-  ): AIProductSummary[] {
-    const sid = assertValidStoreId(storeId);
-    return selectedProducts
-      .map((p) => normalizeProductEntity(p, p.store_id ?? p.storeId))
-      .filter((p) => p.store_id === sid && p.isActive !== false && p.stockQty > 0)
-      .slice(0, HARD_AI_PRODUCT_LIMIT)
-      .map((p) => toCompactAIProductSummary(sid, p));
-  }
-}
-
-export function toCompactAIProductSummary(
-  storeId: number,
-  p: ProductRecord
-): AIProductSummary {
-  const sid = assertValidStoreId(storeId);
-  return {
-    id: p.id,
-    store_id: sid,
-    categorySlug: p.categorySlug,
-    name: compactText(p.name, 100),
-    brand: compactText(p.brand, 60),
-    variant: compactText(p.variant, 60),
-    sizeVolume: compactText(p.sizeVolume, 40),
-    storePrice: Math.max(0, Number(p.storePrice) || 0),
-    stockQty: Math.max(0, Math.round(Number(p.stockQty) || 0)),
-    priceTier: p.priceTier,
-    aiPriceTier: p.aiPriceTier,
-    ageRecommendation: compactText(p.ageRecommendation, 80),
-    description: compactText(p.description, MAX_AI_TEXT_LENGTH),
-    composition: compactText(p.composition, MAX_AI_TEXT_LENGTH),
-    specifications: compactText(p.specifications, MAX_AI_TEXT_LENGTH),
-    benefits: compactText(p.benefits, MAX_AI_TEXT_LENGTH),
-    usageInstructions: compactText(p.usageInstructions, MAX_AI_TEXT_LENGTH),
-    verifiedSource: compactText(p.verifiedSource, 80),
-    aiVerified: Boolean(p.aiVerified),
-    competitorPriceNote: compactText(p.competitorPriceNote, 140),
-  };
 }
 
 export function extractBrandsFromProducts(products: ProductRecord[]): BrandCategoryGroup[] {
   const map = new Map<string, BrandCategoryGroup>();
   for (const p of products) {
-    const cleanBrand = (p.brand || '').trim() || 'Lainnya';
+    const cleanBrand = (p.brand || '').trim() || 'Umum';
     const key = cleanBrand.toLowerCase();
     const existing = map.get(key);
     if (!existing) {
@@ -1009,7 +957,7 @@ export function extractBrandsFromProducts(products: ProductRecord[]): BrandCateg
 }
 
 export function getCategoryLabel(slug: CategorySlug): string {
-  return CATEGORY_MAP[slug]?.name || slug;
+  return resolveCategoryName(slug);
 }
 
 let activeAdapter: DataRepositoryAdapter = new LocalHybridRepositoryAdapter();
@@ -1064,6 +1012,82 @@ export const dataRepository = {
   syncProductsSnapshot: (storeId: number, products: ProductRecord[]) =>
     activeAdapter.syncProductsSnapshot(storeId, products),
 
+  // Bulk Excel Import strictly scoped to active store_id
+  bulkImportExcelProducts: async (
+    storeId: number,
+    rows: Array<{ name: string; barcode: string; price: number }>,
+    staffToken?: string
+  ): Promise<{ importedCount: number; products: ProductRecord[] }> => {
+    const sid = assertValidStoreId(storeId);
+    const validRows = rows
+      .map((r) => ({
+        name: String(r.name || '').trim(),
+        barcode: String(r.barcode || '').trim(),
+        price: Math.max(0, Math.round(Number(r.price) || 0)),
+      }))
+      .filter((r) => r.name.length > 0 && r.price >= 0);
+
+    if (validRows.length === 0) {
+      throw new Error('Tidak ada data produk valid untuk diimpor.');
+    }
+
+    let importedList: ProductRecord[] = [];
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch('/api/staff/products/bulk', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
+          body: JSON.stringify({ rows: validRows }),
+        });
+        const parsed = await safeParseJsonResponse<{ products?: ProductRecord[]; error?: string }>(
+          res
+        );
+        if (parsed.isJson) {
+          if (!res.ok) {
+            throw new Error(parsed.data?.error || 'Gagal mengimpor file Excel ke server.');
+          }
+          if (Array.isArray(parsed.data?.products)) {
+            importedList = parsed.data.products.map((p) => normalizeProductEntity(p, sid));
+            await syncServerProductsToDevice(sid, importedList).catch(() => {});
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    if (importedList.length === 0) {
+      const { imported } = await bulkUpsertDeviceProducts(sid, validRows);
+      importedList = imported.map((p) => normalizeProductEntity(p, sid));
+    }
+
+    const allProducts = await getAllDeviceProducts(sid, true);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, false);
+
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await syncProductsBatchToFirestore(sid, importedList, activeStore);
+    }
+
+    return {
+      importedCount: importedList.length,
+      products: importedList,
+    };
+  },
+
   // Category Repository
   listCategoriesForConsumer: (storeId: number, options?: { preferServer?: boolean }) =>
     activeAdapter.listCategoriesForConsumer(storeId, options),
@@ -1091,11 +1115,394 @@ export const dataRepository = {
   hasSessionRatedApp: (storeId: number, sessionId: string) =>
     activeAdapter.hasSessionRatedApp(storeId, sessionId),
 
-  // AI Cost Optimization Helpers
-  selectRelevantInStockProductsForAI: (storeId: number, options?: AIRelevantSelectionOptions) =>
-    activeAdapter.selectRelevantInStockProductsForAI(storeId, options),
-  prepareComparisonProductsForAI: (storeId: number, selectedProducts: ProductRecord[]) =>
-    activeAdapter.prepareComparisonProductsForAI(storeId, selectedProducts),
+  // Consumer Store Discovery & Proximity (Haversine)
+  discoverStores: async (filters?: {
+    province?: string;
+    city?: string;
+    businessCategory?: string;
+    search?: string;
+  }): Promise<StorePublicInfo[]> => {
+    const mergedMap = new Map<number, StorePublicInfo>();
+    const cached = safeReadLocalStorageJson<StorePublicInfo[]>(getDiscoveredStoresStorageKey(), []);
+    for (const s of cached) {
+      if (s && s.id && s.isActive) {
+        mergedMap.set(s.id, s);
+      }
+    }
+
+    if (isOnlineBrowser()) {
+      if (isFirebaseConfigured) {
+        const fsStores = await discoverActiveStoresFromFirestore().catch(() => []);
+        if (fsStores.length > 0) {
+          mergedMap.clear();
+          for (const s of fsStores) {
+            mergedMap.set(s.id, s);
+          }
+        }
+      }
+
+      try {
+        const res = await fetch('/api/stores/discover');
+        const parsed = await safeParseJsonResponse<{ stores?: StorePublicInfo[] }>(res);
+        if (res.ok && parsed.isJson && Array.isArray(parsed.data?.stores)) {
+          for (const s of parsed.data.stores) {
+            if (s && s.id && s.isActive) {
+              mergedMap.set(s.id, { ...mergedMap.get(s.id), ...s });
+            }
+          }
+        }
+      } catch {
+        // Offline / static deployment safely uses Firestore + local cache
+      }
+    }
+
+    const allActive = Array.from(mergedMap.values())
+      .filter((s) => s.isActive && s.isRegistered !== false)
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+    safeWriteLocalStorageJson(getDiscoveredStoresStorageKey(), allActive);
+
+    const targetProv = (filters?.province || '').trim().toLowerCase();
+    const targetCity = (filters?.city || '').trim().toLowerCase();
+    const targetCat = (filters?.businessCategory || '').trim().toLowerCase();
+    const targetQ = (filters?.search || '').trim().toLowerCase();
+
+    return allActive.filter((s) => {
+      if (targetProv && (s.province || '').trim().toLowerCase() !== targetProv) {
+        return false;
+      }
+      if (targetCity && !(s.city || '').trim().toLowerCase().includes(targetCity)) {
+        return false;
+      }
+      if (targetCat && (s.businessCategory || '').trim().toLowerCase() !== targetCat) {
+        return false;
+      }
+      if (targetQ) {
+        const hay = `${s.name} ${s.address || ''} ${s.city || ''} ${s.province || ''} ${s.businessCategory || ''}`.toLowerCase();
+        if (!hay.includes(targetQ)) return false;
+      }
+      return true;
+    });
+  },
+
+  findNearestStores: async (
+    latitude: number,
+    longitude: number,
+    limit = 5
+  ): Promise<Array<{ store: StorePublicInfo; distanceKm: number }>> => {
+    const stores = await dataRepository.discoverStores();
+    return stores
+      .filter(
+        (s) =>
+          typeof s.latitude === 'number' &&
+          Number.isFinite(s.latitude) &&
+          typeof s.longitude === 'number' &&
+          Number.isFinite(s.longitude)
+      )
+      .map((store) => ({
+        store,
+        distanceKm: haversineDistanceKm(
+          latitude,
+          longitude,
+          store.latitude as number,
+          store.longitude as number
+        ),
+      }))
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, Math.max(1, limit));
+  },
+
+  // Owner Branches & Staff Account Management
+  listOwnerBranches: async (
+    ownerUserId: string,
+    mainStoreId: number,
+    ownerToken?: string
+  ): Promise<StorePublicInfo[]> => {
+    const map = new Map<number, StorePublicInfo>();
+    const active = activeAdapter.getActiveStoreSnapshot();
+    if (active && active.id) {
+      map.set(active.id, active);
+    }
+
+    if (isOnlineBrowser()) {
+      if (isFirebaseConfigured) {
+        const fsBranches = await listOwnerBranchesFromFirestore(ownerUserId, mainStoreId).catch(
+          () => []
+        );
+        for (const b of fsBranches) map.set(b.id, b);
+      }
+
+      if (ownerToken && ownerToken !== 'offline-owner') {
+        try {
+          const res = await fetch('/api/owner/branches', {
+            headers: { Authorization: `Bearer ${ownerToken}` },
+          });
+          const parsed = await safeParseJsonResponse<{ branches?: StorePublicInfo[] }>(res);
+          if (res.ok && parsed.isJson && Array.isArray(parsed.data?.branches)) {
+            for (const b of parsed.data.branches) {
+              map.set(b.id, { ...map.get(b.id), ...b });
+            }
+          }
+        } catch {
+          // Offline / static fallback
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (Boolean(a.isBranch) !== Boolean(b.isBranch)) {
+        return a.isBranch ? 1 : -1;
+      }
+      return a.id - b.id;
+    });
+  },
+
+  createOwnerBranch: async (
+    parentStore: StorePublicInfo,
+    ownerToken: string,
+    input: {
+      branchLabel: string;
+      address: string;
+      province: string;
+      city: string;
+      businessCategory: string;
+      latitude: number;
+      longitude: number;
+    }
+  ): Promise<StorePublicInfo> => {
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Tambah cabang toko membutuhkan akses Menu Owner.');
+    }
+
+    if (ownerToken !== 'offline-owner' && isOnlineBrowser()) {
+      const res = await fetch('/api/owner/branches', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify(input),
+      });
+      const parsed = await safeParseJsonResponse<{ branch?: StorePublicInfo; error?: string }>(res);
+      if (parsed.isJson) {
+        if (!res.ok || !parsed.data?.branch) {
+          throw new Error(parsed.data?.error || 'Gagal menambahkan cabang toko.');
+        }
+        if (isFirebaseConfigured) {
+          await upsertStoreInFirestore(parsed.data.branch).catch(() => {});
+        }
+        return parsed.data.branch;
+      }
+    }
+
+    if (!isFirebaseConfigured || !isOnlineBrowser()) {
+      throw new Error('Penambahan cabang toko membutuhkan koneksi internet aktif.');
+    }
+    return createBranchInFirestore(parentStore, input);
+  },
+
+  listStoreStaffAccounts: async (
+    storeIdOrParent: number,
+    ownerToken?: string
+  ): Promise<StoreStaffAccount[]> => {
+    const sid = assertValidStoreId(storeIdOrParent);
+    const map = new Map<string, StoreStaffAccount>();
+
+    if (isOnlineBrowser()) {
+      if (isFirebaseConfigured) {
+        const fsStaff = await listStoreStaffAccountsFromFirestore(sid).catch(() => []);
+        for (const s of fsStaff) map.set(s.id, s);
+      }
+
+      if (ownerToken && ownerToken !== 'offline-owner' && ownerToken !== 'offline-staff') {
+        try {
+          const res = await fetch('/api/owner/staff-accounts', {
+            headers: { Authorization: `Bearer ${ownerToken}` },
+          });
+          const parsed = await safeParseJsonResponse<{ staffAccounts?: StoreStaffAccount[] }>(res);
+          if (res.ok && parsed.isJson && Array.isArray(parsed.data?.staffAccounts)) {
+            for (const s of parsed.data.staffAccounts) {
+              map.set(s.id, s);
+            }
+          }
+        } catch {
+          // Static / offline safe
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  createStoreStaffAccount: async (
+    input: {
+      storeId: number;
+      parentStoreId?: number | null;
+      userId: string;
+      password: string;
+      name: string;
+    },
+    ownerToken?: string
+  ): Promise<StoreStaffAccount> => {
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Pembuatan akun pegawai membutuhkan akses Menu Owner.');
+    }
+
+    if (ownerToken !== 'offline-owner' && isOnlineBrowser()) {
+      const res = await fetch('/api/owner/staff-accounts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify(input),
+      });
+      const parsed = await safeParseJsonResponse<{
+        staffAccount?: StoreStaffAccount;
+        error?: string;
+      }>(res);
+      if (parsed.isJson) {
+        if (!res.ok || !parsed.data?.staffAccount) {
+          throw new Error(parsed.data?.error || 'Gagal membuat akun pegawai toko.');
+        }
+        if (isFirebaseConfigured) {
+          await createStoreStaffAccountInFirestore(input).catch(() => {});
+        }
+        return parsed.data.staffAccount;
+      }
+    }
+
+    return createStoreStaffAccountInFirestore(input);
+  },
+
+  deleteStoreStaffAccount: async (
+    staffId: string,
+    ownerToken?: string
+  ): Promise<void> => {
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Penghapusan akun pegawai membutuhkan akses Menu Owner.');
+    }
+
+    if (ownerToken !== 'offline-owner' && isOnlineBrowser()) {
+      try {
+        await fetch(`/api/owner/staff-accounts/${encodeURIComponent(staffId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        });
+      } catch {
+        // Continue to Firestore deletion
+      }
+    }
+    await deleteStoreStaffAccountInFirestore(staffId);
+  },
+
+  // Developer Business Categories CRUD
+  listBusinessCategories: async (): Promise<BusinessCategoryRecord[]> => {
+    const cached = safeReadLocalStorageJson<BusinessCategoryRecord[]>(
+      getBusinessCategoriesStorageKey(),
+      []
+    );
+    const devCached = await loadDevCategoriesFromDevice().catch(() => []);
+
+    if (isOnlineBrowser()) {
+      if (isFirebaseConfigured) {
+        const fsCats = await fetchBusinessCategoriesFromFirestore().catch(() => []);
+        if (fsCats.length > 0) {
+          safeWriteLocalStorageJson(getBusinessCategoriesStorageKey(), fsCats);
+          await saveDevCategoriesToDevice(fsCats).catch(() => {});
+          return fsCats;
+        }
+      }
+      try {
+        const res = await fetch('/api/categories');
+        const parsed = await safeParseJsonResponse<{ categories?: BusinessCategoryRecord[] }>(res);
+        if (res.ok && parsed.isJson && Array.isArray(parsed.data?.categories)) {
+          safeWriteLocalStorageJson(getBusinessCategoriesStorageKey(), parsed.data.categories);
+          await saveDevCategoriesToDevice(parsed.data.categories).catch(() => {});
+          return parsed.data.categories;
+        }
+      } catch {
+        // Fallback to local caches
+      }
+    }
+
+    if (cached.length > 0) return cached;
+    if (devCached.length > 0) return devCached;
+    return DEFAULT_BUSINESS_CATEGORIES;
+  },
+
+  createBusinessCategory: async (
+    devToken: string,
+    name: string
+  ): Promise<BusinessCategoryRecord> => {
+    const clean = name.trim();
+    if (clean.length < 2) {
+      throw new Error('Nama kategori usaha minimal 2 karakter.');
+    }
+
+    let created: BusinessCategoryRecord | null = null;
+    if (devToken && devToken !== 'offline-dev' && isOnlineBrowser()) {
+      const res = await fetch('/api/dev/categories', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${devToken}`,
+        },
+        body: JSON.stringify({ name: clean }),
+      });
+      const parsed = await safeParseJsonResponse<{
+        category?: BusinessCategoryRecord;
+        error?: string;
+      }>(res);
+      if (parsed.isJson) {
+        if (!res.ok || !parsed.data?.category) {
+          throw new Error(parsed.data?.error || 'Gagal menambah kategori usaha.');
+        }
+        created = parsed.data.category;
+      }
+    }
+
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      const fsCreated = await saveBusinessCategoryInFirestore(clean);
+      if (!created) created = fsCreated;
+    }
+
+    if (!created) {
+      throw new Error('Penambahan kategori usaha membutuhkan koneksi internet aktif.');
+    }
+
+    const latest = await dataRepository.listBusinessCategories();
+    safeWriteLocalStorageJson(getBusinessCategoriesStorageKey(), latest);
+    await saveDevCategoriesToDevice(latest).catch(() => {});
+    return created;
+  },
+
+  deleteBusinessCategory: async (devToken: string, id: string): Promise<void> => {
+    if (devToken && devToken !== 'offline-dev' && isOnlineBrowser()) {
+      const res = await fetch(`/api/dev/categories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${devToken}` },
+      });
+      const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+      if (parsed.isJson && !res.ok) {
+        throw new Error(parsed.data?.error || 'Gagal menghapus kategori usaha.');
+      }
+    }
+
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      await deleteBusinessCategoryInFirestore(id);
+    }
+
+    const current = await dataRepository.listBusinessCategories();
+    const filtered = current.filter((c) => c.id !== id);
+    safeWriteLocalStorageJson(getBusinessCategoriesStorageKey(), filtered);
+    await saveDevCategoriesToDevice(filtered).catch(() => {});
+  },
+
+  // Targeted Home Ads
+  getHomeAds: (
+    store: StorePublicInfo | null,
+    options?: { preferServer?: boolean }
+  ): Promise<HomeAdsPayload> => getHomeAdsForDevice(store, options),
 
   // Sales, Order Lifecycle, Activity, Media & Backup helpers scoped to store_id
   saveSaleOrder: (order: Omit<SalesOrderRecord, 'id'>) => {
@@ -1107,8 +1514,12 @@ export const dataRepository = {
   ): Promise<{ order: SalesOrderRecord; syncedToServer: boolean }> => {
     const sid = assertValidStoreId(orderInput.store_id ?? orderInput.storeId);
     const createdAt = orderInput.createdAt || new Date().toISOString();
+    const receiptNumber =
+      (orderInput.receiptNumber || '').trim() ||
+      `DLN-${sid}-${Date.now().toString().slice(-6)}`;
     const orderRecord: SalesOrderRecord = {
       ...orderInput,
+      receiptNumber,
       storeId: sid,
       store_id: sid,
       status: 'incoming',
@@ -1486,7 +1897,7 @@ export const dataRepository = {
   logActivity: async (
     storeId: number,
     sessionId: string,
-    eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view' | 'compare_ai',
+    eventType: 'app_session_start' | 'browse_category' | 'search_product' | 'product_view',
     productId: number | null,
     metadata: Record<string, unknown> = {}
   ) => {
@@ -1495,7 +1906,9 @@ export const dataRepository = {
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
       const productIds = Array.isArray(metadata.productIds)
-        ? (metadata.productIds as unknown[]).map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+        ? (metadata.productIds as unknown[])
+            .map((n) => Number(n))
+            .filter((n) => Number.isFinite(n) && n > 0)
         : undefined;
       void logStoreActivityInFirestore(
         sid,
@@ -1554,28 +1967,6 @@ export const dataRepository = {
       await updateStoreBackgroundInFirestore(sid, '', activeStore);
     }
   },
-  clearTrialSession: async (trialStoreId?: number) => {
-    await clearTrialDeviceSession(trialStoreId);
-    if (typeof window !== 'undefined' && window.localStorage) {
-      try {
-        if (typeof trialStoreId === 'number' && trialStoreId > 0) {
-          window.localStorage.removeItem(getProductsStorageKey(trialStoreId));
-          window.localStorage.removeItem(getCategoriesStorageKey(trialStoreId));
-          window.localStorage.removeItem(getReviewsStorageKey(trialStoreId));
-          window.localStorage.removeItem(getOrdersStorageKey(trialStoreId));
-        }
-        const active = safeReadLocalStorageJson<StorePublicInfo | null>(
-          getActiveStoreStorageKey(),
-          null
-        );
-        if (active && (active.isTrial || (trialStoreId && active.id === trialStoreId))) {
-          window.localStorage.removeItem(getActiveStoreStorageKey());
-        }
-      } catch {
-        // ignore storage cleanup errors
-      }
-    }
-  },
   saveOfflineStoreVerifier,
   saveOfflineOwnerVerifier,
   verifyOfflineStoreLogin,
@@ -1598,7 +1989,7 @@ export const dataRepository = {
         !isOnlineBrowser() ||
         !isStoreSyncEligible(candidateStore.id, candidateStore)
       ) {
-        throw new Error('Ubah password pegawai toko membutuhkan koneksi internet / server Owner.');
+        throw new Error('Ubah password pegawai toko membutuhkan koneksi internet aktif.');
       }
       const normalized = normalizeStoreEntity(candidateStore);
       await upsertStoreInFirestore(normalized);
@@ -1668,10 +2059,6 @@ export const dataRepository = {
     const cached = safeReadLocalStorageJson<StorePaymentSettings | null>(cacheKey, null);
     const activeStore = activeAdapter.getActiveStoreSnapshot();
 
-    if (activeStore && activeStore.id === sid && isTrialStore(activeStore)) {
-      return defaultStorePaymentSettingsClient(sid);
-    }
-
     if (isOnlineBrowser() && isStoreSyncEligible(sid, activeStore)) {
       try {
         const fsSettings = await fetchStorePaymentSettingsFromFirestore(sid);
@@ -1726,7 +2113,7 @@ export const dataRepository = {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${ownerToken}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, storeId: sid }),
       });
       const parsed = await safeParseJsonResponse<{ settings?: StorePaymentSettings; error?: string }>(
         res
@@ -1874,5 +2261,512 @@ export const dataRepository = {
       paymentStatus: parsed.data?.paymentStatus || 'paid',
     };
   },
-};
 
+  // --- SERVICE FEE CONFIG & BILLING SETTLEMENT RECAPS ---
+
+  getServiceFeeConfig: async (): Promise<ServiceFeeConfig> => {
+    const cacheKey = `${REPO_PREFIX}:service_fee_config`;
+    const cached = safeReadLocalStorageJson<ServiceFeeConfig | null>(cacheKey, null);
+    if (isOnlineBrowser() && isFirebaseConfigured) {
+      try {
+        const fsCfg = await fetchServiceFeeConfigFromFirestore();
+        if (fsCfg) {
+          safeWriteLocalStorageJson(cacheKey, fsCfg);
+          return fsCfg;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    if (isOnlineBrowser()) {
+      try {
+        const res = await fetch('/api/config/service-fee');
+        const parsed = await safeParseJsonResponse<{ config?: ServiceFeeConfig }>(res);
+        if (res.ok && parsed.isJson && parsed.data?.config) {
+          const norm = normalizeServiceFeeConfig(parsed.data.config);
+          safeWriteLocalStorageJson(cacheKey, norm);
+          return norm;
+        }
+      } catch {
+        // Fallback to cached/default
+      }
+    }
+    return cached ? normalizeServiceFeeConfig(cached) : normalizeServiceFeeConfig();
+  },
+
+  subscribeServiceFeeConfig: (onUpdate: (config: ServiceFeeConfig) => void) => {
+    const cacheKey = `${REPO_PREFIX}:service_fee_config`;
+    return subscribeServiceFeeConfigInFirestore((cfg) => {
+      safeWriteLocalStorageJson(cacheKey, cfg);
+      onUpdate(cfg);
+    });
+  },
+
+  saveServiceFeeConfig: async (
+    devToken: string,
+    input: Partial<ServiceFeeConfig>
+  ): Promise<ServiceFeeConfig> => {
+    const cacheKey = `${REPO_PREFIX}:service_fee_config`;
+    const normalized = normalizeServiceFeeConfig({
+      ...input,
+      updatedAt: new Date().toISOString(),
+    });
+    if (
+      Math.round(Number(input.developerShare ?? normalized.developerShare)) +
+        Math.round(Number(input.storeShare ?? normalized.storeShare)) !==
+      Math.round(Number(input.totalFee ?? normalized.totalFee))
+    ) {
+      throw new Error('Jumlah bagian Pengembang + bagian Toko harus sama dengan Total Biaya Layanan.');
+    }
+
+    let saved = normalized;
+    if (devToken && devToken !== 'offline-dev' && isOnlineBrowser()) {
+      try {
+        const res = await fetch('/api/dev/service-fee', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${devToken}`,
+          },
+          body: JSON.stringify(normalized),
+        });
+        const parsed = await safeParseJsonResponse<{ config?: ServiceFeeConfig; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok || !parsed.data?.config) {
+            throw new Error(parsed.data?.error || 'Gagal menyimpan konfigurasi biaya layanan.');
+          }
+          saved = normalizeServiceFeeConfig(parsed.data.config);
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      saved = await upsertServiceFeeConfigInFirestore(saved);
+    }
+    safeWriteLocalStorageJson(cacheKey, saved);
+    return saved;
+  },
+
+  buildClientBillingRecapGroups: (
+    stores: StorePublicInfo[],
+    ordersByStore: Record<number, SalesOrderRecord[]>,
+    settlements: BillingSettlementRecord[],
+    feeConfig?: ServiceFeeConfig | null,
+    nowMs = Date.now()
+  ): BillingGroupSummary[] => {
+    const cfg = normalizeServiceFeeConfig(feeConfig || undefined);
+    const settlementMap = new Map<number, BillingSettlementRecord>();
+    for (const s of settlements) {
+      settlementMap.set(Number(s.rootStoreId), s);
+    }
+
+    const storeById = new Map<number, StorePublicInfo>();
+    for (const st of stores) {
+      storeById.set(st.id, st);
+    }
+
+    const storesByRoot = new Map<number, StorePublicInfo[]>();
+    for (const st of stores) {
+      const rootId = st.parentStoreId && storeById.has(st.parentStoreId) ? st.parentStoreId : st.id;
+      const list = storesByRoot.get(rootId) || [];
+      list.push(st);
+      storesByRoot.set(rootId, list);
+    }
+
+    const groups: BillingGroupSummary[] = [];
+    for (const [rootId, members] of storesByRoot.entries()) {
+      const sortedMembers = [...members].sort(
+        (a, b) => Number(Boolean(a.isBranch)) - Number(Boolean(b.isBranch)) || a.id - b.id
+      );
+      const mainStore = sortedMembers.find((m) => m.id === rootId) || sortedMembers[0];
+      const settlement = settlementMap.get(rootId) || null;
+      const settledUntilMs =
+        settlement?.settledUntilAt && !Number.isNaN(Date.parse(settlement.settledUntilAt))
+          ? Date.parse(settlement.settledUntilAt)
+          : 0;
+
+      let groupCash = 0;
+      let groupBank = 0;
+      let groupEwallet = 0;
+      let groupTotalTx = 0;
+      let groupTotalFee = 0;
+      let groupDevShare = 0;
+      let groupStoreShare = 0;
+      let oldestUnpaidAt: string | null = null;
+      let latestUnpaidAt: string | null = null;
+
+      const branches: BillingBranchBreakdown[] = sortedMembers.map((st) => {
+        const orders = ordersByStore[st.id] || [];
+        let cashCount = 0;
+        let bankCount = 0;
+        let ewalletCount = 0;
+        let totalTransactions = 0;
+        let totalServiceFee = 0;
+        let totalDeveloperShare = 0;
+        let totalStoreShare = 0;
+        let bOldest: string | null = null;
+        let bLatest: string | null = null;
+
+        for (const ord of orders) {
+          const normalizedTs = ord.createdAt.includes('T')
+            ? ord.createdAt
+            : ord.createdAt.replace(' ', 'T');
+          const createdMs = Date.parse(normalizedTs);
+          if (settledUntilMs > 0 && !Number.isNaN(createdMs) && createdMs <= settledUntilMs) {
+            continue;
+          }
+          const split = resolveOrderServiceFeeBreakdown(ord, cfg);
+          if (ord.paymentMethod === 'bank_transfer') bankCount += 1;
+          else if (ord.paymentMethod === 'ewallet_qris') ewalletCount += 1;
+          else cashCount += 1;
+
+          totalTransactions += 1;
+          totalServiceFee += split.serviceFee;
+          totalDeveloperShare += split.developerShare;
+          totalStoreShare += split.storeShare;
+          if (!bOldest || ord.createdAt < bOldest) bOldest = ord.createdAt;
+          if (!bLatest || ord.createdAt > bLatest) bLatest = ord.createdAt;
+        }
+
+        groupCash += cashCount;
+        groupBank += bankCount;
+        groupEwallet += ewalletCount;
+        groupTotalTx += totalTransactions;
+        groupTotalFee += totalServiceFee;
+        groupDevShare += totalDeveloperShare;
+        groupStoreShare += totalStoreShare;
+        if (bOldest && (!oldestUnpaidAt || bOldest < oldestUnpaidAt)) oldestUnpaidAt = bOldest;
+        if (bLatest && (!latestUnpaidAt || bLatest > latestUnpaidAt)) latestUnpaidAt = bLatest;
+
+        return {
+          storeId: st.id,
+          storeName: st.name,
+          branchLabel: st.branchLabel || '',
+          isBranch: Boolean(st.isBranch),
+          city: st.city || '',
+          province: st.province || '',
+          businessCategory: st.businessCategory || '',
+          cashCount,
+          bankCount,
+          ewalletCount,
+          totalTransactions,
+          totalServiceFee,
+          totalDeveloperShare,
+          totalStoreShare,
+          oldestUnpaidAt: bOldest,
+          latestUnpaidAt: bLatest,
+        };
+      });
+
+      const overdue = calculateBillingOverdueMetrics(oldestUnpaidAt, cfg.maxLateDays, nowMs);
+      const settlementStatus: BillingSettlementStatus =
+        groupTotalTx === 0 && settlement?.status === 'paid'
+          ? 'paid'
+          : settlement?.status === 'pending_verification' && groupTotalTx > 0
+            ? 'pending_verification'
+            : groupTotalTx === 0
+              ? 'paid'
+              : 'unpaid';
+
+      groups.push({
+        rootStoreId: rootId,
+        mainStore,
+        branches,
+        cashCount: groupCash,
+        bankCount: groupBank,
+        ewalletCount: groupEwallet,
+        totalTransactions: groupTotalTx,
+        totalServiceFee: groupTotalFee,
+        totalDeveloperShare: groupDevShare,
+        totalStoreShare: groupStoreShare,
+        oldestUnpaidAt,
+        latestUnpaidAt,
+        daysElapsed: overdue.daysElapsed,
+        daysRemaining: overdue.daysRemaining,
+        maxLateDays: cfg.maxLateDays,
+        dueStatus: overdue.dueStatus,
+        settlementStatus,
+        settlement,
+      });
+    }
+
+    groups.sort((a, b) => b.daysElapsed - a.daysElapsed || b.totalServiceFee - a.totalServiceFee);
+    return groups;
+  },
+
+  fetchOwnerBillingRecap: async (
+    ownerStore: StorePublicInfo,
+    branches: StorePublicInfo[],
+    ownerToken?: string
+  ): Promise<{ config: ServiceFeeConfig; recap: BillingGroupSummary | null }> => {
+    const ownedList =
+      branches.length > 0
+        ? branches
+        : [ownerStore];
+    const mainStore = ownedList.find((b) => !b.isBranch) || ownedList[0];
+    const rootStoreId = mainStore?.parentStoreId || mainStore?.id || ownerStore.id;
+
+    const config = await dataRepository.getServiceFeeConfig();
+    const ordersByStore: Record<number, SalesOrderRecord[]> = {};
+
+    await Promise.all(
+      ownedList.map(async (st) => {
+        const sid = st.id;
+        const merged = new Map<string, SalesOrderRecord>();
+        const addAll = (list: SalesOrderRecord[]) => {
+          for (const o of list) {
+            if (o.receiptNumber && !merged.has(o.receiptNumber)) {
+              merged.set(o.receiptNumber, { ...o, storeId: sid, store_id: sid });
+            }
+          }
+        };
+        addAll(safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []));
+        addAll(await getDeviceSaleOrdersByStore(sid).catch(() => []));
+        if (isOnlineBrowser() && isFirebaseConfigured) {
+          addAll(await fetchStoreOrdersFromFirestore(sid).catch(() => []));
+        }
+        ordersByStore[sid] = Array.from(merged.values());
+      })
+    );
+
+    let settlement: BillingSettlementRecord | null = null;
+    if (isOnlineBrowser() && isFirebaseConfigured) {
+      settlement = await fetchBillingSettlementFromFirestore(rootStoreId).catch(() => null);
+    }
+
+    if (
+      ownerToken &&
+      ownerToken !== 'offline-owner' &&
+      ownerToken !== 'offline-staff' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch('/api/owner/billing-recap', {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        });
+        const parsed = await safeParseJsonResponse<{
+          config?: ServiceFeeConfig;
+          recap?: BillingGroupSummary | null;
+        }>(res);
+        if (res.ok && parsed.isJson && parsed.data?.recap) {
+          const serverRecap = parsed.data.recap;
+          if (!settlement && serverRecap.settlement) {
+            settlement = serverRecap.settlement;
+          }
+          // Prefer whichever recap sees at least as many transactions (Firestore multi-device vs SQLite local)
+          const clientGroups = dataRepository.buildClientBillingRecapGroups(
+            ownedList,
+            ordersByStore,
+            settlement ? [settlement] : [],
+            config
+          );
+          const clientRecap = clientGroups[0] || null;
+          if (!clientRecap || serverRecap.totalTransactions > clientRecap.totalTransactions) {
+            return { config: parsed.data.config || config, recap: serverRecap };
+          }
+          return { config, recap: clientRecap };
+        }
+      } catch {
+        // Fallback to client aggregation
+      }
+    }
+
+    const clientGroups = dataRepository.buildClientBillingRecapGroups(
+      ownedList,
+      ordersByStore,
+      settlement ? [settlement] : [],
+      config
+    );
+    return { config, recap: clientGroups[0] || null };
+  },
+
+  confirmOwnerBillingSettlement: async (
+    rootStoreId: number,
+    storeId: number,
+    ownerToken: string,
+    summary: {
+      totalTransactions: number;
+      totalServiceFee: number;
+      totalDeveloperShare: number;
+      totalStoreShare: number;
+      settledUntilAt?: string;
+    },
+    ownerNote = ''
+  ): Promise<BillingSettlementRecord> => {
+    const nowIso = new Date().toISOString();
+    let saved: BillingSettlementRecord = {
+      id: `root_${rootStoreId}`,
+      rootStoreId,
+      storeId,
+      status: 'pending_verification',
+      settledUntilAt: summary.settledUntilAt || '',
+      lastOrderCount: Math.max(0, Math.round(summary.totalTransactions)),
+      lastTotalFee: Math.max(0, Math.round(summary.totalServiceFee)),
+      lastDeveloperShare: Math.max(0, Math.round(summary.totalDeveloperShare)),
+      lastStoreShare: Math.max(0, Math.round(summary.totalStoreShare)),
+      ownerNote: ownerNote.trim().slice(0, 300),
+      confirmedAt: nowIso,
+      verifiedAt: null,
+      updatedAt: nowIso,
+    };
+
+    if (
+      ownerToken &&
+      ownerToken !== 'offline-owner' &&
+      ownerToken !== 'offline-staff' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch('/api/owner/billing-settle', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
+          body: JSON.stringify({
+            orderCount: saved.lastOrderCount,
+            totalFee: saved.lastTotalFee,
+            developerShare: saved.lastDeveloperShare,
+            storeShare: saved.lastStoreShare,
+            ownerNote: saved.ownerNote,
+          }),
+        });
+        const parsed = await safeParseJsonResponse<{ settlement?: BillingSettlementRecord }>(res);
+        if (res.ok && parsed.isJson && parsed.data?.settlement) {
+          saved = parsed.data.settlement;
+        }
+      } catch {
+        // Fallback to Firestore
+      }
+    }
+
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      saved = await upsertBillingSettlementInFirestore(saved);
+    }
+    return saved;
+  },
+
+  fetchDevBillingRecap: async (
+    devToken: string,
+    stores: StorePublicInfo[]
+  ): Promise<{ config: ServiceFeeConfig; groups: BillingGroupSummary[] }> => {
+    const config = await dataRepository.getServiceFeeConfig();
+    const ordersByStore: Record<number, SalesOrderRecord[]> = {};
+    let settlements: BillingSettlementRecord[] = [];
+
+    if (isOnlineBrowser() && isFirebaseConfigured) {
+      settlements = await listAllBillingSettlementsFromFirestore().catch(() => []);
+      await Promise.all(
+        stores.map(async (st) => {
+          ordersByStore[st.id] = await fetchStoreOrdersFromFirestore(st.id).catch(() => []);
+        })
+      );
+    }
+
+    if (devToken && devToken !== 'offline-dev' && isOnlineBrowser()) {
+      try {
+        const res = await fetch('/api/dev/billing-recap', {
+          headers: { Authorization: `Bearer ${devToken}` },
+        });
+        const parsed = await safeParseJsonResponse<{
+          config?: ServiceFeeConfig;
+          groups?: BillingGroupSummary[];
+        }>(res);
+        if (res.ok && parsed.isJson && Array.isArray(parsed.data?.groups)) {
+          const clientGroups = dataRepository.buildClientBillingRecapGroups(
+            stores,
+            ordersByStore,
+            settlements,
+            config
+          );
+          // Merge server & Firestore counts so whichever has more live orders wins
+          const byRoot = new Map<number, BillingGroupSummary>();
+          for (const g of parsed.data.groups) {
+            byRoot.set(g.rootStoreId, g);
+          }
+          for (const cg of clientGroups) {
+            const sg = byRoot.get(cg.rootStoreId);
+            if (!sg || cg.totalTransactions >= sg.totalTransactions) {
+              byRoot.set(cg.rootStoreId, cg);
+            }
+          }
+          return {
+            config: parsed.data.config || config,
+            groups: Array.from(byRoot.values()).sort(
+              (a, b) => b.daysElapsed - a.daysElapsed || b.totalServiceFee - a.totalServiceFee
+            ),
+          };
+        }
+      } catch {
+        // Fallback to Firestore client aggregation
+      }
+    }
+
+    return {
+      config,
+      groups: dataRepository.buildClientBillingRecapGroups(stores, ordersByStore, settlements, config),
+    };
+  },
+
+  verifyDevBillingSettlement: async (
+    rootStoreId: number,
+    storeId: number,
+    devToken: string,
+    action: 'mark_paid' | 'reopen',
+    summary: {
+      totalTransactions: number;
+      totalServiceFee: number;
+      totalDeveloperShare: number;
+      totalStoreShare: number;
+      ownerNote?: string;
+      confirmedAt?: string | null;
+      settledUntilAt?: string;
+    }
+  ): Promise<BillingSettlementRecord> => {
+    const nowIso = new Date().toISOString();
+    let saved: BillingSettlementRecord = {
+      id: `root_${rootStoreId}`,
+      rootStoreId,
+      storeId,
+      status: action === 'mark_paid' ? 'paid' : 'unpaid',
+      settledUntilAt:
+        action === 'mark_paid' ? nowIso : summary.settledUntilAt || '',
+      lastOrderCount: Math.max(0, Math.round(summary.totalTransactions)),
+      lastTotalFee: Math.max(0, Math.round(summary.totalServiceFee)),
+      lastDeveloperShare: Math.max(0, Math.round(summary.totalDeveloperShare)),
+      lastStoreShare: Math.max(0, Math.round(summary.totalStoreShare)),
+      ownerNote: (summary.ownerNote || '').trim().slice(0, 300),
+      confirmedAt: summary.confirmedAt || (action === 'mark_paid' ? nowIso : null),
+      verifiedAt: action === 'mark_paid' ? nowIso : null,
+      updatedAt: nowIso,
+    };
+
+    if (devToken && devToken !== 'offline-dev' && isOnlineBrowser()) {
+      try {
+        const res = await fetch('/api/dev/billing-settle', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${devToken}`,
+          },
+          body: JSON.stringify({ rootStoreId, action }),
+        });
+        const parsed = await safeParseJsonResponse<{ settlement?: BillingSettlementRecord }>(res);
+        if (res.ok && parsed.isJson && parsed.data?.settlement) {
+          saved = parsed.data.settlement;
+        }
+      } catch {
+        // Fallback to Firestore
+      }
+    }
+
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      saved = await upsertBillingSettlementInFirestore(saved);
+    }
+    return saved;
+  },
+};
