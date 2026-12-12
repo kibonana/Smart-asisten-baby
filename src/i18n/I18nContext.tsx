@@ -18,6 +18,7 @@ import {
 import { CONSUMER_DICT } from './dictionaries/consumer';
 import { PORTALS_DICT } from './dictionaries/portals';
 import { translateDynamicMessage } from './dictionaries/dynamicMessages';
+import { resolveCategoryName } from '../constants/categories';
 
 const ALL_DICTIONARIES: Record<string, Record<AppLanguage, string>> = {
   ...COMMON_DICT,
@@ -93,18 +94,25 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const getCategoryName = useCallback(
     (slug: string, fallback = '') => {
+      const explicit = String(fallback || '').trim();
+      if (explicit) return explicit;
       const entry = CATEGORY_TRANSLATIONS[slug];
-      if (!entry) return fallback || slug;
-      return (entry[language] || entry[DEFAULT_LANGUAGE])?.name || fallback || slug;
+      if (entry) {
+        const translated = (entry[language] || entry[DEFAULT_LANGUAGE])?.name;
+        if (translated) return translated;
+      }
+      return resolveCategoryName(slug) || slug;
     },
     [language]
   );
 
   const getCategorySubtitle = useCallback(
     (slug: string, fallback = '') => {
+      const explicit = String(fallback || '').trim();
+      if (explicit) return explicit;
       const entry = CATEGORY_TRANSLATIONS[slug];
-      if (!entry) return fallback;
-      return (entry[language] || entry[DEFAULT_LANGUAGE])?.subtitle || fallback;
+      if (!entry) return '';
+      return (entry[language] || entry[DEFAULT_LANGUAGE])?.subtitle || '';
     },
     [language]
   );

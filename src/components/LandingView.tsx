@@ -305,31 +305,31 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
         {/* Right Store Information Showcase */}
         <div className="lg:col-span-5 flex animate-pastel-enter stagger-3">
-          <div className="w-full rounded-3xl bg-white/95 p-5 sm:p-7 shadow-[0_18px_45px_rgba(148,163,184,0.2)] border border-sky-200/80 flex flex-col justify-between gap-5">
+          <div className="w-full rounded-3xl bg-white/94 backdrop-blur-md p-5 sm:p-7 shadow-[0_18px_45px_rgba(15,23,42,0.09)] border border-slate-200/90 flex flex-col justify-between gap-5">
             <div className="space-y-4">
-              <div className="rounded-2xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#0D9488] p-6 text-white space-y-2 shadow-sm">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-xs font-extrabold backdrop-blur-xs">
+              <div className="rounded-2xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#059669] p-6 text-white space-y-2 shadow-sm">
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-50">
                   <Tag className="w-3.5 h-3.5" />
                   <span>{selectedStore?.businessCategory || 'Toko Resmi Duluin'}</span>
-                </span>
-                <h2 className="font-display text-2xl font-black leading-snug">
+                </p>
+                <h2 className="font-display text-2xl font-extrabold leading-snug">
                   {selectedStore?.name || 'Duluin'}
                 </h2>
-                <p className="text-xs sm:text-sm text-sky-100 font-medium">
+                <p className="text-xs sm:text-sm text-sky-50/90 font-medium">
                   Jalur prioritas belanja harian mu
                 </p>
               </div>
 
               <div className="space-y-2.5 text-xs sm:text-sm text-[#334155]">
                 {selectedStore?.address && (
-                  <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#F8FAFC] border border-sky-100">
+                  <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80">
                     <MapPin className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
                     <span>{selectedStore.address}</span>
                   </div>
                 )}
 
                 {(selectedStore?.city || selectedStore?.province) && (
-                  <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-[#F8FAFC] border border-sky-100">
+                  <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80">
                     <Building2 className="w-4 h-4 text-[#059669] shrink-0" />
                     <span className="font-semibold">
                       {[selectedStore.city, selectedStore.province].filter(Boolean).join(', ')}
@@ -338,9 +338,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 )}
 
                 {selectedStore?.isBranch && selectedStore.branchLabel && (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
-                    Cabang: {selectedStore.branchLabel}
-                  </div>
+                  <p className="text-xs font-bold text-amber-800 px-1">
+                    Cabang · {selectedStore.branchLabel}
+                  </p>
                 )}
               </div>
             </div>

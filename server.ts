@@ -17,6 +17,7 @@ import {
   deleteAdVideoSlot,
   deleteBusinessCategory,
   deleteProduct,
+  deleteStoreCategory,
   deleteStorePermanently,
   deleteStoreStaffAccount,
   exportDeveloperStoreBackupRows,
@@ -42,6 +43,7 @@ import {
   listBusinessCategories,
   listOwnerBranches,
   listPublicStores,
+  listStoreCategories,
   listStoreOrdersByStatus,
   listStoreStaffAccounts,
   logActivity,
@@ -66,11 +68,13 @@ import {
   updateDeveloperState,
   updateProduct,
   updateProductInventory,
+  updateStoreCategory,
   updateStoreDetails,
   updateStoreStaffPassword,
   upsertAdBanner,
   upsertAdVideo,
   upsertBillingSettlement,
+  upsertStoreCategory,
   upsertStorePaymentSettings,
   verifyConsumerLogin,
   verifyDeveloperPassword,
@@ -80,7 +84,11 @@ import {
   VIDEO_UPLOAD_DIR,
 } from './server/db.ts';
 import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
-import { normalizeServiceFeeConfig, resolveOrderServiceFeeBreakdown } from './src/constants/categories.ts';
+import {
+  normalizeServiceFeeConfig,
+  resolveOrderServiceFeeBreakdown,
+  slugifyStoreCategoryName,
+} from './src/constants/categories.ts';
 import { normalizeAdBrandKey } from './src/utils/adBrandUtils.ts';
 import type {
   CategorySlug,
@@ -103,10 +111,14 @@ const SESSION_SECRET =
 
 const CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
 
-function normalizeCategorySlugInput(raw: unknown): CategorySlug {
-  const clean = String(raw || '').trim().toLowerCase();
+function normalizeCategorySlugInput(rawSlug: unknown, rawName?: unknown): CategorySlug {
+  const clean = String(rawSlug || '').trim().toLowerCase();
   if (clean && CATEGORY_SLUG_REGEX.test(clean)) return clean;
-  return 'umum';
+  if (typeof rawName === 'string' && rawName.trim()) {
+    const derived = slugifyStoreCategoryName(rawName);
+    if (derived && CATEGORY_SLUG_REGEX.test(derived)) return derived;
+  }
+  return '';
 }
 
 interface StaffRequest extends Request {
@@ -819,6 +831,18 @@ async function startServer() {
   });
 
   // --- STORE-SCOPED PUBLIC CONSUMER ENDPOINTS ---
+
+  app.get('/api/categories/store', (req, res) => {
+    try {
+      const storeId = validateStoreForConsumer(req.query.storeId, res);
+      if (!storeId) return;
+      const includeEmpty = String(req.query.includeEmpty || '') === '1';
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ categories: listStoreCategories(storeId, !includeEmpty) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat kategori produk toko.' });
+    }
+  });
 
   app.get('/api/products', (req, res) => {
     try {
@@ -1803,6 +1827,79 @@ async function startServer() {
 
   // --- STORE-SCOPED PROTECTED STAFF & OWNER ROUTES ---
 
+  app.get('/api/staff/categories', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ categories: listStoreCategories(req.staffStoreId!, false) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat kategori produk toko.' });
+    }
+  });
+
+  app.post('/api/staff/categories', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const body = req.body ?? {};
+      const category = upsertStoreCategory(storeId, {
+        slug: typeof body.slug === 'string' ? body.slug : undefined,
+        name: String(body.name || ''),
+        subtitle: String(body.subtitle || ''),
+      });
+      broadcastStoreEvent(storeId, 'products');
+      res.status(201).json({ category });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal menyimpan kategori produk.' });
+    }
+  });
+
+  app.put('/api/staff/categories/:slug', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const currentSlug = String(req.params.slug || '').trim().toLowerCase();
+      const body = req.body ?? {};
+      const result = updateStoreCategory(storeId, currentSlug, {
+        name: String(body.name || ''),
+        subtitle: String(body.subtitle || ''),
+      });
+      broadcastStoreEvent(storeId, 'products');
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal memperbarui kategori produk.' });
+    }
+  });
+
+  app.delete('/api/staff/categories/:slug', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      const body = req.body ?? {};
+      const reassignToSlug =
+        typeof body.reassignToSlug === 'string'
+          ? body.reassignToSlug
+          : typeof req.query.reassignToSlug === 'string'
+            ? req.query.reassignToSlug
+            : undefined;
+      const reassignToName =
+        typeof body.reassignToName === 'string'
+          ? body.reassignToName
+          : typeof req.query.reassignToName === 'string'
+            ? req.query.reassignToName
+            : undefined;
+      const reassignToSubtitle =
+        typeof body.reassignToSubtitle === 'string' ? body.reassignToSubtitle : undefined;
+
+      const result = deleteStoreCategory(storeId, slug, {
+        reassignToSlug,
+        reassignToName,
+        reassignToSubtitle,
+      });
+      broadcastStoreEvent(storeId, 'products');
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal menghapus kategori produk.' });
+    }
+  });
+
   app.get('/api/staff/products', requireStaffAuth, (req: StaffRequest, res) => {
     try {
       res.json({ products: getAllProducts(req.staffStoreId!, true) });
@@ -1815,7 +1912,11 @@ async function startServer() {
     try {
       const storeId = req.staffStoreId!;
       const body = req.body ?? {};
-      const categorySlug = normalizeCategorySlugInput(body.categorySlug);
+      const categorySlug = normalizeCategorySlugInput(body.categorySlug, body.categoryName);
+      if (!categorySlug) {
+        res.status(400).json({ error: 'Kategori produk wajib dipilih atau ditulis terlebih dahulu.' });
+        return;
+      }
       const name = String(body.name || '').trim();
       const brand = String(body.brand || 'Umum').trim() || 'Umum';
 
@@ -1838,6 +1939,9 @@ async function startServer() {
       const created = createProduct({
         storeId,
         categorySlug,
+        categoryName: typeof body.categoryName === 'string' ? body.categoryName : undefined,
+        categorySubtitle:
+          typeof body.categorySubtitle === 'string' ? body.categorySubtitle : undefined,
         name,
         brand,
         variant: String(body.variant || '').trim(),
@@ -1875,14 +1979,32 @@ async function startServer() {
         res.status(400).json({ error: 'Tidak ada baris produk yang dikirim untuk diimpor.' });
         return;
       }
+      const categorySlug = normalizeCategorySlugInput(
+        req.body?.categorySlug,
+        req.body?.categoryName
+      );
+      if (!categorySlug) {
+        res.status(400).json({ error: 'Pilih atau tulis kategori produk tujuan impor terlebih dahulu.' });
+        return;
+      }
       const rows = rawRows.slice(0, 2000).map((r: any) => ({
         name: String(r?.name || '').trim(),
         barcode: String(r?.barcode || '').trim(),
         price: Math.max(0, Math.round(Number(r?.price) || 0)),
       }));
-      const products = bulkUpsertProducts(storeId, rows);
+      const products = bulkUpsertProducts(storeId, rows, {
+        categorySlug,
+        categoryName: typeof req.body?.categoryName === 'string' ? req.body.categoryName : undefined,
+        categorySubtitle:
+          typeof req.body?.categorySubtitle === 'string' ? req.body.categorySubtitle : undefined,
+        brand: typeof req.body?.brand === 'string' ? req.body.brand : undefined,
+      });
       broadcastStoreEvent(storeId, 'products');
-      res.status(201).json({ count: products.length, products });
+      res.status(201).json({
+        count: products.length,
+        products,
+        categories: listStoreCategories(storeId, false),
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengimpor produk Excel.' });
     }
@@ -1897,7 +2019,11 @@ async function startServer() {
         return;
       }
       const body = req.body ?? {};
-      const categorySlug = normalizeCategorySlugInput(body.categorySlug);
+      const categorySlug = normalizeCategorySlugInput(body.categorySlug, body.categoryName);
+      if (!categorySlug) {
+        res.status(400).json({ error: 'Kategori produk wajib dipilih atau ditulis terlebih dahulu.' });
+        return;
+      }
       const name = String(body.name || '').trim();
       const brand = String(body.brand || 'Umum').trim() || 'Umum';
 
@@ -1918,6 +2044,9 @@ async function startServer() {
       const updated = updateProduct(id, {
         storeId,
         categorySlug,
+        categoryName: typeof body.categoryName === 'string' ? body.categoryName : undefined,
+        categorySubtitle:
+          typeof body.categorySubtitle === 'string' ? body.categorySubtitle : undefined,
         name,
         brand,
         variant: String(body.variant || '').trim(),

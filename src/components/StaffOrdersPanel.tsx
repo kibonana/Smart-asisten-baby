@@ -837,7 +837,7 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({ onNotice }
         productName: copy.sampleProduct,
         brand: 'Bimoli',
         variant: 'Klasik',
-        categorySlug: 'sembako',
+        categorySlug: 'contoh-kategori',
         quantity: 1,
         unitPrice: 22000,
         lineTotal: 22000,
@@ -1595,81 +1595,101 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const isPrintingThis = printingReceipt === order.receiptNumber;
             const payMeta = getOrderPaymentMeta(order, copy);
+            const feeAmount = Number(order.serviceFee ?? order.priorityFee ?? 0);
+            const itemPreviewText =
+              order.items.length > 0
+                ? `${order.items
+                    .slice(0, 3)
+                    .map((it) => `${it.productName}${it.quantity > 1 ? ` (${it.quantity}x)` : ''}`)
+                    .join(', ')}${order.items.length > 3 ? `, +${order.items.length - 3} item` : ''}`
+                : `${itemCount} ${copy.itemsUnit}`;
             return (
               <article
                 key={order.receiptNumber}
-                className="rounded-2xl border border-sky-200 bg-[#F8FAFC] hover:bg-white p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3"
               >
-                <div className="min-w-0 space-y-1.5">
-                  {/* Privacy: Show ONLY Nama Konsumen, No. HP, Status Pembayaran ('Cash' / 'Sudah Dibayar') */}
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                      {order.customerName || copy.defaultCustomer}
-                    </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+                    <span className="font-display font-extrabold text-[#1E293B]">
+                      Order #{order.receiptNumber}
+                    </span>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono font-semibold text-[#475569]">
-                      <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      {order.whatsappNumber || '-'}
-                    </span>
-                    <span
-                      className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1 ${payMeta.badgeClass}`}
-                    >
-                      {payMeta.statusText}
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {format24HourTime(order.createdAt)} WIB
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#475569]">
-                    <span className="inline-flex items-center gap-1 font-mono font-bold text-[#0369A1] tabular-nums">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      {format24HourTime(order.createdAt)} WIB
+                  <span
+                    className={`text-[11px] font-extrabold px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 ${payMeta.badgeClass}`}
+                  >
+                    {payMeta.statusText}
+                  </span>
+                </div>
+
+                {/* Privacy: Show ONLY Nama Konsumen, No. HP, item summary, and simple Payment Status */}
+                <div className="space-y-1.5 text-xs sm:text-sm text-[#334155]">
+                  <p className="flex items-center gap-2 font-semibold text-[#1E293B]">
+                    <User className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span className="break-words">
+                      {order.customerName || copy.defaultCustomer} ({order.whatsappNumber || '-'})
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono text-slate-500">{order.receiptNumber}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">
-                      {itemCount} {copy.itemsUnit}
+                  </p>
+                  <p className="flex items-start gap-2 text-slate-600">
+                    <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                    <span className="leading-snug break-words">{itemPreviewText}</span>
+                  </p>
+                  <p className="flex items-center gap-2 font-bold text-[#1E293B]">
+                    <Package className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span className="font-mono tabular-nums">
+                      {formatRupiah(order.totalAmount)} ({payMeta.statusText})
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono font-extrabold text-[#0369A1] tabular-nums">
-                      {formatRupiah(order.totalAmount)}
-                    </span>
-                  </div>
+                  </p>
+                </div>
+
+                <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+                  <p className="text-xs text-slate-600 font-medium tabular-nums">
+                    Subtotal: {formatRupiah(order.subtotalAmount)}
+                    {feeAmount > 0 ? ` + Biaya Layanan: ${formatRupiah(feeAmount)}` : ''} →{' '}
+                    <strong className="text-[#1E293B]">
+                      Total: {formatRupiah(order.totalAmount)}
+                    </strong>
+                  </p>
 
                   {payMeta.isOnlineUnpaid && (
                     <p className="text-xs font-semibold text-orange-700">
                       {copy.unpaidPrintBlockedShort}
                     </p>
                   )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setReviewOrder(order)}
-                    className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
-                  >
-                    <Eye className="w-4 h-4 text-[#0284C7]" />
-                    {copy.reviewOrderBtn}
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setReviewOrder(order)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4 text-[#0284C7]" />
+                      <span>{copy.reviewOrderBtn}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={isPrintingThis || payMeta.isOnlineUnpaid}
-                    title={payMeta.isOnlineUnpaid ? copy.unpaidPrintBlockedShort : undefined}
-                    onClick={() => handlePrintOrderClick(order)}
-                    className="min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-[0_8px_18px_rgba(125,211,252,0.32)] disabled:opacity-50 disabled:cursor-not-allowed btn-pastel-spring"
-                  >
-                    {isPrintingThis ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : payMeta.isOnlineUnpaid ? (
-                      <Lock className="w-4 h-4" />
-                    ) : (
-                      <Printer className="w-4 h-4" />
-                    )}
-                    {isPrintingThis ? copy.printingBtn : copy.printReceiptBtn}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={isPrintingThis || payMeta.isOnlineUnpaid}
+                      title={payMeta.isOnlineUnpaid ? copy.unpaidPrintBlockedShort : undefined}
+                      onClick={() => handlePrintOrderClick(order)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isPrintingThis ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : payMeta.isOnlineUnpaid ? (
+                        <Lock className="w-4 h-4" />
+                      ) : (
+                        <Printer className="w-4 h-4" />
+                      )}
+                      <span>{isPrintingThis ? copy.printingBtn : copy.printReceiptBtn}</span>
+                    </button>
+                  </div>
                 </div>
               </article>
             );

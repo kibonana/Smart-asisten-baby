@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { CategorySlug, PriceTier } from '../types';
 
-/** Official Duluin geometric emblem — sleek shopping bag + upward priority arrow */
+/** Official Duluin geometric emblem — red shopping bag + golden upward priority arrow */
 export const DuluinLogoMark: React.FC<{ className?: string }> = ({
   className = 'w-12 h-12',
 }) => (
@@ -30,38 +30,40 @@ export const DuluinLogoMark: React.FC<{ className?: string }> = ({
     aria-hidden="true"
   >
     <defs>
-      <linearGradient id="duluinMarkGrad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#0284C7" />
-        <stop offset="55%" stopColor="#2563EB" />
-        <stop offset="100%" stopColor="#0D9488" />
+      <linearGradient id="duluinBagGrad" x1="12" y1="14" x2="52" y2="58" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#EF4444" />
+        <stop offset="55%" stopColor="#DC2626" />
+        <stop offset="100%" stopColor="#B91C1C" />
+      </linearGradient>
+      <linearGradient id="duluinArrowGrad" x1="10" y1="50" x2="48" y2="24" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#F59E0B" />
+        <stop offset="55%" stopColor="#FBBF24" />
+        <stop offset="100%" stopColor="#FDE047" />
       </linearGradient>
     </defs>
-    <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#duluinMarkGrad)" />
+    {/* Bag Handle */}
     <path
-      d="M23 23v-3a9 9 0 0 1 18 0v3"
-      stroke="#FFFFFF"
-      strokeWidth="3.2"
+      d="M23 20v-4a9 9 0 0 1 18 0v4"
+      stroke="#B91C1C"
+      strokeWidth="4.2"
       strokeLinecap="round"
     />
-    <rect
-      x="16"
-      y="23"
-      width="32"
-      height="26"
-      rx="7"
-      fill="#FFFFFF"
-      fillOpacity="0.16"
-      stroke="#FFFFFF"
-      strokeWidth="2.8"
-    />
+    {/* Red Bag Body */}
     <path
-      d="M26 39l11-11m0 0h-8m8 0v8"
+      d="M14 20h36l3.2 32.5A5.5 5.5 0 0 1 47.7 58H16.3a5.5 5.5 0 0 1-5.5-5.5L14 20Z"
+      fill="url(#duluinBagGrad)"
+    />
+    {/* Bag Rivets */}
+    <circle cx="23" cy="24.5" r="2.2" fill="#FFFFFF" fillOpacity="0.9" />
+    <circle cx="41" cy="24.5" r="2.2" fill="#FFFFFF" fillOpacity="0.9" />
+    {/* Golden Sweeping Upward Priority Arrow */}
+    <path
+      d="M10 47.5C19 52 33 46.5 41 33.5L46.5 36L47.5 23.5L35 28L39.5 30.8C32.5 41.2 21 46 10 47.5Z"
+      fill="url(#duluinArrowGrad)"
       stroke="#FFFFFF"
-      strokeWidth="3.2"
-      strokeLinecap="round"
+      strokeWidth="1.2"
       strokeLinejoin="round"
     />
-    <circle cx="24" cy="41" r="2.6" fill="#6EE7B7" />
   </svg>
 );
 

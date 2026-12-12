@@ -214,6 +214,25 @@
       },
       "required": ["id", "name", "slug", "createdAt", "updatedAt"]
     },
+    "StoreCategory": {
+      "title": "StoreCategory",
+      "description": "Store-specific custom product catalog category scoped to store_id",
+      "type": "object",
+      "properties": {
+        "store_id": { "type": "integer" },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["store_id", "slug", "name", "createdAt", "updatedAt"]
+    },
     "Product": {
       "title": "Product",
       "description": "Store product record strictly isolated by store_id",
@@ -463,6 +482,10 @@
     "/stores/{storeId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreAuthSetting" },
       "description": "Store salted credential verifiers (staff_auth / owner_auth) and payment configuration (payment_config)"
+    },
+    "/stores/{storeId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/StoreCategory" },
+      "description": "Store-specific custom product catalog categories isolated per store_id"
     },
     "/stores/{storeId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

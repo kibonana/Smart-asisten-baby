@@ -190,6 +190,21 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
     }
 
+    function isValidStoreCategory(data, storeId, categoryId) {
+      return data.keys().hasAll(['store_id', 'slug', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['store_id', 'slug', 'name', 'subtitle', 'createdAt', 'updatedAt'])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.slug is string
+        && data.slug == categoryId
+        && data.slug.size() >= 1 && data.slug.size() <= 64
+        && data.slug.matches('^[a-z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!data.keys().hasAny(['subtitle']) || (data.subtitle is string && data.subtitle.size() <= 200))
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
+    }
+
     function isValidProduct(data, storeId, productId) {
       return data.keys().hasAll([
           'id', 'store_id', 'categorySlug', 'name', 'brand',
@@ -493,6 +508,28 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidNumericId(storeId) && isValidId(settingId);
+      }
+
+      // --- STORE PRODUCT CATEGORIES (/stores/{storeId}/categories/{categoryId}) ---
+      match /categories/{categoryId} {
+        allow get: if isValidNumericId(storeId) && isValidId(categoryId);
+        allow list: if resource.data.store_id == int(storeId);
+        allow create: if isValidNumericId(storeId) && isValidId(categoryId)
+          && storeExists(storeId)
+          && isValidStoreCategory(incoming(), storeId, categoryId);
+        allow update: if isValidNumericId(storeId) && isValidId(categoryId)
+          && storeExists(storeId)
+          && isValidStoreCategory(incoming(), storeId, categoryId)
+          && incoming().store_id == existing().store_id
+          && incoming().slug == existing().slug
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'subtitle', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidNumericId(storeId) && isValidId(categoryId);
       }
 
       // --- STORE PRODUCTS (/stores/{storeId}/products/{productId}) ---

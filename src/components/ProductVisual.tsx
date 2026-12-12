@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
-import { CATEGORY_MAP } from '../constants/categories';
 import type { CategorySlug } from '../types';
 
 interface ProductVisualProps {
@@ -20,15 +19,13 @@ function GenericRetailProductSVG() {
 }
 
 export const ProductVisual: React.FC<ProductVisualProps> = ({
-  categorySlug,
   photoUrl,
   alt,
   className = '',
   fit = 'cover',
 }) => {
   const [imgError, setImgError] = useState(false);
-  const categoryImage = CATEGORY_MAP[categorySlug]?.imageUrl;
-  const resolvedUrl = photoUrl?.trim() || categoryImage || '';
+  const resolvedUrl = photoUrl?.trim() || '';
 
   useEffect(() => {
     setImgError(false);

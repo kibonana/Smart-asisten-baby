@@ -8,6 +8,8 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Clock,
+  Coins,
   Download,
   Edit3,
   Eye,
@@ -25,21 +27,27 @@ import {
   Package,
   Paintbrush,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   ShieldCheck,
+  ShoppingBag,
+  ShoppingCart,
+  Store,
   Tag,
   Trash2,
   Upload,
+  User,
   X,
   AlertTriangle,
 } from 'lucide-react';
 import {
-  CATEGORIES,
+  DEFAULT_SERVICE_FEE_TOTAL,
   formatRupiah,
   resolveCategoryName,
+  slugifyStoreCategoryName,
 } from '../constants/categories';
 import { dataRepository } from '../services/dataRepository';
 import {
@@ -51,16 +59,19 @@ import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse } from '../services/apiClient';
 import {
   fetchStoreFromFirestore,
+  subscribeStoreCategoriesInFirestore,
   subscribeStoreInFirestore,
   subscribeStoreOrdersInFirestore,
   subscribeStoreProductsInFirestore,
 } from '../services/firestoreSync';
 import type {
+  BillingGroupSummary,
   CategorySlug,
   DiscountType,
   ExcelProductRow,
   ProductRecord,
   SalesOrderRecord,
+  ServiceFeeConfig,
   StoreCategoryRecord,
   StorePublicInfo,
   StoreStaffAccount,
@@ -118,7 +129,7 @@ interface ProductFormState {
 }
 
 const EMPTY_FORM: ProductFormState = {
-  categorySlug: 'kebutuhan-harian',
+  categorySlug: '',
   name: '',
   brand: '',
   variant: '',
@@ -341,6 +352,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   // Orders & Notifications
   const [incomingOrders, setIncomingOrders] = useState<SalesOrderRecord[]>([]);
   const [loadingIncomingOrders, setLoadingIncomingOrders] = useState(false);
+  const [todayHistorySummary, setTodayHistorySummary] = useState<{
+    count: number;
+    totalRevenue: number;
+  }>({ count: 0, totalRevenue: 0 });
+  const [ownerBillingRecap, setOwnerBillingRecap] = useState<BillingGroupSummary | null>(null);
+  const [ownerFeeConfig, setOwnerFeeConfig] = useState<ServiceFeeConfig | null>(null);
   const [ordersSubTab, setOrdersSubTab] = useState<'incoming' | 'history'>('incoming');
   const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
   const [orderAlertToast, setOrderAlertToast] = useState<{
@@ -360,6 +377,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [formOpen, setFormOpen] = useState(false);
   const [addMode, setAddMode] = useState<'manual' | 'excel'>('manual');
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
+  const [categorySelectMode, setCategorySelectMode] = useState<'existing' | 'new'>('new');
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategorySubtitle, setNewCategorySubtitle] = useState('');
   const [brandSelectMode, setBrandSelectMode] = useState<'existing' | 'new'>('existing');
   const [savingProduct, setSavingProduct] = useState(false);
   const [modalNotice, setModalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -369,6 +389,36 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [excelRows, setExcelRows] = useState<ExcelProductRow[]>([]);
   const [excelParsing, setExcelParsing] = useState(false);
   const [excelImporting, setExcelImporting] = useState(false);
+  const [excelCategoryMode, setExcelCategoryMode] = useState<'existing' | 'new'>('new');
+  const [excelCategorySlug, setExcelCategorySlug] = useState('');
+  const [excelCategoryName, setExcelCategoryName] = useState('');
+  const [excelCategorySubtitle, setExcelCategorySubtitle] = useState('');
+
+  // Store Category Create / Edit / Delete Modals
+  const [categoryModalMode, setCategoryModalMode] = useState<'create' | 'edit' | null>(null);
+  const [editingCategoryTarget, setEditingCategoryTarget] = useState<{
+    slug: string;
+    name: string;
+    subtitle: string;
+    count: number;
+  } | null>(null);
+  const [categoryNameInput, setCategoryNameInput] = useState('');
+  const [categorySubtitleInput, setCategorySubtitleInput] = useState('');
+  const [categoryModalNotice, setCategoryModalNotice] = useState<string | null>(null);
+  const [savingCategory, setSavingCategory] = useState(false);
+
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<{
+    slug: string;
+    name: string;
+    subtitle: string;
+    count: number;
+  } | null>(null);
+  const [deleteReassignMode, setDeleteReassignMode] = useState<'existing' | 'new'>('existing');
+  const [deleteReassignSlug, setDeleteReassignSlug] = useState('');
+  const [deleteReassignNewName, setDeleteReassignNewName] = useState('');
+  const [deleteReassignNewSubtitle, setDeleteReassignNewSubtitle] = useState('');
+  const [deleteCategoryNotice, setDeleteCategoryNotice] = useState<string | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<ProductRecord | null>(null);
@@ -543,6 +593,64 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     }
   }, [staffToken, loggedInStore?.id, loadProducts, loadIncomingOrders]);
 
+  // Real today's completed order summary for the top store summary card
+  useEffect(() => {
+    if (!staffToken || !loggedInStore?.id) {
+      setTodayHistorySummary({ count: 0, totalRevenue: 0 });
+      return;
+    }
+    let cancelled = false;
+    dataRepository
+      .listOrderHistory(loggedInStore.id, {
+        period: 'daily',
+        staffToken: staffToken || undefined,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setTodayHistorySummary(res.summary);
+        }
+      })
+      .catch(() => {
+        // Keep existing metrics if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [staffToken, loggedInStore?.id, historyRefreshSignal, incomingOrders.length]);
+
+  // Owner-only real billing summary (strictly hidden unless ownerToken is verified)
+  useEffect(() => {
+    if (!ownerToken || !loggedInStore?.id) {
+      setOwnerBillingRecap(null);
+      setOwnerFeeConfig(null);
+      return;
+    }
+    let cancelled = false;
+    const ownerUid = loggedInStore.ownerUserId || loggedInStore.userId || '';
+    const rootStoreId = loggedInStore.parentStoreId || loggedInStore.id;
+    void (async () => {
+      try {
+        const branches = await dataRepository
+          .listOwnerBranches(ownerUid, rootStoreId, ownerToken)
+          .catch(() => [loggedInStore]);
+        const res = await dataRepository.fetchOwnerBillingRecap(
+          loggedInStore,
+          branches.length > 0 ? branches : [loggedInStore],
+          ownerToken
+        );
+        if (!cancelled) {
+          setOwnerFeeConfig(res.config);
+          setOwnerBillingRecap(res.recap);
+        }
+      } catch {
+        // Keep prior state on transient failure
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerToken, loggedInStore, historyRefreshSignal, incomingOrders.length]);
+
   // Multi-device live SSE & Firestore subscriptions per active store_id
   useEffect(() => {
     if (!staffToken || !loggedInStore?.id) return;
@@ -581,6 +689,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     let unsubFsStore: () => void = () => {};
     let unsubFsOrders: () => void = () => {};
     let unsubFsProducts: () => void = () => {};
+    let unsubFsCategories: () => void = () => {};
 
     if (isFirebaseConfigured) {
       unsubFsStore = subscribeStoreInFirestore(storeId, (remoteStore) => {
@@ -612,6 +721,17 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             .catch(() => {});
         }
       });
+
+      let hadRemoteCats = false;
+      unsubFsCategories = subscribeStoreCategoriesInFirestore(storeId, (remoteCats) => {
+        if (remoteCats.length > 0 || hadRemoteCats) {
+          hadRemoteCats = true;
+          void dataRepository
+            .syncCategoriesSnapshot(storeId, remoteCats)
+            .then(() => loadProducts(storeId))
+            .catch(() => {});
+        }
+      });
     }
 
     const pollTimer =
@@ -626,6 +746,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       unsubFsStore();
       unsubFsOrders();
       unsubFsProducts();
+      unsubFsCategories();
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
       if (pollTimer) window.clearInterval(pollTimer);
     };
@@ -638,37 +759,49 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     onBackgroundChanged,
   ]);
 
-  // Derived catalog stages (Category -> Brand -> SKU)
+  // Derived catalog stages (Category -> Brand -> SKU) strictly from per-store custom categories
   const categoryStats = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of products) {
-      const slug = p.categorySlug || 'umum';
+      const slug = String(p.categorySlug || '').trim().toLowerCase();
+      if (!slug) continue;
       counts.set(slug, (counts.get(slug) || 0) + 1);
     }
-    const mergedMap = new Map<string, { slug: string; name: string; subtitle: string; count: number }>();
-    for (const cat of CATEGORIES) {
-      mergedMap.set(cat.slug, {
-        slug: cat.slug,
-        name: cat.name,
-        subtitle: cat.subtitle,
-        count: counts.get(cat.slug) || 0,
+    const mergedMap = new Map<
+      string,
+      { slug: string; name: string; subtitle: string; count: number }
+    >();
+    for (const sc of staffCategories) {
+      const slug = String(sc.slug || '').trim().toLowerCase();
+      if (!slug) continue;
+      mergedMap.set(slug, {
+        slug,
+        name: sc.name || resolveCategoryName(slug),
+        subtitle: sc.subtitle || '',
+        count: counts.get(slug) || 0,
       });
     }
-    for (const sc of staffCategories) {
-      if (!mergedMap.has(sc.slug)) {
-        mergedMap.set(sc.slug, {
-          slug: sc.slug,
-          name: sc.name || resolveCategoryName(sc.slug),
-          subtitle: sc.subtitle || 'Kategori produk toko',
-          count: counts.get(sc.slug) || 0,
+    for (const [slug, cnt] of counts.entries()) {
+      if (!mergedMap.has(slug)) {
+        mergedMap.set(slug, {
+          slug,
+          name: resolveCategoryName(slug) || slug,
+          subtitle: '',
+          count: cnt,
         });
       }
     }
-    return Array.from(mergedMap.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return a.name.localeCompare(b.name, 'id');
-    });
+    return Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
   }, [products, staffCategories]);
+
+  const resolveStaffCatName = useCallback(
+    (slug: string | null | undefined): string => {
+      const clean = String(slug || '').trim().toLowerCase();
+      if (!clean) return '';
+      return resolveCategoryName(clean, staffCategories) || clean;
+    },
+    [staffCategories]
+  );
 
   const allBrands = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
@@ -688,7 +821,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     const scoped =
       catalogCategory === 'ALL'
         ? products
-        : products.filter((p) => (p.categorySlug || 'umum') === catalogCategory);
+        : products.filter((p) => String(p.categorySlug || '').trim().toLowerCase() === catalogCategory);
     for (const p of scoped) {
       const cleanBrand = (p.brand || '').trim() || 'Umum';
       const key = cleanBrand.toLowerCase();
@@ -708,19 +841,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           p.brand.toLowerCase().includes(q) ||
           (p.variant || '').toLowerCase().includes(q) ||
           (p.barcode || '').toLowerCase().includes(q) ||
-          resolveCategoryName(p.categorySlug).toLowerCase().includes(q)
+          resolveStaffCatName(p.categorySlug).toLowerCase().includes(q)
       );
     }
     if (!catalogCategory || !catalogBrand) return [];
     return products.filter((p) => {
       const matchesCat =
-        catalogCategory === 'ALL' || (p.categorySlug || 'umum') === catalogCategory;
+        catalogCategory === 'ALL' ||
+        String(p.categorySlug || '').trim().toLowerCase() === catalogCategory;
       if (!matchesCat) return false;
       if (catalogBrand === 'ALL') return true;
       const bName = ((p.brand || '').trim() || 'Umum').toLowerCase();
       return bName === catalogBrand.toLowerCase();
     });
-  }, [products, searchFilter, catalogCategory, catalogBrand]);
+  }, [products, searchFilter, catalogCategory, catalogBrand, resolveStaffCatName]);
 
   const inventoryProducts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -812,11 +946,23 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const openAddModal = (initialMode: 'manual' | 'excel' = 'manual') => {
     const preselectedCategory: CategorySlug =
-      catalogCategory && catalogCategory !== 'ALL' ? catalogCategory : 'kebutuhan-harian';
+      catalogCategory && catalogCategory !== 'ALL'
+        ? catalogCategory
+        : categoryStats[0]?.slug || '';
     const preselectedBrand =
       catalogBrand && catalogBrand !== 'ALL'
         ? allBrands.find((b) => b.key === catalogBrand.toLowerCase())?.label || ''
         : '';
+
+    const hasSavedCats = categoryStats.length > 0;
+    setCategorySelectMode(hasSavedCats ? 'existing' : 'new');
+    setNewCategoryName('');
+    setNewCategorySubtitle('');
+
+    setExcelCategoryMode(hasSavedCats ? 'existing' : 'new');
+    setExcelCategorySlug(preselectedCategory);
+    setExcelCategoryName('');
+    setExcelCategorySubtitle('');
 
     setForm({
       ...EMPTY_FORM,
@@ -824,7 +970,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       brand: preselectedBrand,
     });
     setBrandSelectMode(
-      allBrands.length > 0 && (!preselectedBrand || allBrands.some((b) => b.label.toLowerCase() === preselectedBrand.toLowerCase()))
+      allBrands.length > 0 &&
+        (!preselectedBrand ||
+          allBrands.some((b) => b.label.toLowerCase() === preselectedBrand.toLowerCase()))
         ? 'existing'
         : 'new'
     );
@@ -840,11 +988,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     const isKnownBrand = allBrands.some(
       (b) => b.label.toLowerCase() === (p.brand || '').trim().toLowerCase()
     );
+    const cleanSlug = String(p.categorySlug || '').trim().toLowerCase();
+    const isKnownCat = Boolean(cleanSlug && categoryStats.some((c) => c.slug === cleanSlug));
+    setCategorySelectMode(isKnownCat || categoryStats.length > 0 ? 'existing' : 'new');
+    setNewCategoryName(cleanSlug && !isKnownCat ? resolveStaffCatName(cleanSlug) : '');
+    setNewCategorySubtitle('');
     setBrandSelectMode(isKnownBrand ? 'existing' : 'new');
     setAddMode('manual');
     setForm({
       id: p.id,
-      categorySlug: p.categorySlug || 'kebutuhan-harian',
+      categorySlug: cleanSlug || categoryStats[0]?.slug || '',
       name: p.name,
       brand: p.brand,
       variant: p.variant,
@@ -884,6 +1037,38 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       return;
     }
 
+    let resolvedCategorySlug = '';
+    let resolvedCategoryName = '';
+    let resolvedCategorySubtitle = '';
+
+    if (categorySelectMode === 'new' || categoryStats.length === 0) {
+      const typedName = newCategoryName.trim();
+      const slug = slugifyStoreCategoryName(typedName);
+      if (!typedName || !slug) {
+        setModalNotice({
+          type: 'err',
+          text: 'Nama kategori produk wajib diisi dengan huruf atau angka.',
+        });
+        return;
+      }
+      resolvedCategorySlug = slug;
+      resolvedCategoryName = typedName;
+      resolvedCategorySubtitle = newCategorySubtitle.trim();
+    } else {
+      const selectedSlug = String(form.categorySlug || '').trim().toLowerCase();
+      if (!selectedSlug) {
+        setModalNotice({
+          type: 'err',
+          text: 'Pilih kategori yang tersedia atau buat kategori baru.',
+        });
+        return;
+      }
+      const matched = categoryStats.find((c) => c.slug === selectedSlug);
+      resolvedCategorySlug = selectedSlug;
+      resolvedCategoryName = matched?.name || resolveStaffCatName(selectedSlug) || selectedSlug;
+      resolvedCategorySubtitle = matched?.subtitle || '';
+    }
+
     const pricing = dataRepository.computeDiscountedPricing({
       originalPrice: Number(form.originalPrice) || 0,
       discountType: form.discountType,
@@ -897,7 +1082,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const productPayload = {
         id: form.id,
         storeId: loggedInStore.id,
-        categorySlug: form.categorySlug,
+        categorySlug: resolvedCategorySlug,
+        categoryName: resolvedCategoryName,
+        categorySubtitle: resolvedCategorySubtitle,
         name: form.name.trim(),
         brand: form.brand.trim(),
         variant: form.variant.trim(),
@@ -1109,20 +1296,58 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const handleConfirmExcelImport = async () => {
     if (!loggedInStore || validExcelRows.length === 0) return;
+
+    let resolvedCategorySlug = '';
+    let resolvedCategoryName = '';
+    let resolvedCategorySubtitle = '';
+
+    if (excelCategoryMode === 'new' || categoryStats.length === 0) {
+      const typedName = excelCategoryName.trim();
+      const slug = slugifyStoreCategoryName(typedName);
+      if (!typedName || !slug) {
+        setModalNotice({
+          type: 'err',
+          text: 'Nama kategori produk wajib diisi sebelum mengimpor file Excel.',
+        });
+        return;
+      }
+      resolvedCategorySlug = slug;
+      resolvedCategoryName = typedName;
+      resolvedCategorySubtitle = excelCategorySubtitle.trim();
+    } else {
+      const selectedSlug = String(excelCategorySlug || '').trim().toLowerCase();
+      if (!selectedSlug) {
+        setModalNotice({
+          type: 'err',
+          text: 'Pilih kategori tujuan atau tulis nama kategori baru.',
+        });
+        return;
+      }
+      const matched = categoryStats.find((c) => c.slug === selectedSlug);
+      resolvedCategorySlug = selectedSlug;
+      resolvedCategoryName = matched?.name || resolveStaffCatName(selectedSlug) || selectedSlug;
+      resolvedCategorySubtitle = matched?.subtitle || '';
+    }
+
     setExcelImporting(true);
     setModalNotice(null);
     try {
       const result = await dataRepository.bulkImportExcelProducts(
         loggedInStore.id,
         validExcelRows.map((r) => ({ name: r.name, barcode: r.barcode, price: r.price })),
-        staffToken || undefined
+        {
+          staffToken: staffToken || undefined,
+          categorySlug: resolvedCategorySlug,
+          categoryName: resolvedCategoryName,
+          categorySubtitle: resolvedCategorySubtitle,
+        }
       );
       setFormOpen(false);
       setExcelRows([]);
       setExcelFileName('');
       setBannerMessage({
         type: 'ok',
-        text: `Berhasil mengimpor ${result.importedCount} produk ke katalog ${loggedInStore.name}.`,
+        text: `Berhasil mengimpor ${result.importedCount} produk ke kategori "${resolvedCategoryName}" (${loggedInStore.name}).`,
       });
       await loadProducts(loggedInStore.id);
     } catch (err: unknown) {
@@ -1132,6 +1357,158 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       });
     } finally {
       setExcelImporting(false);
+    }
+  };
+
+  // --- CUSTOM STORE CATEGORY CRUD HANDLERS ---
+  const openCreateCategoryModal = () => {
+    setCategoryModalMode('create');
+    setEditingCategoryTarget(null);
+    setCategoryNameInput('');
+    setCategorySubtitleInput('');
+    setCategoryModalNotice(null);
+  };
+
+  const openEditCategoryModal = (cat: {
+    slug: string;
+    name: string;
+    subtitle: string;
+    count: number;
+  }) => {
+    setCategoryModalMode('edit');
+    setEditingCategoryTarget(cat);
+    setCategoryNameInput(cat.name);
+    setCategorySubtitleInput(cat.subtitle || '');
+    setCategoryModalNotice(null);
+  };
+
+  const handleSaveCategoryModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loggedInStore) return;
+    const cleanName = categoryNameInput.trim();
+    const derivedSlug = slugifyStoreCategoryName(cleanName);
+    if (!cleanName || !derivedSlug) {
+      setCategoryModalNotice('Nama kategori wajib diisi dengan huruf atau angka.');
+      return;
+    }
+
+    setSavingCategory(true);
+    setCategoryModalNotice(null);
+    try {
+      if (categoryModalMode === 'edit' && editingCategoryTarget) {
+        const res = await dataRepository.updateStoreCategory(
+          loggedInStore.id,
+          editingCategoryTarget.slug,
+          { name: cleanName, subtitle: categorySubtitleInput.trim() },
+          staffToken || undefined
+        );
+        if (catalogCategory === editingCategoryTarget.slug) {
+          setCatalogCategory(res.newSlug);
+        }
+        setBannerMessage({
+          type: 'ok',
+          text: `Kategori "${res.category.name}" berhasil diperbarui.`,
+        });
+      } else {
+        const created = await dataRepository.createStoreCategory(
+          loggedInStore.id,
+          { name: cleanName, subtitle: categorySubtitleInput.trim() },
+          staffToken || undefined
+        );
+        setBannerMessage({
+          type: 'ok',
+          text: `Kategori "${created.name}" berhasil dibuat dan siap digunakan.`,
+        });
+      }
+      setCategoryModalMode(null);
+      setEditingCategoryTarget(null);
+      await loadProducts(loggedInStore.id);
+    } catch (err: unknown) {
+      setCategoryModalNotice(
+        err instanceof Error ? tr(err.message) : 'Gagal menyimpan kategori toko.'
+      );
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const openDeleteCategoryModal = (cat: {
+    slug: string;
+    name: string;
+    subtitle: string;
+    count: number;
+  }) => {
+    const otherCats = categoryStats.filter((c) => c.slug !== cat.slug);
+    setDeleteCategoryTarget(cat);
+    setDeleteReassignMode(otherCats.length > 0 ? 'existing' : 'new');
+    setDeleteReassignSlug(otherCats[0]?.slug || '');
+    setDeleteReassignNewName('');
+    setDeleteReassignNewSubtitle('');
+    setDeleteCategoryNotice(null);
+  };
+
+  const handleConfirmDeleteCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loggedInStore || !deleteCategoryTarget) return;
+
+    let options:
+      | {
+          reassignToSlug?: string;
+          reassignToName?: string;
+          reassignToSubtitle?: string;
+        }
+      | undefined;
+
+    if (deleteCategoryTarget.count > 0) {
+      if (deleteReassignMode === 'existing') {
+        if (!deleteReassignSlug) {
+          setDeleteCategoryNotice('Pilih kategori tujuan pemindahan produk terlebih dahulu.');
+          return;
+        }
+        options = { reassignToSlug: deleteReassignSlug };
+      } else {
+        const cleanDestName = deleteReassignNewName.trim();
+        const destSlug = slugifyStoreCategoryName(cleanDestName);
+        if (!cleanDestName || !destSlug) {
+          setDeleteCategoryNotice('Nama kategori tujuan wajib diisi dengan huruf atau angka.');
+          return;
+        }
+        if (destSlug === deleteCategoryTarget.slug) {
+          setDeleteCategoryNotice('Kategori tujuan harus berbeda dari kategori yang dihapus.');
+          return;
+        }
+        options = {
+          reassignToName: cleanDestName,
+          reassignToSubtitle: deleteReassignNewSubtitle.trim(),
+        };
+      }
+    }
+
+    setDeletingCategory(true);
+    setDeleteCategoryNotice(null);
+    try {
+      await dataRepository.deleteStoreCategory(
+        loggedInStore.id,
+        deleteCategoryTarget.slug,
+        options,
+        staffToken || undefined
+      );
+      if (catalogCategory === deleteCategoryTarget.slug) {
+        setCatalogCategory(null);
+        setCatalogBrand(null);
+      }
+      setBannerMessage({
+        type: 'ok',
+        text: `Kategori "${deleteCategoryTarget.name}" berhasil dihapus.`,
+      });
+      setDeleteCategoryTarget(null);
+      await loadProducts(loggedInStore.id);
+    } catch (err: unknown) {
+      setDeleteCategoryNotice(
+        err instanceof Error ? tr(err.message) : 'Gagal menghapus kategori.'
+      );
+    } finally {
+      setDeletingCategory(false);
     }
   };
 
@@ -1463,222 +1840,399 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     onBackHome();
   };
 
+  const incomingOrdersUnusedAnchor = 1;
+  void incomingOrdersUnusedAnchor;
+
+  const incomingRevenueToday = incomingOrders.reduce(
+    (sum, ord) => sum + (Number(ord.totalAmount) || 0),
+    0
+  );
+  const todayTotalRevenue = todayHistorySummary.totalRevenue + incomingRevenueToday;
+  const todayTotalTx = todayHistorySummary.count + incomingOrders.length;
+
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-28 sm:pb-32 space-y-5 overflow-x-clip">
-      {/* Real-time Incoming Order Alert Banner */}
-      {orderAlertToast && (
-        <div
-          role="alert"
-          className={`sticky top-16 z-30 rounded-2xl p-3.5 sm:p-4 border shadow-lg flex flex-wrap items-center justify-between gap-3 ${
-            orderAlertToast.kind === 'paid_online'
-              ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-              : 'bg-amber-50 border-amber-300 text-amber-950'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <Bell className="w-5 h-5 shrink-0 text-emerald-700 animate-bounce" />
-            <div className="min-w-0">
-              <p className="font-display text-sm font-extrabold">
-                {orderAlertToast.kind === 'paid_online'
-                  ? 'Pembayaran Online Sudah Dibayar · Orderan Baru!'
-                  : 'Orderan Cash Baru Masuk'}
-              </p>
-              <p className="text-xs font-semibold">
-                {orderAlertToast.customerName} · {formatRupiah(orderAlertToast.totalAmount)}
-              </p>
+    <div className="min-h-screen flex flex-col">
+      {/* MOCKUP 3 TOP HEADER */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
+        <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 min-h-[60px] py-2 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBackHome}
+            aria-label="Kembali ke Beranda"
+            className="w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+
+          <div className="min-w-0 flex-1 text-center px-1">
+            <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+              <span className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B]">
+                Menu Toko —
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <DuluinLogoMark className="w-6 h-6 shrink-0" />
+                <span className="font-display text-sm sm:text-lg font-black text-[#DC2626]">
+                  Duluin
+                </span>
+              </span>
             </div>
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug break-words">
+              {loggedInStore.name}
+              {loggedInStore.isBranch ? ` (${loggedInStore.branchLabel || 'Cabang'})` : ''} ·{' '}
+              {staffAccount?.name || loggedInStore.userId}
+            </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setActiveTab('incoming');
                 setOrdersSubTab('incoming');
-                setOrderAlertToast(null);
               }}
-              className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-emerald-300 text-[#1E293B] text-xs font-extrabold cursor-pointer"
+              aria-label="Notifikasi Pesanan Masuk"
+              className="relative w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer"
             >
-              Buka Orderan
-            </button>
-            <button
-              type="button"
-              onClick={() => setOrderAlertToast(null)}
-              aria-label="Tutup"
-              className="w-8 h-8 rounded-full bg-white/80 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 1. COMPACT STORE HEADER CARD */}
-      <section className="rounded-3xl bg-white/95 border border-sky-200 p-4 sm:p-5 shadow-[0_12px_32px_rgba(148,163,184,0.16)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <DuluinLogoMark className="w-12 h-12 shrink-0" />
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-                {loggedInStore.name}
-              </h1>
-              {loggedInStore.isBranch && (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
-                  {loggedInStore.branchLabel || 'Cabang'}
+              <Bell className="w-5 h-5" />
+              {incomingOrders.length > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center">
+                  {incomingOrders.length}
                 </span>
               )}
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                Gratis Selamanya
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-4 sm:pt-5 pb-28 sm:pb-32 space-y-4 overflow-x-clip">
+        {/* Real-time Incoming Order Alert Banner */}
+        {orderAlertToast && (
+          <div
+            role="alert"
+            className={`sticky top-16 z-30 rounded-2xl p-3.5 sm:p-4 border shadow-lg flex flex-wrap items-center justify-between gap-3 ${
+              orderAlertToast.kind === 'paid_online'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Bell className="w-5 h-5 shrink-0 text-emerald-700 animate-bounce" />
+              <div className="min-w-0">
+                <p className="font-display text-sm font-extrabold">
+                  {orderAlertToast.kind === 'paid_online'
+                    ? 'Pembayaran Online Sudah Dibayar · Orderan Baru!'
+                    : 'Orderan Cash Baru Masuk'}
+                </p>
+                <p className="text-xs font-semibold">
+                  {orderAlertToast.customerName} · {formatRupiah(orderAlertToast.totalAmount)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('incoming');
+                  setOrdersSubTab('incoming');
+                  setOrderAlertToast(null);
+                }}
+                className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-emerald-300 text-[#1E293B] text-xs font-extrabold cursor-pointer"
+              >
+                Buka Orderan
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderAlertToast(null)}
+                aria-label="Tutup"
+                className="w-8 h-8 rounded-full bg-white/80 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 1. MOCKUP 3 WARM SUMMARY CARD (REAL REVENUE & OWNER-ONLY BILLING SPLIT) */}
+        <section className="rounded-2xl bg-gradient-to-br from-[#FFFDF7] to-[#FEF9EE] border border-amber-200/80 p-4 sm:p-5 shadow-xs space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 items-start">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-600">Pendapatan Hari Ini</p>
+              <p className="font-display text-2xl sm:text-3xl font-black text-[#1E293B] tabular-nums">
+                {formatRupiah(todayTotalRevenue)}
+              </p>
+              <span className="inline-block px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                100% Gratis Tanpa Biaya Langganan
               </span>
             </div>
-            <p className="text-xs sm:text-sm text-[#475569] font-medium">
-              Kasir / Pegawai:{' '}
-              <span className="font-bold text-[#1E293B]">
-                {staffAccount?.name || loggedInStore.userId}
+
+            <div className="sm:border-l sm:border-amber-200/70 sm:pl-4 space-y-1">
+              <p className="text-xs font-semibold text-slate-600">Total Transaksi Hari Ini</p>
+              <p className="font-display text-xl sm:text-2xl font-black text-[#1E293B] tabular-nums">
+                {todayTotalTx} Pesanan
+              </p>
+              <p className="text-xs text-slate-600 font-medium tabular-nums">
+                {todayHistorySummary.count} Selesai · {incomingOrders.length} Diproses
+              </p>
+            </div>
+          </div>
+
+          {/* Strictly Owner-Only Billing Recap inside Summary Card (hidden from regular Staff) */}
+          {ownerToken && (
+            <div className="pt-3 border-t border-amber-200/80 space-y-2">
+              <p className="text-xs font-semibold text-slate-600">
+                Biaya Layanan Aplikasi ({formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL)}/Trx)
+              </p>
+              <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] tabular-nums">
+                Total Tagihan: {formatRupiah(ownerBillingRecap?.totalServiceFee || 0)}
+              </p>
+              <p className="text-xs text-slate-600 tabular-nums">
+                Bagian Pengembang:{' '}
+                <strong className="text-[#1E293B]">
+                  {formatRupiah(ownerBillingRecap?.totalDeveloperShare || 0)}
+                </strong>{' '}
+                | Insentif Toko:{' '}
+                <strong className="text-emerald-700">
+                  {formatRupiah(ownerBillingRecap?.totalStoreShare || 0)}
+                </strong>
+              </p>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Biaya layanan aplikasi Rp5.000/transaksi dibebankan ke konsumen .Rp1.500 insentive
+                Toko, Rp3.500 untuk pemeliharaan sistem aplikasi/bln.
+              </p>
+              {ownerBillingRecap && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold ${
+                    ownerBillingRecap.dueStatus === 'overdue'
+                      ? 'bg-rose-100 text-rose-800'
+                      : ownerBillingRecap.dueStatus === 'settled'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100/80 text-amber-900'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {ownerBillingRecap.dueStatus === 'settled'
+                      ? 'Tagihan Lunas'
+                      : ownerBillingRecap.dueStatus === 'overdue'
+                        ? `Lewat Jatuh Tempo (${ownerBillingRecap.maxLateDays} Hari)`
+                        : `Batas Pembayaran: ${ownerBillingRecap.daysRemaining} Hari Lagi (Jatuh Tempo ${ownerBillingRecap.maxLateDays} Hari)`}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 2. MOCKUP 3 4-TILE COLORFUL ACTION ICON GRID */}
+        <section className="space-y-2.5">
+          <div className="grid grid-cols-4 gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('incoming');
+                setOrdersSubTab('incoming');
+              }}
+              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
+                activeTab === 'incoming' || activeTab === 'history'
+                  ? 'border-sky-400 ring-2 ring-sky-100'
+                  : 'border-slate-200 hover:border-sky-300'
+              }`}
+            >
+              <span className="relative w-11 h-11 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shadow-xs">
+                <ShoppingCart className="w-5 h-5" />
+                {incomingOrders.length > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-black flex items-center justify-center">
+                    {incomingOrders.length}
+                  </span>
+                )}
               </span>
-              {loggedInStore.city ? ` · ${loggedInStore.city}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className="min-h-[42px] px-4 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Menu Owner</span>
-          </button>
-          <button
-            type="button"
-            onClick={onBackHome}
-            className="min-h-[42px] px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#475569] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4 shrink-0" />
-            <span>Beranda</span>
-          </button>
-        </div>
-      </section>
-
-      {/* 2. SYMMETRICAL 2-COLUMN MAIN MENU GRID (ZERO TRUNCATION) */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('products');
-            setCatalogCategory(null);
-            setCatalogBrand(null);
-            setSearchFilter('');
-          }}
-          className={`min-h-[76px] p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-            activeTab === 'products'
-              ? 'bg-[#E0F2FE] border-sky-400 text-[#0369A1] shadow-sm'
-              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50/70'
-          }`}
-        >
-          <Package className="w-5 h-5 shrink-0" />
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">Katalog</span>
-            <span className="block text-[11px] text-[#475569] mt-0.5">{products.length} produk</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('incoming');
-            setOrdersSubTab('incoming');
-          }}
-          className={`relative min-h-[76px] p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-            activeTab === 'incoming' || activeTab === 'history'
-              ? 'bg-[#ECFDF5] border-emerald-400 text-[#047857] shadow-sm'
-              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-emerald-50/60'
-          }`}
-        >
-          <div className="flex items-center justify-between w-full">
-            <Inbox className="w-5 h-5 shrink-0" />
-            {incomingOrders.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black">
-                {incomingOrders.length}
+              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                Pesanan Baru
               </span>
-            )}
-          </div>
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">Orderan</span>
-            <span className="block text-[11px] text-[#475569] mt-0.5">
-              {incomingOrders.length > 0 ? `${incomingOrders.length} masuk` : 'Cek orderan'}
-            </span>
-          </div>
-        </button>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('inventory')}
-          className={`min-h-[76px] p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-            activeTab === 'inventory'
-              ? 'bg-[#FFFBEB] border-amber-400 text-[#92400E] shadow-sm'
-              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-amber-50/60'
-          }`}
-        >
-          <Tag className="w-5 h-5 shrink-0" />
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">
-              Harga & Diskon
-            </span>
-            <span className="block text-[11px] text-[#475569] mt-0.5">Harga, promo & stok</span>
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('products');
+                setCatalogCategory(null);
+                setCatalogBrand(null);
+                setSearchFilter('');
+              }}
+              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
+                activeTab === 'products'
+                  ? 'border-emerald-400 ring-2 ring-emerald-100'
+                  : 'border-slate-200 hover:border-emerald-300'
+              }`}
+            >
+              <span className="w-11 h-11 rounded-2xl bg-[#10B981] text-white flex items-center justify-center shadow-xs">
+                <Package className="w-5 h-5" />
+              </span>
+              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                Katalog Produk
+              </span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('dashboard')}
-          className={`min-h-[76px] p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-            activeTab === 'dashboard'
-              ? 'bg-[#E0F2FE] border-sky-400 text-[#0369A1] shadow-sm'
-              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50/70'
-          }`}
-        >
-          <BarChart3 className="w-5 h-5 shrink-0" />
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">
-              Menu Owner
-            </span>
-            <span className="block text-[11px] text-[#475569] mt-0.5">
-              Cabang, pegawai & laporan
-            </span>
-          </div>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('inventory')}
+              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
+                activeTab === 'inventory'
+                  ? 'border-amber-400 ring-2 ring-amber-100'
+                  : 'border-slate-200 hover:border-amber-300'
+              }`}
+            >
+              <span className="w-11 h-11 rounded-2xl bg-[#F59E0B] text-white flex items-center justify-center shadow-xs">
+                <Coins className="w-5 h-5" />
+              </span>
+              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                Harga &amp; Diskon
+              </span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('backup')}
-          className={`min-h-[76px] p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-            activeTab === 'backup'
-              ? 'bg-[#F0F9FF] border-sky-400 text-[#0369A1] shadow-sm'
-              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50/70'
-          }`}
-        >
-          <HardDrive className="w-5 h-5 shrink-0" />
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">
-              Printer & Backup
-            </span>
-            <span className="block text-[11px] text-[#475569] mt-0.5">Cetak & latar toko</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
+                activeTab === 'dashboard'
+                  ? 'border-purple-400 ring-2 ring-purple-100'
+                  : 'border-slate-200 hover:border-purple-300'
+              }`}
+            >
+              <span className="w-11 h-11 rounded-2xl bg-[#8B5CF6] text-white flex items-center justify-center shadow-xs">
+                <Store className="w-5 h-5" />
+              </span>
+              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                Menu Owner
+              </span>
+            </button>
           </div>
-        </button>
 
-        <button
-          type="button"
-          onClick={handleLogoutPortal}
-          className="min-h-[76px] p-3.5 rounded-2xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-800 text-left transition-all cursor-pointer flex flex-col justify-between"
-        >
-          <LogOut className="w-5 h-5 shrink-0" />
-          <div className="mt-2">
-            <span className="block font-display text-sm font-extrabold leading-tight">Keluar</span>
-            <span className="block text-[11px] text-rose-700 mt-0.5">Tutup menu toko</span>
+          {/* Quick Secondary Strip for History, Printer & Backup, and Logout */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('history');
+                  setOrdersSubTab('history');
+                }}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Riwayat Orderan</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('backup')}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'backup'
+                    ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Printer &amp; Backup</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogoutPortal}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Keluar</span>
+            </button>
           </div>
-        </button>
-      </section>
+        </section>
+
+        {/* Active Priority Orders Preview right below grid on Products overview */}
+        {activeTab === 'products' && incomingOrders.length > 0 && (
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+                Pesanan Aktif (Jalur Prioritas)
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('incoming');
+                  setOrdersSubTab('incoming');
+                }}
+                className="text-xs sm:text-sm font-extrabold text-[#0369A1] hover:underline cursor-pointer"
+              >
+                Lihat Semua ({incomingOrders.length})
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {incomingOrders.slice(0, 2).map((order) => {
+                const statusBadge =
+                  order.paymentStatus === 'paid'
+                    ? { label: 'Sudah Dibayar', cls: 'bg-emerald-100 text-emerald-800' }
+                    : (order.paymentMethod || 'cash') === 'cash'
+                      ? { label: 'Cash / Bayar di Toko', cls: 'bg-amber-100 text-amber-900' }
+                      : { label: 'Menunggu Pembayaran', cls: 'bg-orange-100 text-orange-800' };
+                const itemsText = order.items
+                  .slice(0, 3)
+                  .map((it) => `${it.productName}${it.quantity > 1 ? ` x${it.quantity}` : ''}`)
+                  .join(', ');
+                return (
+                  <div
+                    key={order.receiptNumber}
+                    className="rounded-2xl bg-white border border-slate-200 p-4 shadow-xs space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-sm font-extrabold text-[#1E293B]">
+                        Order #{order.receiptNumber}
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${statusBadge.cls}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-xs text-slate-600">
+                      <p className="flex items-center gap-1.5 font-semibold text-[#1E293B]">
+                        <User className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>
+                          {order.customerName} ({order.whatsappNumber || '-'})
+                        </span>
+                      </p>
+                      <p className="flex items-start gap-1.5">
+                        <ShoppingBag className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                        <span>{itemsText || `${order.items.length} produk`}</span>
+                      </p>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-extrabold text-[#1E293B]">
+                        Total: {formatRupiah(order.totalAmount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('incoming');
+                          setOrdersSubTab('incoming');
+                        }}
+                        className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        Proses &amp; Cetak Struk
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
       {bannerMessage && (
         <div
@@ -1796,7 +2350,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                               {p.name}
                             </h3>
                             <p className="text-[11px] text-[#64748B]">
-                              {resolveCategoryName(p.categorySlug)}
+                              {resolveStaffCatName(p.categorySlug)}
                               {p.barcode ? ` · Kode: ${p.barcode}` : ''}
                             </p>
                             <div className="pt-1 flex flex-wrap items-center gap-2">
@@ -1839,57 +2393,130 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               )}
             </div>
           ) : catalogCategory === null ? (
-            /* STAGE 1: KATEGORI GRID (CLEAN, NO STACKED FILTERS) */
+            /* STAGE 1: KATEGORI GRID (KOSONG UNTUK TOKO BARU, BUAT / EDIT / HAPUS PER TOKO) */
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div>
                   <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
                     Pilih Kategori Produk
                   </h2>
                   <p className="text-xs text-[#64748B]">
-                    Klik kategori untuk melihat merek dan daftar SKU produk
+                    Buat dan atur kategori khusus toko ini. Kategori tersimpan otomatis untuk input stok berikutnya.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCatalogCategory('ALL');
-                    setCatalogBrand('ALL');
-                  }}
-                  className="min-h-[38px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold cursor-pointer"
-                >
-                  Lihat Semua SKU ({products.length})
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openCreateCategoryModal}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-300 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Buat Kategori</span>
+                  </button>
+                  {products.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogCategory('ALL');
+                        setCatalogBrand('ALL');
+                      }}
+                      className="min-h-[38px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold cursor-pointer"
+                    >
+                      Lihat Semua SKU ({products.length})
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                {categoryStats.map((cat) => (
-                  <button
-                    key={cat.slug}
-                    type="button"
-                    onClick={() => {
-                      setCatalogCategory(cat.slug);
-                      setCatalogBrand(null);
-                    }}
-                    className="rounded-2xl bg-white hover:bg-[#F0F9FF] border border-sky-200 p-4 text-left transition-all cursor-pointer shadow-xs flex flex-col justify-between gap-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="w-9 h-9 rounded-xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center">
-                        <FolderOpen className="w-4 h-4" />
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold">
-                        {cat.count} SKU
-                      </span>
+              {categoryStats.length === 0 ? (
+                <div className="rounded-3xl bg-white border border-sky-200 p-8 sm:p-10 text-center space-y-4 shadow-xs">
+                  <div className="w-12 h-12 rounded-2xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center mx-auto">
+                    <FolderOpen className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1 max-w-md mx-auto">
+                    <h3 className="font-display text-base font-extrabold text-[#1E293B]">
+                      Belum Ada Kategori Produk
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
+                      Toko Anda masih baru dan daftar kategori masih kosong. Silakan buat kategori sesuai jenis barang toko Anda, atau langsung tambah produk sambil menulis nama kategorinya.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={openCreateCategoryModal}
+                      className="min-h-[42px] px-5 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-300 text-[#0369A1] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Buat Kategori Pertama</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAddModal('manual')}
+                      className="btn-pastel-spring min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Package className="w-4 h-4" />
+                      <span>Tambah Produk &amp; Kategori</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {categoryStats.map((cat) => (
+                    <div
+                      key={cat.slug}
+                      className="rounded-2xl bg-white hover:bg-[#F8FAFC] border border-sky-200 p-4 transition-all shadow-xs flex flex-col justify-between gap-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatalogCategory(cat.slug);
+                          setCatalogBrand(null);
+                        }}
+                        className="w-full text-left cursor-pointer space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="w-9 h-9 rounded-xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
+                            <FolderOpen className="w-4 h-4" />
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold shrink-0">
+                            {cat.count} SKU
+                          </span>
+                        </div>
+                        <div>
+                          <h3 className="font-display text-sm font-extrabold text-[#1E293B] leading-snug break-words">
+                            {cat.name}
+                          </h3>
+                          {cat.subtitle && (
+                            <p className="text-[11px] text-[#64748B] leading-snug mt-0.5 break-words">
+                              {cat.subtitle}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-sky-100">
+                        <button
+                          type="button"
+                          onClick={() => openEditCategoryModal(cat)}
+                          className="min-h-[32px] px-3 py-1 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDeleteCategoryModal(cat)}
+                          className="min-h-[32px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Hapus</span>
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <h3 className="font-display text-sm font-extrabold text-[#1E293B] leading-snug">
-                        {cat.name}
-                      </h3>
-                      <p className="text-[11px] text-[#64748B] leading-snug mt-0.5">{cat.subtitle}</p>
-                    </div>
-                  </button>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : catalogBrand === null ? (
             /* STAGE 2: BRAND LIST INSIDE CHOSEN CATEGORY */
@@ -1909,7 +2536,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   </button>
                   <ChevronRight className="w-4 h-4 text-[#94A3B8]" />
                   <span>
-                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveCategoryName(catalogCategory)}
+                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveStaffCatName(catalogCategory)}
                   </span>
                 </div>
                 <button
@@ -1977,7 +2604,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     onClick={() => setCatalogBrand(null)}
                     className="text-[#0284C7] hover:underline cursor-pointer"
                   >
-                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveCategoryName(catalogCategory)}
+                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveStaffCatName(catalogCategory)}
                   </button>
                   <ChevronRight className="w-4 h-4 text-[#94A3B8]" />
                   <span>{catalogBrand === 'ALL' ? 'Semua Brand' : catalogBrand}</span>
@@ -2017,7 +2644,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             <p className="text-[11px] text-[#64748B]">
                               {[p.variant, p.sizeVolume, p.barcode ? `Kode: ${p.barcode}` : '']
                                 .filter(Boolean)
-                                .join(' · ') || resolveCategoryName(p.categorySlug)}
+                                .join(' · ') || resolveStaffCatName(p.categorySlug)}
                             </p>
                             <div className="pt-1 flex flex-wrap items-center gap-2">
                               <span className="font-display text-sm font-black text-[#0F172A]">
@@ -2650,20 +3277,59 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 <form onSubmit={handleSaveProduct} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Kategori Produk
-                      </label>
-                      <select
-                        value={form.categorySlug}
-                        onChange={(e) => setForm((p) => ({ ...p, categorySlug: e.target.value }))}
-                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
-                      >
-                        {CATEGORIES.map((c) => (
-                          <option key={c.slug} value={c.slug}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-[#1E293B]">
+                          Kategori Produk *
+                        </label>
+                        {categoryStats.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCategorySelectMode((m) => (m === 'existing' ? 'new' : 'existing'))
+                            }
+                            className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
+                          >
+                            {categorySelectMode === 'existing'
+                              ? '+ Tulis Kategori Baru'
+                              : 'Pilih Kategori Ada'}
+                          </button>
+                        )}
+                      </div>
+                      {categorySelectMode === 'existing' && categoryStats.length > 0 ? (
+                        <select
+                          required
+                          value={form.categorySlug}
+                          onChange={(e) => setForm((p) => ({ ...p, categorySlug: e.target.value }))}
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
+                        >
+                          <option value="">-- Pilih Kategori --</option>
+                          {categoryStats.map((c) => (
+                            <option key={c.slug} value={c.slug}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <input
+                            type="text"
+                            required
+                            maxLength={80}
+                            value={newCategoryName}
+                            onChange={(e) => setNewCategoryName(e.target.value)}
+                            placeholder="Tulis nama kategori (misal: Susu Bayi, Popok, Obat)"
+                            className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
+                          />
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={newCategorySubtitle}
+                            onChange={(e) => setNewCategorySubtitle(e.target.value)}
+                            placeholder="Keterangan singkat kategori (opsional)"
+                            className="w-full min-h-[38px] px-3.5 py-1.5 rounded-xl border border-sky-100 bg-slate-50 text-xs"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -2889,6 +3555,64 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               ) : (
                 /* UPLOAD FILE EXCEL TAB */
                 <div className="space-y-4">
+                  <div className="rounded-2xl bg-white border border-sky-200 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-[#1E293B]">
+                        Kategori Tujuan Produk Excel *
+                      </label>
+                      {categoryStats.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExcelCategoryMode((m) => (m === 'existing' ? 'new' : 'existing'))
+                          }
+                          className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
+                        >
+                          {excelCategoryMode === 'existing'
+                            ? '+ Tulis Kategori Baru'
+                            : 'Pilih Kategori Ada'}
+                        </button>
+                      )}
+                    </div>
+
+                    {excelCategoryMode === 'existing' && categoryStats.length > 0 ? (
+                      <select
+                        value={excelCategorySlug}
+                        onChange={(e) => setExcelCategorySlug(e.target.value)}
+                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
+                      >
+                        <option value="">-- Pilih Kategori --</option>
+                        {categoryStats.map((c) => (
+                          <option key={c.slug} value={c.slug}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={excelCategoryName}
+                          onChange={(e) => setExcelCategoryName(e.target.value)}
+                          placeholder="Tulis nama kategori baru..."
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
+                        />
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={excelCategorySubtitle}
+                          onChange={(e) => setExcelCategorySubtitle(e.target.value)}
+                          placeholder="Keterangan kategori (opsional)"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-100 bg-slate-50 text-xs"
+                        />
+                      </div>
+                    )}
+                    <p className="text-[11px] text-[#64748B]">
+                      Kategori ini otomatis tersimpan di daftar kategori toko Anda untuk input barang berikutnya.
+                    </p>
+                  </div>
+
                   <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-2.5">
                     <p className="font-display text-sm font-extrabold text-[#1E293B]">
                       Format File Excel (.xlsx, .xls, .csv)
@@ -3048,6 +3772,289 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* CREATE / EDIT STORE CATEGORY MODAL */}
+      {categoryModalMode && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full border border-sky-200 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
+                  {categoryModalMode === 'edit' ? 'Edit Kategori Produk' : 'Buat Kategori Baru'}
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  {categoryModalMode === 'edit'
+                    ? 'Ubah nama atau detail keterangan kategori. Produk terkait otomatis ikut diperbarui.'
+                    : 'Kategori baru tersimpan khusus untuk toko ini.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCategoryModalMode(null)}
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {categoryModalNotice && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {categoryModalNotice}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveCategoryModal} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                  Nama Kategori *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={categoryNameInput}
+                  onChange={(e) => setCategoryNameInput(e.target.value)}
+                  placeholder="Contoh: Susu Formula, Dot & Botol, Obat Demam"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                  Keterangan Kategori (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={200}
+                  value={categorySubtitleInput}
+                  onChange={(e) => setCategorySubtitleInput(e.target.value)}
+                  placeholder="Detail singkat mengenai jenis barang dalam kategori ini..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={savingCategory}
+                  onClick={() => setCategoryModalMode(null)}
+                  className="min-h-[42px] px-4 py-2 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#475569] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCategory}
+                  className="btn-pastel-spring min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingCategory ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  <span>{savingCategory ? 'Menyimpan...' : 'Simpan Kategori'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE STORE CATEGORY MODAL (WITH REASSIGNMENT WHEN IT HAS PRODUCTS) */}
+      {deleteCategoryTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full border border-rose-200 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-7 h-7 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
+                  Hapus Kategori &ldquo;{deleteCategoryTarget.name}&rdquo;?
+                </h3>
+                <p className="text-xs text-[#475569] mt-0.5 leading-relaxed">
+                  {deleteCategoryTarget.count > 0
+                    ? `Masih ada ${deleteCategoryTarget.count} produk di kategori ini. Pilih kategori tujuan agar semua produk dipindahkan dengan aman sebelum kategori dihapus.`
+                    : 'Kategori ini belum memiliki produk dan dapat langsung dihapus dari daftar toko.'}
+                </p>
+              </div>
+            </div>
+
+            {deleteCategoryNotice && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {deleteCategoryNotice}
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmDeleteCategory} className="space-y-3.5">
+              {deleteCategoryTarget.count > 0 && (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-[#1E293B]">
+                      Pindahkan Produk ke Kategori:
+                    </label>
+                    {categoryStats.some((c) => c.slug !== deleteCategoryTarget.slug) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDeleteReassignMode((m) => (m === 'existing' ? 'new' : 'existing'))
+                        }
+                        className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
+                      >
+                        {deleteReassignMode === 'existing'
+                          ? '+ Tulis Kategori Baru'
+                          : 'Pilih Kategori Ada'}
+                      </button>
+                    )}
+                  </div>
+
+                  {deleteReassignMode === 'existing' &&
+                  categoryStats.some((c) => c.slug !== deleteCategoryTarget.slug) ? (
+                    <select
+                      required
+                      value={deleteReassignSlug}
+                      onChange={(e) => setDeleteReassignSlug(e.target.value)}
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
+                    >
+                      <option value="">-- Pilih Kategori Tujuan --</option>
+                      {categoryStats
+                        .filter((c) => c.slug !== deleteCategoryTarget.slug)
+                        .map((c) => (
+                          <option key={c.slug} value={c.slug}>
+                            {c.name} ({c.count} SKU)
+                          </option>
+                        ))}
+                    </select>
+                  ) : (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        required
+                        maxLength={80}
+                        value={deleteReassignNewName}
+                        onChange={(e) => setDeleteReassignNewName(e.target.value)}
+                        placeholder="Nama kategori tujuan baru..."
+                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
+                      />
+                      <input
+                        type="text"
+                        maxLength={200}
+                        value={deleteReassignNewSubtitle}
+                        onChange={(e) => setDeleteReassignNewSubtitle(e.target.value)}
+                        placeholder="Keterangan kategori baru (opsional)"
+                        className="w-full min-h-[38px] px-3.5 py-1.5 rounded-xl border border-sky-100 bg-white text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={deletingCategory}
+                  onClick={() => setDeleteCategoryTarget(null)}
+                  className="min-h-[42px] px-4 py-2 rounded-full bg-white border border-sky-200 text-xs font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingCategory}
+                  className="min-h-[42px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {deletingCategory
+                    ? 'Menghapus...'
+                    : deleteCategoryTarget.count > 0
+                      ? 'Pindahkan & Hapus'
+                      : 'Ya, Hapus Kategori'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* MOCKUP 3 FIXED BOTTOM 4-TAB NAVIGATION BAR */}
+      <nav
+        aria-label="Navigasi Portal Toko"
+        className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200 shadow-[0_-8px_24px_rgba(148,163,184,0.14)] pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="max-w-xl mx-auto px-2 min-h-[62px] grid grid-cols-4 items-center">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('products');
+              setCatalogCategory(null);
+              setCatalogBrand(null);
+            }}
+            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'products' || activeTab === 'inventory'
+                ? 'text-[#059669] font-extrabold'
+                : 'text-slate-500 hover:text-slate-800 font-semibold'
+            }`}
+          >
+            <Package className="w-5 h-5" />
+            <span className="text-[11px] leading-none">Katalog</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('incoming');
+              setOrdersSubTab('incoming');
+            }}
+            className={`relative min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'incoming' || activeTab === 'history'
+                ? 'text-[#0284C7] font-extrabold'
+                : 'text-slate-500 hover:text-slate-800 font-semibold'
+            }`}
+          >
+            <div className="relative">
+              <ShoppingCart className="w-5 h-5" />
+              {incomingOrders.length > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                  {incomingOrders.length}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] leading-none">Pesanan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'text-purple-700 font-extrabold'
+                : 'text-slate-500 hover:text-slate-800 font-semibold'
+            }`}
+          >
+            <Coins className="w-5 h-5" />
+            <span className="text-[11px] leading-none">Rekap Owner</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('backup')}
+            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'backup'
+                ? 'text-[#0284C7] font-extrabold'
+                : 'text-slate-500 hover:text-slate-800 font-semibold'
+            }`}
+          >
+            <Store className="w-5 h-5" />
+            <span className="text-[11px] leading-none">Profil &amp; Print</span>
+          </button>
+        </div>
+      </nav>
     </main>
+    </div>
   );
 };

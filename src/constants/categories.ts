@@ -5,66 +5,38 @@ import type {
   DiscountType,
 } from '../types';
 
-export const CATEGORIES: CategoryInfo[] = [
-  {
-    slug: 'umum',
-    name: 'Kebutuhan Umum',
-    subtitle: 'Produk harian toko & kebutuhan serba ada',
-  },
-  {
-    slug: 'kebutuhan-harian',
-    name: 'Kebutuhan Harian',
-    subtitle: 'Kebutuhan pokok, rumah tangga & perlengkapan harian',
-  },
-  {
-    slug: 'sembako',
-    name: 'Sembako & Dapur',
-    subtitle: 'Beras, minyak, gula, bumbu & bahan masakan',
-  },
-  {
-    slug: 'minuman',
-    name: 'Minuman',
-    subtitle: 'Air mineral, teh, kopi, susu UHT & minuman segar',
-  },
-  {
-    slug: 'makanan-ringan',
-    name: 'Makanan & Camilan',
-    subtitle: 'Biskuit, roti, mie instan, dan makanan siap saji',
-  },
-  {
-    slug: 'perawatan-diri',
-    name: 'Perawatan Diri',
-    subtitle: 'Sabun, sampo, perawatan tubuh & kosmetik harian',
-  },
-  {
-    slug: 'kesehatan',
-    name: 'Kesehatan & Obat',
-    subtitle: 'Vitamin, obat bebas, P3K & kebersihan keluarga',
-  },
-  {
-    slug: 'perlengkapan-rumah',
-    name: 'Perlengkapan Rumah',
-    subtitle: 'Deterjen, pembersih lantai, tisu & alat rumah tangga',
-  },
-  {
-    slug: 'promo-spesial',
-    name: 'Promo Spesial',
-    subtitle: 'Produk pilihan harga hemat & paket bundling',
-  },
-];
+export const CATEGORIES: CategoryInfo[] = [];
 
-export const CATEGORY_MAP: Record<CategorySlug, CategoryInfo> = CATEGORIES.reduce(
-  (acc, item) => {
-    acc[item.slug] = item;
-    return acc;
-  },
-  {} as Record<CategorySlug, CategoryInfo>
-);
+export const CATEGORY_MAP: Record<CategorySlug, CategoryInfo> = {};
 
-export function resolveCategoryName(slug: string): string {
+export function slugifyStoreCategoryName(name: string): string {
+  const cleaned = String(name || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s_-]/g, '')
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64)
+    .replace(/-$/g, '');
+  return cleaned;
+}
+
+export function resolveCategoryName(
+  slug: string,
+  customCategories?: Array<Pick<CategoryInfo, 'slug' | 'name'>>
+): string {
   const clean = String(slug || '').trim().toLowerCase();
-  if (!clean) return 'Kebutuhan Umum';
-  if (CATEGORY_MAP[clean]) return CATEGORY_MAP[clean].name;
+  if (!clean) return '';
+  if (Array.isArray(customCategories) && customCategories.length > 0) {
+    const found = customCategories.find((c) => String(c.slug || '').trim().toLowerCase() === clean);
+    if (found && String(found.name || '').trim()) {
+      return String(found.name).trim();
+    }
+  }
+  if (CATEGORY_MAP[clean]?.name) return CATEGORY_MAP[clean].name;
   return clean
     .split(/[-_]+/)
     .filter(Boolean)
@@ -82,13 +54,7 @@ export const DEFAULT_BUSINESS_CATEGORY_NAMES: string[] = [
 ];
 
 export function slugifyCategoryName(name: string): string {
-  return String(name || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '') || 'umum';
+  return slugifyStoreCategoryName(name) || 'kategori';
 }
 
 export const DEFAULT_BUSINESS_CATEGORIES: BusinessCategoryRecord[] =

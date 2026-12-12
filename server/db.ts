@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import Database from 'better-sqlite3';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -32,6 +32,7 @@ import {
   type SalesOrderRecord,
   type ServiceFeeConfig,
   type StoreAdminRecord,
+  type StoreCategoryRecord,
   type StorePaymentSettings,
   type StorePublicInfo,
   type StoreStaffAccount,
@@ -45,8 +46,10 @@ import {
   calculateBillingOverdueMetrics,
   normalizeServiceFeeConfig,
   normalizeStoreIdentity,
+  resolveCategoryName,
   resolveOrderServiceFeeBreakdown,
   slugifyCategoryName,
+  slugifyStoreCategoryName,
 } from '../src/constants/categories.ts';
 import {
   doesDeveloperAdMatchStore,
@@ -69,8 +72,78 @@ if (!fs.existsSync(BANNER_UPLOAD_DIR)) {
   fs.mkdirSync(BANNER_UPLOAD_DIR, { recursive: true });
 }
 
+function normalizeBindArg(val: unknown): SQLInputValue {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'string' || typeof val === 'bigint' || val instanceof Uint8Array) return val;
+  return String(val);
+}
+
+class SqliteCompatDatabase {
+  private raw: DatabaseSync;
+  private txDepth = 0;
+
+  constructor(filename: string) {
+    this.raw = new DatabaseSync(filename);
+  }
+
+  pragma(statement: string): void {
+    this.raw.exec(`PRAGMA ${statement};`);
+  }
+
+  exec(sql: string): void {
+    this.raw.exec(sql);
+  }
+
+  prepare(sql: string) {
+    const stmt = this.raw.prepare(sql);
+    return {
+      run: (...args: unknown[]) => stmt.run(...args.map(normalizeBindArg)),
+      get: (...args: unknown[]) => stmt.get(...args.map(normalizeBindArg)) as any,
+      all: (...args: unknown[]) => stmt.all(...args.map(normalizeBindArg)) as any[],
+    };
+  }
+
+  transaction<T extends (...args: any[]) => any>(fn: T): T {
+    return ((...args: any[]) => {
+      const depth = this.txDepth;
+      const savepoint = `sp_${depth}`;
+      if (depth === 0) {
+        this.raw.exec('BEGIN IMMEDIATE');
+      } else {
+        this.raw.exec(`SAVEPOINT ${savepoint}`);
+      }
+      this.txDepth = depth + 1;
+      try {
+        const result = fn(...args);
+        if (depth === 0) {
+          this.raw.exec('COMMIT');
+        } else {
+          this.raw.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        }
+        return result;
+      } catch (err) {
+        try {
+          if (depth === 0) {
+            this.raw.exec('ROLLBACK');
+          } else {
+            this.raw.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+            this.raw.exec(`RELEASE SAVEPOINT ${savepoint}`);
+          }
+        } catch {
+          // ignore rollback error
+        }
+        throw err;
+      } finally {
+        this.txDepth = depth;
+      }
+    }) as T;
+  }
+}
+
 const DB_PATH = path.join(DATA_DIR, 'smart_baby.db');
-const db = new Database(DB_PATH);
+const db = new SqliteCompatDatabase(DB_PATH);
 
 db.pragma('journal_mode = WAL');
 db.pragma('busy_timeout = 5000');
@@ -345,6 +418,17 @@ export function initDatabase(): void {
 
 function createMultiStoreTables(): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS store_categories (
+      store_id INTEGER NOT NULL,
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      subtitle TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      PRIMARY KEY (store_id, slug),
+      FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS products (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store_id INTEGER NOT NULL,
@@ -2130,7 +2214,7 @@ function mapProductRow(row: any): ProductRecord {
     id: row.id,
     storeId: row.store_id,
     store_id: row.store_id,
-    categorySlug: (row.category_slug || 'umum') as CategorySlug,
+    categorySlug: String(row.category_slug || '').trim().toLowerCase() as CategorySlug,
     name: row.name,
     brand: row.brand || 'Umum',
     variant: row.variant || '',
@@ -2279,6 +2363,8 @@ export function getProductById(storeId: number, id: number): ProductRecord | nul
 export interface ProductUpsertInput {
   storeId: number;
   categorySlug: CategorySlug;
+  categoryName?: string;
+  categorySubtitle?: string;
   name: string;
   brand: string;
   variant: string;
@@ -2301,7 +2387,331 @@ export interface ProductUpsertInput {
   stockQty: number;
 }
 
+const STORE_CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
+
+function resolveAndValidateStoreCategorySlug(rawSlug?: string, rawName?: string): string {
+  const fromSlug = String(rawSlug || '').trim().toLowerCase();
+  if (fromSlug && STORE_CATEGORY_SLUG_REGEX.test(fromSlug)) {
+    return fromSlug;
+  }
+  const fromName = slugifyStoreCategoryName(String(rawName || ''));
+  if (fromName && STORE_CATEGORY_SLUG_REGEX.test(fromName)) {
+    return fromName;
+  }
+  throw new Error('Kategori produk wajib diisi dengan huruf atau angka yang valid.');
+}
+
+function ensureStoreCategoryRow(
+  storeId: number,
+  rawSlug: string,
+  rawName?: string,
+  rawSubtitle?: string
+): { slug: string; name: string; subtitle: string } {
+  const slug = resolveAndValidateStoreCategorySlug(rawSlug, rawName);
+  const existing = db
+    .prepare(`SELECT slug, name, subtitle FROM store_categories WHERE store_id = ? AND slug = ?`)
+    .get(storeId, slug) as { slug: string; name: string; subtitle: string } | undefined;
+  if (existing) {
+    return existing;
+  }
+  const cleanName = String(rawName || '').trim().slice(0, 80) || resolveCategoryName(slug) || slug;
+  const cleanSubtitle = String(rawSubtitle || '').trim().slice(0, 200);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO store_categories (store_id, slug, name, subtitle, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(storeId, slug, cleanName, cleanSubtitle, nowIso, nowIso);
+  return { slug, name: cleanName, subtitle: cleanSubtitle };
+}
+
+export function listStoreCategories(
+  storeId: number,
+  onlyAvailableStock = false
+): StoreCategoryRecord[] {
+  const savedRows = db
+    .prepare(
+      `SELECT store_id, slug, name, subtitle, created_at, updated_at
+       FROM store_categories
+       WHERE store_id = ?`
+    )
+    .all(storeId) as Array<{
+    store_id: number;
+    slug: string;
+    name: string;
+    subtitle: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+
+  const productStatsRows = db
+    .prepare(
+      `SELECT LOWER(TRIM(p.category_slug)) as slug,
+              COUNT(*) as product_count,
+              SUM(CASE WHEN COALESCE(si.stock_qty, 0) > 0 THEN 1 ELSE 0 END) as available_count
+       FROM products p
+       LEFT JOIN store_inventory si ON si.product_id = p.id
+       WHERE p.store_id = ? AND p.is_active = 1 AND TRIM(p.category_slug) != ''
+       GROUP BY LOWER(TRIM(p.category_slug))`
+    )
+    .all(storeId) as Array<{
+    slug: string;
+    product_count: number;
+    available_count: number;
+  }>;
+
+  const statsMap = new Map<string, { productCount: number; availableCount: number }>();
+  for (const row of productStatsRows) {
+    const slug = String(row.slug || '').trim().toLowerCase();
+    if (!slug) continue;
+    statsMap.set(slug, {
+      productCount: Number(row.product_count) || 0,
+      availableCount: Number(row.available_count) || 0,
+    });
+  }
+
+  const bySlug = new Map<string, StoreCategoryRecord>();
+  for (const row of savedRows) {
+    const slug = String(row.slug || '').trim().toLowerCase();
+    if (!slug) continue;
+    const stats = statsMap.get(slug) || { productCount: 0, availableCount: 0 };
+    bySlug.set(slug, {
+      store_id: storeId,
+      slug,
+      name: String(row.name || '').trim() || resolveCategoryName(slug) || slug,
+      subtitle: String(row.subtitle || '').trim(),
+      productCount: stats.productCount,
+      availableCount: stats.availableCount,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    });
+  }
+
+  // Backward-compatible discovery for existing products created before store_categories existed
+  for (const [slug, stats] of statsMap.entries()) {
+    if (!bySlug.has(slug)) {
+      bySlug.set(slug, {
+        store_id: storeId,
+        slug,
+        name: resolveCategoryName(slug) || slug,
+        subtitle: '',
+        productCount: stats.productCount,
+        availableCount: stats.availableCount,
+      });
+    }
+  }
+
+  let list = Array.from(bySlug.values());
+  if (onlyAvailableStock) {
+    list = list.filter((c) => c.availableCount > 0);
+  }
+  list.sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  return list;
+}
+
+export function upsertStoreCategory(
+  storeId: number,
+  input: { slug?: string; name: string; subtitle?: string }
+): StoreCategoryRecord {
+  const cleanName = String(input.name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama kategori wajib diisi.');
+  }
+  const slug = resolveAndValidateStoreCategorySlug(input.slug, cleanName);
+  const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO store_categories (store_id, slug, name, subtitle, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(store_id, slug) DO UPDATE SET
+       name = excluded.name,
+       subtitle = excluded.subtitle,
+       updated_at = excluded.updated_at`
+  ).run(storeId, slug, cleanName, cleanSubtitle, nowIso, nowIso);
+
+  const all = listStoreCategories(storeId, false);
+  return (
+    all.find((c) => c.slug === slug) || {
+      store_id: storeId,
+      slug,
+      name: cleanName,
+      subtitle: cleanSubtitle,
+      productCount: 0,
+      availableCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+  );
+}
+
+export function updateStoreCategory(
+  storeId: number,
+  currentSlugInput: string,
+  input: { name: string; subtitle?: string }
+): { category: StoreCategoryRecord; oldSlug: string; newSlug: string } {
+  const oldSlug = String(currentSlugInput || '').trim().toLowerCase();
+  if (!oldSlug || !STORE_CATEGORY_SLUG_REGEX.test(oldSlug)) {
+    throw new Error('Kategori yang akan diubah tidak valid.');
+  }
+  const cleanName = String(input.name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama kategori wajib diisi.');
+  }
+  const newSlug = slugifyStoreCategoryName(cleanName);
+  if (!newSlug || !STORE_CATEGORY_SLUG_REGEX.test(newSlug)) {
+    throw new Error('Nama kategori harus mengandung huruf atau angka.');
+  }
+  const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+  const nowIso = new Date().toISOString();
+
+  const existingOld = db
+    .prepare(`SELECT slug, created_at FROM store_categories WHERE store_id = ? AND slug = ?`)
+    .get(storeId, oldSlug) as { slug: string; created_at: string } | undefined;
+  const oldProductRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM products WHERE store_id = ? AND is_active = 1 AND LOWER(TRIM(category_slug)) = ?`
+    )
+    .get(storeId, oldSlug) as { cnt: number };
+
+  if (!existingOld && Number(oldProductRow?.cnt || 0) === 0) {
+    throw new Error('Kategori tidak ditemukan di toko ini.');
+  }
+
+  if (newSlug !== oldSlug) {
+    const conflictCat = db
+      .prepare(`SELECT 1 as ok FROM store_categories WHERE store_id = ? AND slug = ?`)
+      .get(storeId, newSlug);
+    const conflictProd = db
+      .prepare(
+        `SELECT 1 as ok FROM products WHERE store_id = ? AND is_active = 1 AND LOWER(TRIM(category_slug)) = ? LIMIT 1`
+      )
+      .get(storeId, newSlug);
+    if (conflictCat || conflictProd) {
+      throw new Error(`Kategori "${cleanName}" sudah ada di toko ini.`);
+    }
+  }
+
+  const tx = db.transaction(() => {
+    const createdAt = existingOld?.created_at || nowIso;
+    if (newSlug === oldSlug) {
+      db.prepare(
+        `INSERT INTO store_categories (store_id, slug, name, subtitle, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(store_id, slug) DO UPDATE SET
+           name = excluded.name,
+           subtitle = excluded.subtitle,
+           updated_at = excluded.updated_at`
+      ).run(storeId, newSlug, cleanName, cleanSubtitle, createdAt, nowIso);
+    } else {
+      db.prepare(
+        `INSERT INTO store_categories (store_id, slug, name, subtitle, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(storeId, newSlug, cleanName, cleanSubtitle, createdAt, nowIso);
+      db.prepare(
+        `UPDATE products
+         SET category_slug = ?, updated_at = datetime('now', 'localtime')
+         WHERE store_id = ? AND LOWER(TRIM(category_slug)) = ?`
+      ).run(newSlug, storeId, oldSlug);
+      db.prepare(`DELETE FROM store_categories WHERE store_id = ? AND slug = ?`).run(
+        storeId,
+        oldSlug
+      );
+    }
+  });
+
+  tx();
+  const updated =
+    listStoreCategories(storeId, false).find((c) => c.slug === newSlug) || {
+      store_id: storeId,
+      slug: newSlug,
+      name: cleanName,
+      subtitle: cleanSubtitle,
+      productCount: Number(oldProductRow?.cnt || 0),
+      availableCount: 0,
+      createdAt: existingOld?.created_at || nowIso,
+      updatedAt: nowIso,
+    };
+
+  return { category: updated, oldSlug, newSlug };
+}
+
+export function deleteStoreCategory(
+  storeId: number,
+  slugInput: string,
+  options?: {
+    reassignToSlug?: string;
+    reassignToName?: string;
+    reassignToSubtitle?: string;
+  }
+): {
+  deletedSlug: string;
+  reassignedToSlug?: string;
+  reassignedCount: number;
+  targetCategory?: StoreCategoryRecord;
+} {
+  const targetSlug = String(slugInput || '').trim().toLowerCase();
+  if (!targetSlug || !STORE_CATEGORY_SLUG_REGEX.test(targetSlug)) {
+    throw new Error('Slug kategori tidak valid.');
+  }
+
+  const activeCountRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM products WHERE store_id = ? AND is_active = 1 AND LOWER(TRIM(category_slug)) = ?`
+    )
+    .get(storeId, targetSlug) as { cnt: number };
+  const productCount = Number(activeCountRow?.cnt || 0);
+
+  let destSlug = '';
+  let destName = String(options?.reassignToName || '').trim().slice(0, 80);
+  const destSubtitle = String(options?.reassignToSubtitle || '').trim().slice(0, 200);
+
+  if (productCount > 0) {
+    if (options?.reassignToSlug?.trim()) {
+      destSlug = options.reassignToSlug.trim().toLowerCase();
+    } else if (destName) {
+      destSlug = slugifyStoreCategoryName(destName);
+    }
+    if (!destSlug || !STORE_CATEGORY_SLUG_REGEX.test(destSlug)) {
+      throw new Error(
+        `Kategori ini masih memiliki ${productCount} produk. Pilih atau tulis kategori tujuan sebelum menghapus.`
+      );
+    }
+    if (destSlug === targetSlug) {
+      throw new Error('Kategori tujuan pemindahan produk harus berbeda dari kategori yang dihapus.');
+    }
+  }
+
+  const tx = db.transaction(() => {
+    if (productCount > 0 && destSlug) {
+      ensureStoreCategoryRow(storeId, destSlug, destName || undefined, destSubtitle);
+      db.prepare(
+        `UPDATE products
+         SET category_slug = ?, updated_at = datetime('now', 'localtime')
+         WHERE store_id = ? AND LOWER(TRIM(category_slug)) = ?`
+      ).run(destSlug, storeId, targetSlug);
+    }
+    db.prepare(`DELETE FROM store_categories WHERE store_id = ? AND slug = ?`).run(
+      storeId,
+      targetSlug
+    );
+  });
+
+  tx();
+
+  const targetCategory = destSlug
+    ? listStoreCategories(storeId, false).find((c) => c.slug === destSlug)
+    : undefined;
+
+  return {
+    deletedSlug: targetSlug,
+    reassignedToSlug: destSlug || undefined,
+    reassignedCount: productCount,
+    targetCategory,
+  };
+}
+
 export function createProduct(input: ProductUpsertInput): ProductRecord {
+  const categorySlug = resolveAndValidateStoreCategorySlug(input.categorySlug, input.categoryName);
   const pricing = computeDiscountedPricing({
     originalPrice: input.originalPrice,
     discountType: input.discountType,
@@ -2310,6 +2720,12 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
   });
 
   const runCreate = db.transaction(() => {
+    ensureStoreCategoryRow(
+      input.storeId,
+      categorySlug,
+      input.categoryName,
+      input.categorySubtitle
+    );
     const info = db
       .prepare(
         `INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
@@ -2317,7 +2733,7 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
       )
       .run(
         input.storeId,
-        input.categorySlug || 'umum',
+        categorySlug,
         input.name,
         input.brand || 'Umum',
         input.variant,
@@ -2373,12 +2789,24 @@ export function createProduct(input: ProductUpsertInput): ProductRecord {
 
 export function bulkUpsertProducts(
   storeId: number,
-  rows: Array<Pick<ExcelProductRow, 'name' | 'barcode' | 'price'>>
+  rows: Array<Pick<ExcelProductRow, 'name' | 'barcode' | 'price'>>,
+  options?: {
+    categorySlug?: string;
+    categoryName?: string;
+    categorySubtitle?: string;
+    brand?: string;
+  }
 ): ProductRecord[] {
   const cleanRows = rows.filter(
     (r) => String(r.name || '').trim() && Number.isFinite(Number(r.price)) && Number(r.price) >= 0
   );
   if (cleanRows.length === 0) return [];
+
+  const categorySlug = resolveAndValidateStoreCategorySlug(
+    options?.categorySlug,
+    options?.categoryName
+  );
+  const cleanBrand = String(options?.brand || 'Umum').trim().slice(0, 100) || 'Umum';
 
   const createdOrUpdatedIds: number[] = [];
   const findByBarcode = db.prepare(
@@ -2389,6 +2817,12 @@ export function bulkUpsertProducts(
   );
 
   const tx = db.transaction(() => {
+    ensureStoreCategoryRow(
+      storeId,
+      categorySlug,
+      options?.categoryName,
+      options?.categorySubtitle
+    );
     for (const row of cleanRows) {
       const cleanName = String(row.name).trim().slice(0, 160);
       const cleanBarcode = String(row.barcode || '').trim().slice(0, 64);
@@ -2402,9 +2836,9 @@ export function bulkUpsertProducts(
 
       if (existing) {
         db.prepare(
-          `UPDATE products SET name = ?, barcode = ?, is_active = 1, updated_at = datetime('now', 'localtime')
+          `UPDATE products SET category_slug = ?, name = ?, barcode = ?, is_active = 1, updated_at = datetime('now', 'localtime')
            WHERE id = ? AND store_id = ?`
-        ).run(cleanName, cleanBarcode, existing.id, storeId);
+        ).run(categorySlug, cleanName, cleanBarcode, existing.id, storeId);
         db.prepare(
           `UPDATE store_inventory SET original_price = ?, discount_type = 'none', discount_value = 0, store_price = ?,
            stock_qty = CASE WHEN stock_qty <= 0 THEN 100 ELSE stock_qty END,
@@ -2416,9 +2850,9 @@ export function bulkUpsertProducts(
         const info = db
           .prepare(
             `INSERT INTO products (store_id, category_slug, name, brand, variant, size_volume, barcode, is_active)
-             VALUES (?, 'umum', ?, 'Umum', '', '', ?, 1)`
+             VALUES (?, ?, ?, ?, '', '', ?, 1)`
           )
-          .run(storeId, cleanName, cleanBarcode);
+          .run(storeId, categorySlug, cleanName, cleanBrand, cleanBarcode);
         const productId = Number(info.lastInsertRowid);
         db.prepare(`INSERT INTO product_specs (product_id) VALUES (?)`).run(productId);
         db.prepare(`INSERT INTO product_photos (product_id) VALUES (?)`).run(productId);
@@ -2439,6 +2873,7 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
   const existing = getProductById(input.storeId, id);
   if (!existing) return null;
 
+  const categorySlug = resolveAndValidateStoreCategorySlug(input.categorySlug, input.categoryName);
   const pricing = computeDiscountedPricing({
     originalPrice: input.originalPrice,
     discountType: input.discountType,
@@ -2447,13 +2882,19 @@ export function updateProduct(id: number, input: ProductUpsertInput): ProductRec
   });
 
   const runUpdate = db.transaction(() => {
+    ensureStoreCategoryRow(
+      input.storeId,
+      categorySlug,
+      input.categoryName,
+      input.categorySubtitle
+    );
     db.prepare(
       `UPDATE products
        SET category_slug = ?, name = ?, brand = ?, variant = ?, size_volume = ?, barcode = ?,
            updated_at = datetime('now', 'localtime')
        WHERE id = ? AND store_id = ?`
     ).run(
-      input.categorySlug || 'umum',
+      categorySlug,
       input.name,
       input.brand || 'Umum',
       input.variant,

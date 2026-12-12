@@ -30,6 +30,7 @@ import type {
   SaltedCredentialVerifierPayload,
   ServiceFeeConfig,
   StoreAdminRecord,
+  StoreCategoryRecord,
   StorePaymentSettings,
   StorePublicInfo,
   StoreStaffAccount,
@@ -38,7 +39,9 @@ import {
   DEFAULT_BUSINESS_CATEGORIES,
   normalizeServiceFeeConfig,
   normalizeStoreIdentity,
+  resolveCategoryName,
   slugifyCategoryName,
+  slugifyStoreCategoryName,
 } from '../constants/categories';
 import { normalizeAdBrandKey, resolveRecordBrandKey } from '../utils/adBrandUtils';
 import {
@@ -99,7 +102,7 @@ function assertValidStoreId(storeId: number): number {
 function normalizeCategorySlugClient(raw: unknown): CategorySlug {
   const clean = String(raw || '').trim().toLowerCase();
   if (clean && CATEGORY_SLUG_REGEX.test(clean)) return clean;
-  return 'umum';
+  return '';
 }
 
 function clampString(val: unknown, maxLen: number): string {
@@ -428,6 +431,9 @@ async function serializeProductForFirestore(
     throw new Error('ID produk tidak valid.');
   }
   const categorySlug = normalizeCategorySlugClient(product.categorySlug);
+  if (!categorySlug) {
+    throw new Error('Kategori produk wajib valid sebelum disinkronkan.');
+  }
   const discountType: DiscountType =
     product.discountType === 'percent' || product.discountType === 'nominal'
       ? product.discountType
@@ -1614,7 +1620,14 @@ export async function deleteStoreWithSubcollectionsFromFirestore(storeId: number
   try {
     await deleteDoc(doc(db, 'stores', String(sid)));
 
-    const subcollections = ['settings', 'products', 'orders', 'reviews', 'activity'] as const;
+    const subcollections = [
+      'settings',
+      'categories',
+      'products',
+      'orders',
+      'reviews',
+      'activity',
+    ] as const;
     for (const sub of subcollections) {
       const colRef = collection(db, 'stores', String(sid), sub);
       const q = query(colRef, where('store_id', '==', sid));
@@ -1758,6 +1771,274 @@ export async function ensureCredentialVerifierSyncedInFirestore(
     return;
   }
   await syncStoreCredentialVerifierToFirestore(store, role, cleanUserId, plainPassword);
+}
+
+// --- STORE PRODUCT CATEGORIES (/stores/{storeId}/categories/{categoryId}) ---
+
+function deserializeStoreCategoryFromFirestore(
+  sid: number,
+  raw: Record<string, unknown>,
+  docId?: string
+): StoreCategoryRecord | null {
+  const slug = normalizeCategorySlugClient(raw.slug || docId);
+  if (!slug) return null;
+  const name = clampString(raw.name, 80) || resolveCategoryName(slug) || slug;
+  const subtitle = clampString(raw.subtitle || '', 200);
+  return {
+    store_id: sid,
+    slug,
+    name,
+    subtitle,
+    productCount: 0,
+    availableCount: 0,
+    createdAt: ensureIsoTimestamp(raw.createdAt as string),
+    updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
+  };
+}
+
+export async function fetchStoreCategoriesFromFirestore(
+  storeId: number
+): Promise<StoreCategoryRecord[]> {
+  if (!checkFirestoreWritable(storeId)) return [];
+  const sid = assertValidStoreId(storeId);
+  const path = `stores/${sid}/categories`;
+  try {
+    const q = query(collection(db, 'stores', String(sid), 'categories'), where('store_id', '==', sid));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => deserializeStoreCategoryFromFirestore(sid, d.data() as Record<string, unknown>, d.id))
+      .filter((c): c is StoreCategoryRecord => Boolean(c))
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function upsertStoreCategoryInFirestore(
+  storeId: number,
+  input: { slug?: string; name: string; subtitle?: string; createdAt?: string; updatedAt?: string },
+  fallbackStore?: StorePublicInfo | null
+): Promise<StoreCategoryRecord | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const cleanName = clampString(input.name, 80);
+  if (!cleanName) return null;
+  const slug = normalizeCategorySlugClient(input.slug) || slugifyStoreCategoryName(cleanName);
+  if (!slug) return null;
+  const cleanSubtitle = clampString(input.subtitle || '', 200);
+  const now = new Date().toISOString();
+  const path = `stores/${sid}/categories/${slug}`;
+
+  try {
+    await ensureStoreDocInFirestore(fallbackStore);
+    const ref = doc(db, 'stores', String(sid), 'categories', slug);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: cleanName,
+        subtitle: cleanSubtitle,
+        updatedAt: ensureIsoTimestamp(input.updatedAt || now),
+      });
+      const existingCreated = String((snap.data() as Record<string, unknown>).createdAt || now);
+      return {
+        store_id: sid,
+        slug,
+        name: cleanName,
+        subtitle: cleanSubtitle,
+        productCount: 0,
+        availableCount: 0,
+        createdAt: ensureIsoTimestamp(existingCreated),
+        updatedAt: ensureIsoTimestamp(input.updatedAt || now),
+      };
+    }
+
+    const createdAt = ensureIsoTimestamp(input.createdAt || now);
+    const updatedAt = ensureIsoTimestamp(input.updatedAt || now);
+    await setDoc(ref, {
+      store_id: sid,
+      slug,
+      name: cleanName,
+      subtitle: cleanSubtitle,
+      createdAt,
+      updatedAt,
+    });
+    return {
+      store_id: sid,
+      slug,
+      name: cleanName,
+      subtitle: cleanSubtitle,
+      productCount: 0,
+      availableCount: 0,
+      createdAt,
+      updatedAt,
+    };
+  } catch (error) {
+    handleOrFallback(error, OperationType.WRITE, path);
+    return null;
+  }
+}
+
+export async function renameStoreCategoryInFirestore(
+  storeId: number,
+  oldSlugInput: string,
+  newCategory: { slug: string; name: string; subtitle?: string },
+  fallbackStore?: StorePublicInfo | null
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const sid = assertValidStoreId(storeId);
+  const oldSlug = normalizeCategorySlugClient(oldSlugInput);
+  const newSlug = normalizeCategorySlugClient(newCategory.slug) || slugifyStoreCategoryName(newCategory.name);
+  if (!oldSlug || !newSlug) return;
+  const path = `stores/${sid}/categories/${newSlug}`;
+
+  try {
+    await ensureStoreDocInFirestore(fallbackStore);
+    const now = new Date().toISOString();
+    const oldRef = doc(db, 'stores', String(sid), 'categories', oldSlug);
+    const oldSnap = await getDoc(oldRef);
+    const preservedCreated = oldSnap.exists()
+      ? String((oldSnap.data() as Record<string, unknown>).createdAt || now)
+      : now;
+
+    if (newSlug === oldSlug) {
+      await upsertStoreCategoryInFirestore(
+        sid,
+        {
+          slug: newSlug,
+          name: newCategory.name,
+          subtitle: newCategory.subtitle,
+          createdAt: preservedCreated,
+          updatedAt: now,
+        },
+        fallbackStore
+      );
+      return;
+    }
+
+    await upsertStoreCategoryInFirestore(
+      sid,
+      {
+        slug: newSlug,
+        name: newCategory.name,
+        subtitle: newCategory.subtitle,
+        createdAt: preservedCreated,
+        updatedAt: now,
+      },
+      fallbackStore
+    );
+
+    const prodSnap = await getDocs(
+      query(
+        collection(db, 'stores', String(sid), 'products'),
+        where('store_id', '==', sid),
+        where('categorySlug', '==', oldSlug)
+      )
+    );
+    if (!prodSnap.empty) {
+      let batch = writeBatch(db);
+      let count = 0;
+      for (const d of prodSnap.docs) {
+        batch.update(d.ref, { categorySlug: newSlug, updatedAt: now });
+        count += 1;
+        if (count >= 250) {
+          await batch.commit();
+          batch = writeBatch(db);
+          count = 0;
+        }
+      }
+      if (count > 0) {
+        await batch.commit();
+      }
+    }
+
+    if (oldSnap.exists()) {
+      await deleteDoc(oldRef);
+    }
+  } catch (error) {
+    handleOrFallback(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteStoreCategoryInFirestore(
+  storeId: number,
+  slugInput: string,
+  reassignTarget?: { slug: string; name: string; subtitle?: string } | null,
+  fallbackStore?: StorePublicInfo | null
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const sid = assertValidStoreId(storeId);
+  const targetSlug = normalizeCategorySlugClient(slugInput);
+  if (!targetSlug) return;
+  const path = `stores/${sid}/categories/${targetSlug}`;
+
+  try {
+    const now = new Date().toISOString();
+    if (reassignTarget && normalizeCategorySlugClient(reassignTarget.slug)) {
+      const destSlug = normalizeCategorySlugClient(reassignTarget.slug);
+      if (destSlug !== targetSlug) {
+        await upsertStoreCategoryInFirestore(
+          sid,
+          {
+            slug: destSlug,
+            name: reassignTarget.name || resolveCategoryName(destSlug) || destSlug,
+            subtitle: reassignTarget.subtitle || '',
+            updatedAt: now,
+          },
+          fallbackStore
+        );
+        const prodSnap = await getDocs(
+          query(
+            collection(db, 'stores', String(sid), 'products'),
+            where('store_id', '==', sid),
+            where('categorySlug', '==', targetSlug)
+          )
+        );
+        if (!prodSnap.empty) {
+          let batch = writeBatch(db);
+          let count = 0;
+          for (const d of prodSnap.docs) {
+            batch.update(d.ref, { categorySlug: destSlug, updatedAt: now });
+            count += 1;
+            if (count >= 250) {
+              await batch.commit();
+              batch = writeBatch(db);
+              count = 0;
+            }
+          }
+          if (count > 0) {
+            await batch.commit();
+          }
+        }
+      }
+    }
+    await deleteDoc(doc(db, 'stores', String(sid), 'categories', targetSlug));
+  } catch (error) {
+    handleOrFallback(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeStoreCategoriesInFirestore(
+  storeId: number,
+  onChange: (categories: StoreCategoryRecord[]) => void
+): Unsubscribe {
+  if (!checkFirestoreWritable(storeId)) return () => {};
+  const sid = assertValidStoreId(storeId);
+  const path = `stores/${sid}/categories`;
+  const q = query(collection(db, 'stores', String(sid), 'categories'), where('store_id', '==', sid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => deserializeStoreCategoryFromFirestore(sid, d.data() as Record<string, unknown>, d.id))
+        .filter((c): c is StoreCategoryRecord => Boolean(c))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+      onChange(list);
+    },
+    (error) => {
+      logListenerError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 // --- PRODUCTS (/stores/{storeId}/products/{productId}) ---

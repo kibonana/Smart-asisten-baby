@@ -554,7 +554,7 @@ export default function App() {
       setSessionId(createSessionId());
       setAlreadyRated(false);
       setIsPostOrderRatingFlow(false);
-      setView('landing');
+      setView(bound.isActive ? 'catalog' : 'landing');
     },
     [consumerAccount]
   );
@@ -624,8 +624,8 @@ export default function App() {
     );
     setAlreadyRated(false);
     setIsPostOrderRatingFlow(false);
-    setView('landing');
-  }, [consumerAccount]);
+    setView(consumerAccount && !isBarcodeConsumerMode ? 'consumer_stores' : 'landing');
+  }, [consumerAccount, isBarcodeConsumerMode]);
 
   const handleOrderSubmitted = useCallback(
     (order: SalesOrderRecord) => {
@@ -752,10 +752,12 @@ export default function App() {
     setView('login');
   };
 
-  const showTopHeader = view !== 'login' && view !== 'consumer_stores';
+  const showTopHeader =
+    view !== 'login' && view !== 'consumer_stores' && view !== 'staff';
   const showBottomNav =
     view !== 'login' &&
     view !== 'consumer_stores' &&
+    view !== 'staff' &&
     view !== 'developer' &&
     view !== 'post_order_wait' &&
     view !== 'post_order_done' &&
@@ -780,8 +782,8 @@ export default function App() {
               onClick={() => {
                 consumerEntryAdPlayedRef.current = false;
                 setIsPostOrderRatingFlow(false);
-                if (selectedStore) setView('landing');
-                else if (consumerAccount) setView('consumer_stores');
+                if (consumerAccount && !isBarcodeConsumerMode) setView('consumer_stores');
+                else if (selectedStore) setView('landing');
                 else setView('login');
               }}
               className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-0 flex-1 md:flex-none"
@@ -973,7 +975,9 @@ export default function App() {
               setIsPostOrderRatingFlow(false);
               setView('rating');
             }}
-            onBackHome={() => setView('landing')}
+            onBackHome={() =>
+              setView(consumerAccount && !isBarcodeConsumerMode ? 'consumer_stores' : 'landing')
+            }
           />
         )}
 
@@ -1185,8 +1189,8 @@ export default function App() {
               onClick={() => {
                 consumerEntryAdPlayedRef.current = false;
                 setIsPostOrderRatingFlow(false);
-                if (selectedStore) setView('landing');
-                else if (consumerAccount) setView('consumer_stores');
+                if (consumerAccount && !isBarcodeConsumerMode) setView('consumer_stores');
+                else if (selectedStore) setView('landing');
                 else setView('login');
               }}
               className={`min-w-[144px] sm:min-w-[180px] min-h-[46px] px-6 py-1.5 rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${

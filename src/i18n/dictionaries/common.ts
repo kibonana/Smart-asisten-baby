@@ -5,71 +5,7 @@ export interface CategoryTranslation {
   subtitle: string;
 }
 
-export const CATEGORY_TRANSLATIONS: Record<string, Record<AppLanguage, CategoryTranslation>> = {
-  umum: {
-    id: { name: 'Kebutuhan Umum', subtitle: 'Produk harian toko & kebutuhan serba ada' },
-    zh: { name: '日常百货', subtitle: '门店日常商品与综合百货' },
-    en: { name: 'General Goods', subtitle: 'Daily store essentials & general products' },
-    pt: { name: 'Produtos Gerais', subtitle: 'Itens diários da loja e produtos gerais' },
-    ms: { name: 'Keperluan Umum', subtitle: 'Produk harian kedai & keperluan serba guna' },
-  },
-  'kebutuhan-harian': {
-    id: { name: 'Kebutuhan Harian', subtitle: 'Kebutuhan pokok, rumah tangga & harian' },
-    zh: { name: '生活必需品', subtitle: '日用品与居家必需' },
-    en: { name: 'Daily Needs', subtitle: 'Everyday household essentials' },
-    pt: { name: 'Necessidades Diárias', subtitle: 'Itens essenciais de casa' },
-    ms: { name: 'Keperluan Harian', subtitle: 'Keperluan asas & isi rumah harian' },
-  },
-  sembako: {
-    id: { name: 'Sembako & Dapur', subtitle: 'Beras, minyak, gula, bumbu & bahan masakan' },
-    zh: { name: '粮油调味', subtitle: '大米、食用油、糖及厨房食材' },
-    en: { name: 'Groceries & Kitchen', subtitle: 'Rice, oil, sugar, spices & cooking staples' },
-    pt: { name: 'Mercearia e Cozinha', subtitle: 'Arroz, óleo, açúcar e temperos' },
-    ms: { name: 'Barangan Runcit & Dapur', subtitle: 'Beras, minyak, gula & bahan masakan' },
-  },
-  minuman: {
-    id: { name: 'Minuman', subtitle: 'Air mineral, teh, kopi, susu & minuman segar' },
-    zh: { name: '饮品饮料', subtitle: '矿泉水、茶饮、咖啡与乳制品' },
-    en: { name: 'Beverages', subtitle: 'Water, tea, coffee, milk & drinks' },
-    pt: { name: 'Bebidas', subtitle: 'Água, chá, café, leite e refrescos' },
-    ms: { name: 'Minuman', subtitle: 'Air mineral, teh, kopi, susu & minuman' },
-  },
-  'makanan-ringan': {
-    id: { name: 'Makanan & Camilan', subtitle: 'Biskuit, roti, mie instan & makanan siap saji' },
-    zh: { name: '食品零食', subtitle: '饼干、面包、方便面及零食' },
-    en: { name: 'Food & Snacks', subtitle: 'Biscuits, bread, noodles & snacks' },
-    pt: { name: 'Alimentos e Snacks', subtitle: 'Biscoitos, pão e refeições rápidas' },
-    ms: { name: 'Makanan & Snek', subtitle: 'Biskut, roti, mi segera & snek' },
-  },
-  'perawatan-diri': {
-    id: { name: 'Perawatan Diri', subtitle: 'Sabun, sampo, perawatan tubuh & kosmetik' },
-    zh: { name: '个人护理', subtitle: '香皂、洗发水与日常个护' },
-    en: { name: 'Personal Care', subtitle: 'Soap, shampoo, body care & cosmetics' },
-    pt: { name: 'Cuidados Pessoais', subtitle: 'Sabonete, champô e cosméticos' },
-    ms: { name: 'Penjagaan Diri', subtitle: 'Sabun, syampu, penjagaan badan & kosmetik' },
-  },
-  kesehatan: {
-    id: { name: 'Kesehatan & Obat', subtitle: 'Vitamin, obat bebas, P3K & kebersihan' },
-    zh: { name: '健康医药', subtitle: '维生素、常备药品与急救用品' },
-    en: { name: 'Health & Pharmacy', subtitle: 'Vitamins, OTC medicine & first aid' },
-    pt: { name: 'Saúde e Farmácia', subtitle: 'Vitaminas, medicamentos e primeiros socorros' },
-    ms: { name: 'Kesihatan & Ubat', subtitle: 'Vitamin, ubat am & kebersihan' },
-  },
-  'perlengkapan-rumah': {
-    id: { name: 'Perlengkapan Rumah', subtitle: 'Deterjen, pembersih, tisu & alat rumah tangga' },
-    zh: { name: '家居清洁', subtitle: '洗衣液、清洁剂、纸巾及日杂' },
-    en: { name: 'Home Supplies', subtitle: 'Detergents, cleaners, tissues & tools' },
-    pt: { name: 'Artigos para Casa', subtitle: 'Detergentes, limpeza e utensílios' },
-    ms: { name: 'Kelengkapan Rumah', subtitle: 'Pencuci, tisu & alatan rumah' },
-  },
-  'promo-spesial': {
-    id: { name: 'Promo Spesial', subtitle: 'Produk pilihan harga hemat & paket bundling' },
-    zh: { name: '特惠专区', subtitle: '精选特价商品与组合优惠' },
-    en: { name: 'Special Deals', subtitle: 'Best-value picks & store bundles' },
-    pt: { name: 'Promoções Especiais', subtitle: 'Ofertas selecionadas da loja' },
-    ms: { name: 'Promosi Khas', subtitle: 'Produk pilihan harga jimat' },
-  },
-};
+export const CATEGORY_TRANSLATIONS: Record<string, Record<AppLanguage, CategoryTranslation>> = {};
 
 export const PRIORITY_TRANSLATIONS: Record<string, Record<AppLanguage, string>> = {
   'harga-hemat': {

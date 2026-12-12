@@ -1,4 +1,4 @@
-import { CATEGORY_MAP, resolveCategoryName } from '../constants/categories';
+import { resolveCategoryName, slugifyStoreCategoryName } from '../constants/categories';
 import { safeParseJsonResponse } from '../services/apiClient';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
@@ -20,6 +20,7 @@ import type {
   ProductRecord,
   ReportDateFilter,
   SalesOrderRecord,
+  StoreCategoryRecord,
   StorePublicInfo,
 } from '../types';
 import {
@@ -30,10 +31,11 @@ import {
 } from '../utils/adBrandUtils';
 
 const DB_NAME = 'DuluinDeviceDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_META = 'meta';
 const STORE_PRODUCTS = 'products';
+const STORE_CATEGORIES = 'storeCategories';
 const STORE_ACTIVITY = 'activityLogs';
 const STORE_SEARCHES = 'searchLogs';
 const STORE_RATINGS = 'ratings';
@@ -114,6 +116,10 @@ function openDeviceDb(): Promise<IDBDatabase> {
         ps.createIndex('byCategory', 'categorySlug', { unique: false });
         ps.createIndex('byStoreId', 'storeId', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_CATEGORIES)) {
+        const cs = db.createObjectStore(STORE_CATEGORIES, { keyPath: 'id' });
+        cs.createIndex('byStoreId', 'storeId', { unique: false });
+      }
       if (!db.objectStoreNames.contains(STORE_ACTIVITY)) {
         const act = db.createObjectStore(STORE_ACTIVITY, { keyPath: 'id', autoIncrement: true });
         act.createIndex('byCreatedAt', 'createdAt', { unique: false });
@@ -186,10 +192,11 @@ export async function clearStoreDataOnDevice(): Promise<void> {
   revokeDeviceMediaUrls();
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_CATEGORIES, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
   tx.objectStore(STORE_PRODUCTS).clear();
+  tx.objectStore(STORE_CATEGORIES).clear();
   tx.objectStore(STORE_ACTIVITY).clear();
   tx.objectStore(STORE_SEARCHES).clear();
   tx.objectStore(STORE_RATINGS).clear();
@@ -562,15 +569,338 @@ export async function getDeviceProductsByCategory(
   return assignTierLabels(byCategory);
 }
 
+interface DeviceStoreCategoryRow {
+  id: string;
+  storeId: number;
+  store_id: number;
+  slug: string;
+  name: string;
+  subtitle: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const DEVICE_CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
+
+function normalizeDeviceCategorySlug(rawSlug?: string, rawName?: string): string {
+  const fromSlug = String(rawSlug || '').trim().toLowerCase();
+  if (fromSlug && DEVICE_CATEGORY_SLUG_REGEX.test(fromSlug)) return fromSlug;
+  const fromName = slugifyStoreCategoryName(String(rawName || ''));
+  if (fromName && DEVICE_CATEGORY_SLUG_REGEX.test(fromName)) return fromName;
+  return '';
+}
+
+export async function getDeviceStoreCategories(storeId: number): Promise<StoreCategoryRecord[]> {
+  const db = await openDeviceDb();
+  const tx = db.transaction(STORE_CATEGORIES, 'readonly');
+  const rows = (await reqToPromise(
+    tx.objectStore(STORE_CATEGORIES).getAll()
+  )) as DeviceStoreCategoryRow[];
+  return rows
+    .filter((r) => (r.storeId ?? r.store_id) === storeId && Boolean(r.slug))
+    .map((r) => ({
+      store_id: storeId,
+      slug: String(r.slug).trim().toLowerCase(),
+      name: String(r.name || '').trim() || resolveCategoryName(r.slug) || r.slug,
+      subtitle: String(r.subtitle || '').trim(),
+      productCount: 0,
+      availableCount: 0,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+}
+
+export async function upsertDeviceStoreCategory(
+  storeId: number,
+  input: { slug?: string; name: string; subtitle?: string; createdAt?: string; updatedAt?: string }
+): Promise<StoreCategoryRecord> {
+  const cleanName = String(input.name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama kategori wajib diisi.');
+  }
+  const slug = normalizeDeviceCategorySlug(input.slug, cleanName);
+  if (!slug) {
+    throw new Error('Nama kategori harus mengandung huruf atau angka.');
+  }
+  const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+  const db = await openDeviceDb();
+  const id = `${storeId}:${slug}`;
+  const now = new Date().toISOString();
+
+  const readTx = db.transaction(STORE_CATEGORIES, 'readonly');
+  const existing = (await reqToPromise(readTx.objectStore(STORE_CATEGORIES).get(id))) as
+    | DeviceStoreCategoryRow
+    | undefined;
+
+  const row: DeviceStoreCategoryRow = {
+    id,
+    storeId,
+    store_id: storeId,
+    slug,
+    name: cleanName,
+    subtitle: cleanSubtitle,
+    createdAt: existing?.createdAt || input.createdAt || now,
+    updatedAt: input.updatedAt || now,
+  };
+
+  const writeTx = db.transaction(STORE_CATEGORIES, 'readwrite');
+  writeTx.objectStore(STORE_CATEGORIES).put(row);
+  await txDone(writeTx);
+
+  return {
+    store_id: storeId,
+    slug,
+    name: cleanName,
+    subtitle: cleanSubtitle,
+    productCount: 0,
+    availableCount: 0,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export async function renameDeviceStoreCategory(
+  storeId: number,
+  currentSlugInput: string,
+  input: { name: string; subtitle?: string }
+): Promise<{ category: StoreCategoryRecord; oldSlug: string; newSlug: string }> {
+  const oldSlug = normalizeDeviceCategorySlug(currentSlugInput);
+  if (!oldSlug) {
+    throw new Error('Kategori yang akan diubah tidak valid.');
+  }
+  const cleanName = String(input.name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Nama kategori wajib diisi.');
+  }
+  const newSlug = slugifyStoreCategoryName(cleanName);
+  if (!newSlug || !DEVICE_CATEGORY_SLUG_REGEX.test(newSlug)) {
+    throw new Error('Nama kategori harus mengandung huruf atau angka.');
+  }
+  const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+
+  const db = await openDeviceDb();
+  const existingCats = await getDeviceStoreCategories(storeId);
+  const existingProducts = await getAllDeviceProducts(storeId, true);
+  const hasOld =
+    existingCats.some((c) => c.slug === oldSlug) ||
+    existingProducts.some((p) => p.categorySlug === oldSlug);
+  if (!hasOld) {
+    throw new Error('Kategori tidak ditemukan di toko ini.');
+  }
+
+  if (newSlug !== oldSlug) {
+    const conflict =
+      existingCats.some((c) => c.slug === newSlug) ||
+      existingProducts.some((p) => p.isActive !== false && p.categorySlug === newSlug);
+    if (conflict) {
+      throw new Error(`Kategori "${cleanName}" sudah ada di toko ini.`);
+    }
+  }
+
+  const oldCat = existingCats.find((c) => c.slug === oldSlug);
+  const now = new Date().toISOString();
+  const createdAt = oldCat?.createdAt || now;
+
+  const tx = db.transaction([STORE_CATEGORIES, STORE_PRODUCTS], 'readwrite');
+  const catOs = tx.objectStore(STORE_CATEGORIES);
+  const prodOs = tx.objectStore(STORE_PRODUCTS);
+
+  catOs.put({
+    id: `${storeId}:${newSlug}`,
+    storeId,
+    store_id: storeId,
+    slug: newSlug,
+    name: cleanName,
+    subtitle: cleanSubtitle,
+    createdAt,
+    updatedAt: now,
+  } satisfies DeviceStoreCategoryRow);
+
+  if (newSlug !== oldSlug) {
+    catOs.delete(`${storeId}:${oldSlug}`);
+    for (const prod of existingProducts) {
+      if ((prod.storeId ?? prod.store_id) === storeId && prod.categorySlug === oldSlug) {
+        prodOs.put({
+          ...prod,
+          categorySlug: newSlug,
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  await txDone(tx);
+
+  return {
+    category: {
+      store_id: storeId,
+      slug: newSlug,
+      name: cleanName,
+      subtitle: cleanSubtitle,
+      productCount: existingProducts.filter(
+        (p) => p.isActive !== false && p.categorySlug === oldSlug
+      ).length,
+      availableCount: existingProducts.filter(
+        (p) => p.isActive !== false && p.stockQty > 0 && p.categorySlug === oldSlug
+      ).length,
+      createdAt,
+      updatedAt: now,
+    },
+    oldSlug,
+    newSlug,
+  };
+}
+
+export async function deleteDeviceStoreCategory(
+  storeId: number,
+  slugInput: string,
+  options?: {
+    reassignToSlug?: string;
+    reassignToName?: string;
+    reassignToSubtitle?: string;
+  }
+): Promise<{
+  deletedSlug: string;
+  reassignedToSlug?: string;
+  reassignedCount: number;
+  targetCategory?: StoreCategoryRecord;
+}> {
+  const targetSlug = normalizeDeviceCategorySlug(slugInput);
+  if (!targetSlug) {
+    throw new Error('Slug kategori tidak valid.');
+  }
+
+  const allProducts = await getAllDeviceProducts(storeId, true);
+  const matchingProducts = allProducts.filter(
+    (p) => (p.storeId ?? p.store_id) === storeId && p.isActive !== false && p.categorySlug === targetSlug
+  );
+
+  let destSlug = '';
+  const destName = String(options?.reassignToName || '').trim().slice(0, 80);
+  const destSubtitle = String(options?.reassignToSubtitle || '').trim().slice(0, 200);
+
+  if (matchingProducts.length > 0) {
+    destSlug = normalizeDeviceCategorySlug(options?.reassignToSlug, destName);
+    if (!destSlug) {
+      throw new Error(
+        `Kategori ini masih memiliki ${matchingProducts.length} produk. Pilih atau tulis kategori tujuan sebelum menghapus.`
+      );
+    }
+    if (destSlug === targetSlug) {
+      throw new Error('Kategori tujuan pemindahan produk harus berbeda dari kategori yang dihapus.');
+    }
+  }
+
+  const existingCats = await getDeviceStoreCategories(storeId);
+  let targetCategory: StoreCategoryRecord | undefined;
+  const now = new Date().toISOString();
+  const db = await openDeviceDb();
+  const tx = db.transaction([STORE_CATEGORIES, STORE_PRODUCTS], 'readwrite');
+  const catOs = tx.objectStore(STORE_CATEGORIES);
+  const prodOs = tx.objectStore(STORE_PRODUCTS);
+
+  if (matchingProducts.length > 0 && destSlug) {
+    const existingDest = existingCats.find((c) => c.slug === destSlug);
+    const resolvedDestName =
+      destName || existingDest?.name || resolveCategoryName(destSlug) || destSlug;
+    const resolvedDestSub = existingDest ? existingDest.subtitle : destSubtitle;
+    catOs.put({
+      id: `${storeId}:${destSlug}`,
+      storeId,
+      store_id: storeId,
+      slug: destSlug,
+      name: resolvedDestName,
+      subtitle: resolvedDestSub,
+      createdAt: existingDest?.createdAt || now,
+      updatedAt: now,
+    } satisfies DeviceStoreCategoryRow);
+    targetCategory = {
+      store_id: storeId,
+      slug: destSlug,
+      name: resolvedDestName,
+      subtitle: resolvedDestSub,
+      productCount: 0,
+      availableCount: 0,
+      createdAt: existingDest?.createdAt || now,
+      updatedAt: now,
+    };
+
+    for (const prod of allProducts) {
+      if ((prod.storeId ?? prod.store_id) === storeId && prod.categorySlug === targetSlug) {
+        prodOs.put({
+          ...prod,
+          categorySlug: destSlug,
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  catOs.delete(`${storeId}:${targetSlug}`);
+  await txDone(tx);
+
+  return {
+    deletedSlug: targetSlug,
+    reassignedToSlug: destSlug || undefined,
+    reassignedCount: matchingProducts.length,
+    targetCategory,
+  };
+}
+
+export async function syncServerCategoriesToDevice(
+  storeId: number,
+  categories: StoreCategoryRecord[]
+): Promise<void> {
+  const db = await openDeviceDb();
+  const readTx = db.transaction(STORE_CATEGORIES, 'readonly');
+  const existingRows = (await reqToPromise(
+    readTx.objectStore(STORE_CATEGORIES).getAll()
+  )) as DeviceStoreCategoryRow[];
+
+  const now = new Date().toISOString();
+  const writeTx = db.transaction(STORE_CATEGORIES, 'readwrite');
+  const os = writeTx.objectStore(STORE_CATEGORIES);
+
+  for (const row of existingRows) {
+    if ((row.storeId ?? row.store_id) === storeId) {
+      os.delete(row.id);
+    }
+  }
+
+  for (const cat of categories) {
+    const slug = normalizeDeviceCategorySlug(cat.slug, cat.name);
+    if (!slug) continue;
+    os.put({
+      id: `${storeId}:${slug}`,
+      storeId,
+      store_id: storeId,
+      slug,
+      name: String(cat.name || '').trim() || resolveCategoryName(slug) || slug,
+      subtitle: String(cat.subtitle || '').trim(),
+      createdAt: cat.createdAt || now,
+      updatedAt: cat.updatedAt || now,
+    } satisfies DeviceStoreCategoryRow);
+  }
+
+  await txDone(writeTx);
+}
+
 export async function searchDeviceProducts(
   storeId: number,
   query: string
 ): Promise<ProductRecord[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  const all = await getAllDeviceProducts(storeId, false);
+  const [all, categories] = await Promise.all([
+    getAllDeviceProducts(storeId, false),
+    getDeviceStoreCategories(storeId),
+  ]);
+  const catNameBySlug = new Map(categories.map((c) => [c.slug, c.name]));
   const matched = all.filter((p) => {
-    const catName = (CATEGORY_MAP[p.categorySlug]?.name || resolveCategoryName(p.categorySlug)).toLowerCase();
+    const catName = (
+      catNameBySlug.get(p.categorySlug) || resolveCategoryName(p.categorySlug)
+    ).toLowerCase();
     return (
       p.name.toLowerCase().includes(q) ||
       p.brand.toLowerCase().includes(q) ||
@@ -588,6 +918,8 @@ export interface UpsertDeviceProductInput {
   id?: number;
   storeId: number;
   categorySlug: CategorySlug;
+  categoryName?: string;
+  categorySubtitle?: string;
   name: string;
   brand: string;
   variant: string;
@@ -659,6 +991,21 @@ export function computeClientDiscountedPricing(input: {
 export async function upsertDeviceProduct(
   input: UpsertDeviceProductInput
 ): Promise<ProductRecord> {
+  const categorySlug = normalizeDeviceCategorySlug(input.categorySlug, input.categoryName);
+  if (!categorySlug) {
+    throw new Error('Kategori produk wajib dipilih atau ditulis terlebih dahulu.');
+  }
+
+  const existingCategories = await getDeviceStoreCategories(input.storeId);
+  const hasCat = existingCategories.some((c) => c.slug === categorySlug);
+  if (!hasCat) {
+    await upsertDeviceStoreCategory(input.storeId, {
+      slug: categorySlug,
+      name: String(input.categoryName || '').trim() || resolveCategoryName(categorySlug) || categorySlug,
+      subtitle: input.categorySubtitle || '',
+    });
+  }
+
   const db = await openDeviceDb();
   const now = new Date().toISOString();
   const existingList = await getAllDeviceProducts(input.storeId, true);
@@ -680,7 +1027,7 @@ export async function upsertDeviceProduct(
     id,
     storeId: input.storeId,
     store_id: input.storeId,
-    categorySlug: (input.categorySlug || 'umum').trim().toLowerCase() || 'umum',
+    categorySlug,
     name: input.name.trim(),
     brand: input.brand.trim() || 'Umum',
     variant: input.variant.trim(),
@@ -714,8 +1061,32 @@ export async function upsertDeviceProduct(
 
 export async function bulkUpsertDeviceProducts(
   storeId: number,
-  rows: Array<{ name: string; barcode: string; price: number }>
+  rows: Array<{ name: string; barcode: string; price: number }>,
+  options?: {
+    categorySlug?: string;
+    categoryName?: string;
+    categorySubtitle?: string;
+    brand?: string;
+  }
 ): Promise<{ imported: ProductRecord[] }> {
+  const categorySlug = normalizeDeviceCategorySlug(
+    options?.categorySlug,
+    options?.categoryName
+  );
+  if (!categorySlug) {
+    throw new Error('Kategori produk tujuan impor wajib dipilih atau ditulis terlebih dahulu.');
+  }
+  const cleanBrand = String(options?.brand || 'Umum').trim().slice(0, 100) || 'Umum';
+
+  const existingCats = await getDeviceStoreCategories(storeId);
+  if (!existingCats.some((c) => c.slug === categorySlug)) {
+    await upsertDeviceStoreCategory(storeId, {
+      slug: categorySlug,
+      name: String(options?.categoryName || '').trim() || resolveCategoryName(categorySlug) || categorySlug,
+      subtitle: options?.categorySubtitle || '',
+    });
+  }
+
   const db = await openDeviceDb();
   const existingList = await getAllDeviceProducts(storeId, true);
   const byBarcode = new Map<string, ProductRecord>();
@@ -738,7 +1109,7 @@ export async function bulkUpsertDeviceProducts(
     const cleanName = String(row.name || '').trim();
     const cleanCode = String(row.barcode || '').trim();
     const cleanPrice = Math.max(0, Math.round(Number(row.price) || 0));
-    if (!cleanName || cleanPrice <= 0) continue;
+    if (!cleanName || cleanPrice < 0) continue;
 
     const existing =
       (cleanCode ? byBarcode.get(cleanCode.toLowerCase()) : undefined) ||
@@ -748,6 +1119,7 @@ export async function bulkUpsertDeviceProducts(
     const record: ProductRecord = existing
       ? {
           ...existing,
+          categorySlug,
           name: cleanName,
           barcode: cleanCode || existing.barcode,
           originalPrice: cleanPrice,
@@ -761,9 +1133,9 @@ export async function bulkUpsertDeviceProducts(
           id,
           storeId,
           store_id: storeId,
-          categorySlug: 'umum',
+          categorySlug,
           name: cleanName,
-          brand: 'Umum',
+          brand: cleanBrand,
           variant: '',
           sizeVolume: '',
           barcode: cleanCode,
@@ -1446,7 +1818,7 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
         pEntry = {
           productId: Number(item.productId) || 0,
           productName: item.productName || 'Produk',
-          categorySlug: String(item.categorySlug || 'umum'),
+          categorySlug: String(item.categorySlug || ''),
           unitsSold: 0,
           totalRevenue: 0,
         };
@@ -1759,11 +2131,12 @@ export async function getDeviceStorageSummary(storeId: number): Promise<{
 export async function exportStoreBackupJson(store: StorePublicInfo): Promise<string> {
   const db = await openDeviceDb();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_CATEGORIES, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readonly'
   );
-  const [products, activities, searches, ratings, sales] = await Promise.all([
+  const [products, categories, activities, searches, ratings, sales] = await Promise.all([
     reqToPromise(tx.objectStore(STORE_PRODUCTS).getAll()) as Promise<ProductRecord[]>,
+    reqToPromise(tx.objectStore(STORE_CATEGORIES).getAll()) as Promise<DeviceStoreCategoryRow[]>,
     reqToPromise(tx.objectStore(STORE_ACTIVITY).getAll()) as Promise<DeviceActivityRow[]>,
     reqToPromise(tx.objectStore(STORE_SEARCHES).getAll()) as Promise<DeviceSearchRow[]>,
     reqToPromise(tx.objectStore(STORE_RATINGS).getAll()) as Promise<DeviceRatingRow[]>,
@@ -1780,6 +2153,7 @@ export async function exportStoreBackupJson(store: StorePublicInfo): Promise<str
       storeName: store.name,
       userId: store.userId,
       customBackgroundDataUrl: customBg || undefined,
+      categories: categories.filter((c) => (c.storeId ?? c.store_id) === store.id),
       products: products.filter((p) => (p.storeId ?? p.store_id) === store.id),
       activities: activities.filter((a) => a.storeId === store.id),
       searches: searches.filter((s) => s.storeId === store.id),
@@ -1806,6 +2180,9 @@ export async function importStoreBackupJson(
   await clearStoreDataOnDevice();
   const db = await openDeviceDb();
 
+  const categories = Array.isArray(parsed.categories)
+    ? (parsed.categories as DeviceStoreCategoryRow[])
+    : [];
   const products = Array.isArray(parsed.products) ? (parsed.products as ProductRecord[]) : [];
   const activities = Array.isArray(parsed.activities) ? (parsed.activities as DeviceActivityRow[]) : [];
   const searches = Array.isArray(parsed.searches) ? (parsed.searches as DeviceSearchRow[]) : [];
@@ -1813,9 +2190,20 @@ export async function importStoreBackupJson(
   const sales = Array.isArray(parsed.sales) ? (parsed.sales as SalesOrderRecord[]) : [];
 
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
+    [STORE_PRODUCTS, STORE_CATEGORIES, STORE_ACTIVITY, STORE_SEARCHES, STORE_RATINGS, STORE_SALES],
     'readwrite'
   );
+  for (const c of categories) {
+    const slug = normalizeDeviceCategorySlug(c.slug, c.name);
+    if (!slug) continue;
+    tx.objectStore(STORE_CATEGORIES).put({
+      ...c,
+      id: `${store.id}:${slug}`,
+      storeId: store.id,
+      store_id: store.id,
+      slug,
+    });
+  }
   for (const p of products) {
     tx.objectStore(STORE_PRODUCTS).put({ ...p, storeId: store.id, store_id: store.id });
   }

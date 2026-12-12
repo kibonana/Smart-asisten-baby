@@ -12,12 +12,15 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { CATEGORY_MAP, formatRupiah } from '../constants/categories';
+import { formatRupiah, resolveCategoryName } from '../constants/categories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository, extractBrandsFromProducts } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
-import { subscribeStoreReviewsInFirestore } from '../services/firestoreSync';
+import {
+  subscribeStoreCategoriesInFirestore,
+  subscribeStoreReviewsInFirestore,
+} from '../services/firestoreSync';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import type {
   CategorySlug,
@@ -858,7 +861,24 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       }
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
-    return () => window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+
+    let unsubCategories: () => void = () => {};
+    if (isFirebaseConfigured) {
+      let initialized = false;
+      unsubCategories = subscribeStoreCategoriesInFirestore(store.id, (cats) => {
+        if (!initialized) {
+          initialized = true;
+          return;
+        }
+        void dataRepository.syncCategoriesSnapshot(store.id, cats).catch(() => {});
+        setSyncNonce((n) => n + 1);
+      });
+    }
+
+    return () => {
+      window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
+      unsubCategories();
+    };
   }, [store.id]);
 
   // Reset pagination whenever filters/views change
@@ -1103,6 +1123,21 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return map;
   }, [allShowcaseProducts]);
 
+  const categoryBySlug = useMemo(() => {
+    const map = new Map<string, StoreCategoryRecord>();
+    for (const c of visibleCategories) {
+      map.set(String(c.slug || '').toLowerCase(), c);
+    }
+    return map;
+  }, [visibleCategories]);
+
+  const resolveCatalogCategoryLabel = (slug: string | null | undefined): string => {
+    const clean = String(slug || '').trim().toLowerCase();
+    if (!clean) return '';
+    const matched = categoryBySlug.get(clean);
+    return getCategoryName(clean, matched?.name || resolveCategoryName(clean, visibleCategories) || clean);
+  };
+
   // Base products for active view (search results or selected category)
   const baseShowcaseProducts = useMemo(() => {
     if (hasSearchTerm) {
@@ -1110,7 +1145,12 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       const q = (activeSearchQuery || searchInput).trim().toLowerCase();
       if (!q) return source;
       return source.filter((p) => {
-        const catName = getCategoryName(p.categorySlug, CATEGORY_MAP[p.categorySlug]?.name || '').toLowerCase();
+        const cleanSlug = String(p.categorySlug || '').trim().toLowerCase();
+        const matchedCat = categoryBySlug.get(cleanSlug);
+        const catName = getCategoryName(
+          cleanSlug,
+          matchedCat?.name || resolveCategoryName(cleanSlug, visibleCategories) || ''
+        ).toLowerCase();
         return (
           p.name.toLowerCase().includes(q) ||
           p.brand.toLowerCase().includes(q) ||
@@ -1125,7 +1165,17 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       return products.filter((p) => p.categorySlug === activeCategory);
     }
     return allShowcaseProducts;
-  }, [hasSearchTerm, activeSearchQuery, searchInput, activeCategory, products, allShowcaseProducts, getCategoryName]);
+  }, [
+    hasSearchTerm,
+    activeSearchQuery,
+    searchInput,
+    activeCategory,
+    products,
+    allShowcaseProducts,
+    categoryBySlug,
+    visibleCategories,
+    getCategoryName,
+  ]);
 
   // Enriched brand cards for the selected category in Brand flow
   const brandCardsInCategory = useMemo(() => {
@@ -1452,7 +1502,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     categorySlug={cat.slug}
                     photoUrl={fallbackPhoto}
                     alt={getCategoryName(cat.slug, cat.name)}
-                    fit={CATEGORY_MAP[cat.slug]?.imageUrl ? 'cover' : 'contain'}
+                    fit="contain"
                     className="w-full h-full"
                   />
                 </div>
@@ -1477,9 +1527,9 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
   const currentHeading = hasSearchTerm
     ? `${copy.searchHeadingPrefix} "${activeSearchQuery || searchInput.trim()}"`
     : activeCategory && menuMode === 'brand' && selectedBrand !== 'ALL'
-      ? `${getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)} · ${selectedBrand}`
+      ? `${resolveCatalogCategoryLabel(activeCategory)} · ${selectedBrand}`
       : activeCategory
-        ? getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+        ? resolveCatalogCategoryLabel(activeCategory)
         : menuMode === 'brand'
           ? copy.menuBrandTitle
           : menuMode === 'product'
@@ -1512,7 +1562,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 {isHomeMenuView
                   ? copy.defaultSubtitle
                   : activeCategory
-                    ? getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                    ? resolveCatalogCategoryLabel(activeCategory)
                     : copy.categorySubtitle}
               </p>
             </div>
@@ -1787,8 +1837,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   <ProductVisual
                     categorySlug={activeCategory}
                     photoUrl={categoryPhotoMap.get(activeCategory)}
-                    alt={getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
-                    fit={CATEGORY_MAP[activeCategory]?.imageUrl ? 'cover' : 'contain'}
+                    alt={resolveCatalogCategoryLabel(activeCategory)}
+                    fit="contain"
                     className="w-full h-full"
                   />
                 </div>
@@ -1796,7 +1846,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   <h2 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
                     {copy.brandListHeading.replace(
                       '{{cat}}',
-                      getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                      resolveCatalogCategoryLabel(activeCategory)
                     )}
                   </h2>
                   <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
@@ -1892,7 +1942,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                   </div>
                   <div className="min-w-0">
                     <h2 className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B] leading-snug break-words">
-                      {selectedBrand} · {getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
+                      {selectedBrand} · {resolveCatalogCategoryLabel(activeCategory)}
                     </h2>
                     <p className="text-xs text-[#475569]">
                       {copy.catCountProducts.replace('{{count}}', String(displayedProducts.length))}
@@ -1925,8 +1975,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <ProductVisual
                       categorySlug={activeCategory}
                       photoUrl={categoryPhotoMap.get(activeCategory)}
-                      alt={getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)}
-                      fit={CATEGORY_MAP[activeCategory]?.imageUrl ? 'cover' : 'contain'}
+                      alt={resolveCatalogCategoryLabel(activeCategory)}
+                      fit="contain"
                       className="w-full h-full"
                     />
                   </div>
@@ -1934,13 +1984,13 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     <h2 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
                       {copy.allProductsInCatHeading.replace(
                         '{{cat}}',
-                        getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                        resolveCatalogCategoryLabel(activeCategory)
                       )}
                     </h2>
                     <p className="text-xs sm:text-sm text-[#475569] leading-snug break-words">
                       {copy.allProductsInCatDesc.replace(
                         '{{cat}}',
-                        getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)
+                        resolveCatalogCategoryLabel(activeCategory)
                       )}
                     </p>
                   </div>
@@ -1970,7 +2020,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                             <ProductVisual
                               categorySlug={activeCategory}
                               photoUrl={opt.photoUrl}
-                              alt={`${getCategoryName(activeCategory, CATEGORY_MAP[activeCategory]?.name)} ${opt.label}`}
+                              alt={`${resolveCatalogCategoryLabel(activeCategory)} ${opt.label}`}
                               fit="contain"
                               className="w-full h-full"
                             />
@@ -2029,10 +2079,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-[#475569] break-words leading-snug">
                     {detailProduct.brand} ·{' '}
-                    {getCategoryName(
-                      detailProduct.categorySlug,
-                      CATEGORY_MAP[detailProduct.categorySlug]?.name
-                    )}
+                    {resolveCatalogCategoryLabel(detailProduct.categorySlug)}
                   </p>
                   <h2
                     id="detail-modal-title"

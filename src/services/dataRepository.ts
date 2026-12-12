@@ -1,20 +1,21 @@
 import {
-  CATEGORIES,
-  CATEGORY_MAP,
   DEFAULT_BUSINESS_CATEGORIES,
   calculateBillingOverdueMetrics,
   haversineDistanceKm,
   normalizeServiceFeeConfig,
   resolveCategoryName,
   resolveOrderServiceFeeBreakdown,
+  slugifyStoreCategoryName,
 } from '../constants/categories';
 import { safeParseJsonResponse } from './apiClient';
+import { dispatchLocalStoreSync } from '../utils/storeSync';
 import {
   bindDeviceToStore,
   bulkUpsertDeviceProducts,
   clearDeviceCustomBackground,
   computeClientDiscountedPricing,
   deleteDeviceProduct,
+  deleteDeviceStoreCategory,
   exportStoreBackupJson,
   getAllDeviceProducts,
   getDeviceCustomBackground,
@@ -22,6 +23,7 @@ import {
   getDeviceProductsByCategory,
   getDeviceSaleOrdersByStore,
   getDeviceStorageSummary,
+  getDeviceStoreCategories,
   getHomeAdsForDevice,
   hasDeviceSessionRated,
   importStoreBackupJson,
@@ -29,6 +31,7 @@ import {
   logDeviceSearch,
   markDeviceOrderPrinted,
   refreshBoundStoreInfo,
+  renameDeviceStoreCategory,
   replaceDeviceProductRecord,
   saveDeviceCustomBackground,
   saveDeviceRating,
@@ -37,10 +40,12 @@ import {
   saveOfflineStoreVerifier,
   searchDeviceProducts,
   syncDeviceOrdersSnapshot,
+  syncServerCategoriesToDevice,
   syncServerProductsToDevice,
   updateDeviceProductInventory,
   upsertDeviceProduct,
   upsertDeviceSaleOrder,
+  upsertDeviceStoreCategory,
   verifyOfflineOwnerLogin,
   verifyOfflineStoreLogin,
   type UpsertDeviceProductInput,
@@ -78,11 +83,13 @@ import {
   defaultStorePaymentSettingsClient,
   deleteBusinessCategoryInFirestore,
   deleteProductInFirestore,
+  deleteStoreCategoryInFirestore,
   deleteStoreStaffAccountInFirestore,
   discoverActiveStoresFromFirestore,
   fetchBillingSettlementFromFirestore,
   fetchBusinessCategoriesFromFirestore,
   fetchServiceFeeConfigFromFirestore,
+  fetchStoreCategoriesFromFirestore,
   fetchStoreFromFirestore,
   fetchStoreOrdersFromFirestore,
   fetchStorePaymentSettingsFromFirestore,
@@ -96,6 +103,7 @@ import {
   listStoreStaffAccountsFromFirestore,
   logStoreActivityInFirestore,
   markOrderPrintedInFirestore,
+  renameStoreCategoryInFirestore,
   saveAppRatingInFirestore,
   saveBusinessCategoryInFirestore,
   saveProductReviewInFirestore,
@@ -104,6 +112,7 @@ import {
   updateProductInventoryInFirestore,
   updateStoreBackgroundInFirestore,
   upsertProductInFirestore,
+  upsertStoreCategoryInFirestore,
   upsertStoreInFirestore,
   upsertStorePaymentSettingsInFirestore,
 } from './firestoreSync';
@@ -226,7 +235,7 @@ export function normalizeProductEntity(
     ...product,
     storeId: resolvedStoreId,
     store_id: resolvedStoreId,
-    categorySlug: (product.categorySlug || 'umum').trim().toLowerCase() || 'umum',
+    categorySlug: String(product.categorySlug || '').trim().toLowerCase(),
     brand: (product.brand || 'Umum').trim() || 'Umum',
     stockQty: Math.max(0, Math.round(Number(product.stockQty) || 0)),
     storePrice: Math.max(0, Math.round(Number(product.storePrice) || 0)),
@@ -345,6 +354,7 @@ export interface DataRepositoryAdapter {
 function buildStoreCategories(
   storeId: number,
   products: ProductRecord[],
+  customCategories: StoreCategoryRecord[],
   onlyAvailableStock: boolean
 ): {
   categories: StoreCategoryRecord[];
@@ -355,24 +365,35 @@ function buildStoreCategories(
   const photosMap = new Map<CategorySlug, string[]>();
   const countMap = new Map<CategorySlug, number>();
   const availableCountMap = new Map<CategorySlug, number>();
-  const knownOrder: string[] = [];
+  const metaMap = new Map<CategorySlug, { name: string; subtitle: string; createdAt?: string; updatedAt?: string }>();
 
-  for (const cat of CATEGORIES) {
-    photosMap.set(cat.slug, []);
-    countMap.set(cat.slug, 0);
-    availableCountMap.set(cat.slug, 0);
-    knownOrder.push(cat.slug);
+  for (const cat of customCategories) {
+    const slug = String(cat.slug || '').trim().toLowerCase();
+    if (!slug) continue;
+    photosMap.set(slug, []);
+    countMap.set(slug, 0);
+    availableCountMap.set(slug, 0);
+    metaMap.set(slug, {
+      name: String(cat.name || '').trim() || resolveCategoryName(slug) || slug,
+      subtitle: String(cat.subtitle || '').trim(),
+      createdAt: cat.createdAt,
+      updatedAt: cat.updatedAt,
+    });
   }
 
   for (const raw of products) {
     const p = normalizeProductEntity(raw, storeId);
     if (p.store_id !== storeId || p.isActive === false) continue;
-    const slug = p.categorySlug || 'umum';
+    const slug = String(p.categorySlug || '').trim().toLowerCase();
+    if (!slug) continue;
     if (!photosMap.has(slug)) {
       photosMap.set(slug, []);
       countMap.set(slug, 0);
       availableCountMap.set(slug, 0);
-      knownOrder.push(slug);
+      metaMap.set(slug, {
+        name: resolveCategoryName(slug) || slug,
+        subtitle: '',
+      });
     }
     countMap.set(slug, (countMap.get(slug) || 0) + 1);
     if (p.stockQty > 0) {
@@ -388,19 +409,18 @@ function buildStoreCategories(
     }
   }
 
-  const allCategories: StoreCategoryRecord[] = knownOrder.map((slug) => {
-    const base = CATEGORY_MAP[slug] || {
+  const allCategories: StoreCategoryRecord[] = Array.from(metaMap.entries())
+    .map(([slug, info]) => ({
       slug,
-      name: resolveCategoryName(slug),
-      subtitle: 'Kategori produk toko',
-    };
-    return {
-      ...base,
+      name: info.name,
+      subtitle: info.subtitle,
       store_id: storeId,
       productCount: countMap.get(slug) || 0,
       availableCount: availableCountMap.get(slug) || 0,
-    };
-  });
+      createdAt: info.createdAt,
+      updatedAt: info.updatedAt,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'id'));
 
   safeWriteLocalStorageJson(getCategoriesStorageKey(storeId), allCategories);
 
@@ -414,6 +434,62 @@ function buildStoreCategories(
     countMap,
     availableCountMap,
   };
+}
+
+async function resolveCustomStoreCategories(
+  storeId: number,
+  options?: { preferServer?: boolean; activeStore?: StorePublicInfo | null }
+): Promise<StoreCategoryRecord[]> {
+  const preferServer = options?.preferServer ?? true;
+  const activeStore = options?.activeStore;
+  const localIdb = await getDeviceStoreCategories(storeId).catch(() => []);
+  const localLs = safeReadLocalStorageJson<StoreCategoryRecord[]>(
+    getCategoriesStorageKey(storeId),
+    []
+  ).filter((c) => Number(c.store_id) === storeId && Boolean(c.slug));
+
+  const mergedLocal = new Map<string, StoreCategoryRecord>();
+  for (const c of localLs) mergedLocal.set(c.slug, c);
+  for (const c of localIdb) mergedLocal.set(c.slug, c);
+
+  if (preferServer && isOnlineBrowser()) {
+    let remoteFs: StoreCategoryRecord[] | null = null;
+    if (isStoreSyncEligible(storeId, activeStore)) {
+      try {
+        remoteFs = await fetchStoreCategoriesFromFirestore(storeId);
+      } catch {
+        remoteFs = null;
+      }
+    }
+
+    let remoteServer: StoreCategoryRecord[] | null = null;
+    try {
+      const res = await fetch(`/api/categories/store?storeId=${storeId}&includeEmpty=1`);
+      if (res.ok) {
+        const parsed = await safeParseJsonResponse<{ categories?: StoreCategoryRecord[] }>(res);
+        if (parsed.isJson && Array.isArray(parsed.data?.categories)) {
+          remoteServer = parsed.data.categories;
+        }
+      }
+    } catch {
+      remoteServer = null;
+    }
+
+    if (remoteFs !== null && remoteFs.length > 0) {
+      await syncServerCategoriesToDevice(storeId, remoteFs).catch(() => {});
+      return remoteFs;
+    }
+    if (remoteServer !== null) {
+      await syncServerCategoriesToDevice(storeId, remoteServer).catch(() => {});
+      return remoteServer;
+    }
+    if (remoteFs !== null) {
+      await syncServerCategoriesToDevice(storeId, remoteFs).catch(() => {});
+      return remoteFs;
+    }
+  }
+
+  return Array.from(mergedLocal.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
 }
 
 class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
@@ -438,12 +514,15 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalizedInput = normalizeStoreEntity(store);
     const bound = await bindDeviceToStore(normalizedInput, options);
     const normalizedBound = normalizeStoreEntity(bound);
-    const currentProducts = await getAllDeviceProducts(normalizedBound.id, true);
+    const [currentProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(normalizedBound.id, true),
+      getDeviceStoreCategories(normalizedBound.id).catch(() => []),
+    ]);
     const normalizedProducts = currentProducts.map((p) =>
       normalizeProductEntity(p, normalizedBound.id)
     );
     safeWriteLocalStorageJson(getProductsStorageKey(normalizedBound.id), normalizedProducts);
-    buildStoreCategories(normalizedBound.id, normalizedProducts, false);
+    buildStoreCategories(normalizedBound.id, normalizedProducts, customCats, false);
     return normalizedBound;
   }
 
@@ -471,7 +550,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
         const normalizedRemote = remoteFirestore.map((p) => normalizeProductEntity(p, sid));
         await syncServerProductsToDevice(sid, normalizedRemote).catch(() => {});
         safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedRemote);
-        buildStoreCategories(sid, normalizedRemote, false);
+        const customCats = await getDeviceStoreCategories(sid).catch(() => []);
+        buildStoreCategories(sid, normalizedRemote, customCats, false);
         return includeInactive
           ? normalizedRemote
           : normalizedRemote.filter((p) => p.isActive !== false);
@@ -508,7 +588,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     if (canRemote) {
       await syncServerProductsToDevice(sid, []).catch(() => {});
       safeWriteLocalStorageJson(getProductsStorageKey(sid), []);
-      buildStoreCategories(sid, [], false);
+      const customCats = await getDeviceStoreCategories(sid).catch(() => []);
+      buildStoreCategories(sid, [], customCats, false);
       return [];
     }
 
@@ -539,7 +620,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     options?: { preferServer?: boolean; sessionId?: string }
   ): Promise<ProductRecord[]> {
     const sid = assertValidStoreId(storeId);
-    const cleanSlug = (categorySlug || 'umum').trim().toLowerCase() || 'umum';
+    const cleanSlug = String(categorySlug || '').trim().toLowerCase();
+    if (!cleanSlug) return [];
     const preferServer = options?.preferServer ?? true;
     const activeStore = this.getActiveStoreSnapshot();
 
@@ -642,7 +724,11 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
               .filter((p) => {
                 if ((p.store_id ?? p.storeId) !== sid || p.isActive === false) return false;
                 const q = cleanQ.toLowerCase();
-                const catName = resolveCategoryName(p.categorySlug).toLowerCase();
+                const storedCats = safeReadLocalStorageJson<StoreCategoryRecord[]>(
+                  getCategoriesStorageKey(sid),
+                  []
+                );
+                const catName = resolveCategoryName(p.categorySlug, storedCats).toLowerCase();
                 return (
                   p.name.toLowerCase().includes(q) ||
                   p.brand.toLowerCase().includes(q) ||
@@ -683,13 +769,30 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
     const saved = await upsertDeviceProduct({ ...input, storeId: sid });
     const normalized = normalizeProductEntity(saved, sid);
-    const allProducts = await getAllDeviceProducts(sid, true);
+    const [allProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid).catch(() => []),
+    ]);
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
-    buildStoreCategories(sid, normalizedAll, false);
+    buildStoreCategories(sid, normalizedAll, customCats, false);
 
     const activeStore = this.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
+      const catRec = customCats.find((c) => c.slug === normalized.categorySlug);
+      await upsertStoreCategoryInFirestore(
+        sid,
+        {
+          slug: normalized.categorySlug,
+          name:
+            input.categoryName?.trim() ||
+            catRec?.name ||
+            resolveCategoryName(normalized.categorySlug) ||
+            normalized.categorySlug,
+          subtitle: input.categorySubtitle ?? catRec?.subtitle ?? '',
+        },
+        activeStore
+      ).catch(() => {});
       await upsertProductInFirestore(sid, normalized, activeStore);
     }
     return normalized;
@@ -703,10 +806,13 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
     const normalizedReplacement = normalizeProductEntity(replacement, sid);
     await replaceDeviceProductRecord(localId, normalizedReplacement);
-    const allProducts = await getAllDeviceProducts(sid, true);
+    const [allProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid).catch(() => []),
+    ]);
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
-    buildStoreCategories(sid, normalizedAll, false);
+    buildStoreCategories(sid, normalizedAll, customCats, false);
 
     const activeStore = this.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
@@ -738,10 +844,13 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
       discountInput
     );
     if (!updated) return null;
-    const allProducts = await getAllDeviceProducts(sid, true);
+    const [allProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid).catch(() => []),
+    ]);
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
-    buildStoreCategories(sid, normalizedAll, false);
+    buildStoreCategories(sid, normalizedAll, customCats, false);
 
     const normalizedUpdated = normalizeProductEntity(updated, sid);
     const activeStore = this.getActiveStoreSnapshot();
@@ -755,10 +864,13 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const sid = assertValidStoreId(storeId);
     const ok = await deleteDeviceProduct(sid, productId);
     if (!ok) return false;
-    const allProducts = await getAllDeviceProducts(sid, true);
+    const [allProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid).catch(() => []),
+    ]);
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
-    buildStoreCategories(sid, normalizedAll, false);
+    buildStoreCategories(sid, normalizedAll, customCats, false);
 
     const activeStore = this.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
@@ -772,7 +884,8 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     const normalized = products.map((p) => normalizeProductEntity(p, sid));
     await syncServerProductsToDevice(sid, normalized);
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalized);
-    buildStoreCategories(sid, normalized, false);
+    const customCats = await getDeviceStoreCategories(sid).catch(() => []);
+    buildStoreCategories(sid, normalized, customCats, false);
   }
 
   async listCategoriesForConsumer(
@@ -780,11 +893,18 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     options?: { preferServer?: boolean }
   ): Promise<ConsumerCategoryCatalogPayload> {
     const sid = assertValidStoreId(storeId);
-    const products = await this.listProducts(sid, {
-      includeInactive: false,
-      preferServer: options?.preferServer,
-    });
-    const built = buildStoreCategories(sid, products, true);
+    const activeStore = this.getActiveStoreSnapshot();
+    const [products, customCats] = await Promise.all([
+      this.listProducts(sid, {
+        includeInactive: false,
+        preferServer: options?.preferServer,
+      }),
+      resolveCustomStoreCategories(sid, {
+        preferServer: options?.preferServer,
+        activeStore,
+      }),
+    ]);
+    const built = buildStoreCategories(sid, products, customCats, true);
     return {
       store_id: sid,
       ...built,
@@ -797,10 +917,17 @@ class LocalHybridRepositoryAdapter implements DataRepositoryAdapter {
     productsOverride?: ProductRecord[]
   ): Promise<StoreCategoryRecord[]> {
     const sid = assertValidStoreId(storeId);
-    const products = productsOverride
-      ? productsOverride.map((p) => normalizeProductEntity(p, sid))
-      : await this.listProducts(sid, { includeInactive: true });
-    return buildStoreCategories(sid, products, false).categories;
+    const activeStore = this.getActiveStoreSnapshot();
+    const [products, customCats] = await Promise.all([
+      productsOverride
+        ? Promise.resolve(productsOverride.map((p) => normalizeProductEntity(p, sid)))
+        : this.listProducts(sid, { includeInactive: true }),
+      resolveCustomStoreCategories(sid, {
+        preferServer: !productsOverride,
+        activeStore,
+      }),
+    ]);
+    return buildStoreCategories(sid, products, customCats, false).categories;
   }
 
   private readAllReviewsForStore(storeId: number): ProductReviewRecord[] {
@@ -1016,9 +1143,26 @@ export const dataRepository = {
   bulkImportExcelProducts: async (
     storeId: number,
     rows: Array<{ name: string; barcode: string; price: number }>,
-    staffToken?: string
+    optionsOrToken?:
+      | string
+      | {
+          staffToken?: string;
+          categorySlug?: string;
+          categoryName?: string;
+          categorySubtitle?: string;
+          brand?: string;
+        }
   ): Promise<{ importedCount: number; products: ProductRecord[] }> => {
     const sid = assertValidStoreId(storeId);
+    const opts = typeof optionsOrToken === 'string' ? { staffToken: optionsOrToken } : optionsOrToken || {};
+    const staffToken = opts.staffToken;
+    const resolvedSlug =
+      String(opts.categorySlug || '').trim().toLowerCase() ||
+      slugifyStoreCategoryName(String(opts.categoryName || ''));
+    if (!resolvedSlug) {
+      throw new Error('Pilih atau tulis nama kategori produk tujuan impor terlebih dahulu.');
+    }
+
     const validRows = rows
       .map((r) => ({
         name: String(r.name || '').trim(),
@@ -1047,11 +1191,19 @@ export const dataRepository = {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${staffToken}`,
           },
-          body: JSON.stringify({ rows: validRows }),
+          body: JSON.stringify({
+            rows: validRows,
+            categorySlug: resolvedSlug,
+            categoryName: opts.categoryName,
+            categorySubtitle: opts.categorySubtitle,
+            brand: opts.brand,
+          }),
         });
-        const parsed = await safeParseJsonResponse<{ products?: ProductRecord[]; error?: string }>(
-          res
-        );
+        const parsed = await safeParseJsonResponse<{
+          products?: ProductRecord[];
+          categories?: StoreCategoryRecord[];
+          error?: string;
+        }>(res);
         if (parsed.isJson) {
           if (!res.ok) {
             throw new Error(parsed.data?.error || 'Gagal mengimpor file Excel ke server.');
@@ -1059,6 +1211,9 @@ export const dataRepository = {
           if (Array.isArray(parsed.data?.products)) {
             importedList = parsed.data.products.map((p) => normalizeProductEntity(p, sid));
             await syncServerProductsToDevice(sid, importedList).catch(() => {});
+          }
+          if (Array.isArray(parsed.data?.categories)) {
+            await syncServerCategoriesToDevice(sid, parsed.data.categories).catch(() => {});
           }
         }
       } catch (err) {
@@ -1069,18 +1224,42 @@ export const dataRepository = {
     }
 
     if (importedList.length === 0) {
-      const { imported } = await bulkUpsertDeviceProducts(sid, validRows);
+      const { imported } = await bulkUpsertDeviceProducts(sid, validRows, {
+        categorySlug: resolvedSlug,
+        categoryName: opts.categoryName,
+        categorySubtitle: opts.categorySubtitle,
+        brand: opts.brand,
+      });
       importedList = imported.map((p) => normalizeProductEntity(p, sid));
     }
 
-    const allProducts = await getAllDeviceProducts(sid, true);
+    const [allProducts, customCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid).catch(() => []),
+    ]);
     const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
     safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
-    buildStoreCategories(sid, normalizedAll, false);
+    buildStoreCategories(sid, normalizedAll, customCats, false);
 
     if (isStoreSyncEligible(sid, activeStore)) {
+      const catRec = customCats.find((c) => c.slug === resolvedSlug);
+      await upsertStoreCategoryInFirestore(
+        sid,
+        {
+          slug: resolvedSlug,
+          name:
+            opts.categoryName?.trim() ||
+            catRec?.name ||
+            resolveCategoryName(resolvedSlug) ||
+            resolvedSlug,
+          subtitle: opts.categorySubtitle ?? catRec?.subtitle ?? '',
+        },
+        activeStore
+      ).catch(() => {});
       await syncProductsBatchToFirestore(sid, importedList, activeStore);
     }
+
+    dispatchLocalStoreSync('products', sid, 'bulk_import');
 
     return {
       importedCount: importedList.length,
@@ -1088,11 +1267,238 @@ export const dataRepository = {
     };
   },
 
-  // Category Repository
+  // Category Repository (per-store custom categories)
   listCategoriesForConsumer: (storeId: number, options?: { preferServer?: boolean }) =>
     activeAdapter.listCategoriesForConsumer(storeId, options),
   listCategoriesForStaff: (storeId: number, productsOverride?: ProductRecord[]) =>
     activeAdapter.listCategoriesForStaff(storeId, productsOverride),
+
+  syncCategoriesSnapshot: async (
+    storeId: number,
+    categories: StoreCategoryRecord[],
+    productsOverride?: ProductRecord[]
+  ): Promise<void> => {
+    const sid = assertValidStoreId(storeId);
+    await syncServerCategoriesToDevice(sid, categories);
+    const products = productsOverride
+      ? productsOverride.map((p) => normalizeProductEntity(p, sid))
+      : (await getAllDeviceProducts(sid, true)).map((p) => normalizeProductEntity(p, sid));
+    buildStoreCategories(sid, products, categories, false);
+  },
+
+  createStoreCategory: async (
+    storeId: number,
+    input: { name: string; subtitle?: string },
+    staffToken?: string
+  ): Promise<StoreCategoryRecord> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanName = String(input.name || '').trim().slice(0, 80);
+    if (!cleanName) {
+      throw new Error('Nama kategori wajib diisi.');
+    }
+    const slug = slugifyStoreCategoryName(cleanName);
+    if (!slug) {
+      throw new Error('Nama kategori harus mengandung huruf atau angka.');
+    }
+    const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+
+    let savedCat: StoreCategoryRecord | null = null;
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      const res = await fetch('/api/staff/categories', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({ slug, name: cleanName, subtitle: cleanSubtitle }),
+      });
+      const parsed = await safeParseJsonResponse<{ category?: StoreCategoryRecord; error?: string }>(
+        res
+      );
+      if (parsed.isJson) {
+        if (!res.ok) {
+          throw new Error(parsed.data?.error || 'Gagal membuat kategori produk.');
+        }
+        if (parsed.data?.category) {
+          savedCat = parsed.data.category;
+        }
+      }
+    }
+
+    const deviceCat = await upsertDeviceStoreCategory(sid, {
+      slug: savedCat?.slug || slug,
+      name: savedCat?.name || cleanName,
+      subtitle: savedCat?.subtitle ?? cleanSubtitle,
+      createdAt: savedCat?.createdAt,
+      updatedAt: savedCat?.updatedAt,
+    });
+    const [allProducts, allCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid),
+    ]);
+    buildStoreCategories(
+      sid,
+      allProducts.map((p) => normalizeProductEntity(p, sid)),
+      allCats,
+      false
+    );
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await upsertStoreCategoryInFirestore(sid, deviceCat, activeStore);
+    }
+    dispatchLocalStoreSync('products', sid, 'category_upsert');
+    return savedCat || deviceCat;
+  },
+
+  updateStoreCategory: async (
+    storeId: number,
+    currentSlug: string,
+    input: { name: string; subtitle?: string },
+    staffToken?: string
+  ): Promise<{ category: StoreCategoryRecord; oldSlug: string; newSlug: string }> => {
+    const sid = assertValidStoreId(storeId);
+    const oldSlug = String(currentSlug || '').trim().toLowerCase();
+    const cleanName = String(input.name || '').trim().slice(0, 80);
+    if (!cleanName) {
+      throw new Error('Nama kategori wajib diisi.');
+    }
+    const cleanSubtitle = String(input.subtitle || '').trim().slice(0, 200);
+
+    let serverResult: { category: StoreCategoryRecord; oldSlug: string; newSlug: string } | null =
+      null;
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      const res = await fetch(`/api/staff/categories/${encodeURIComponent(oldSlug)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({ name: cleanName, subtitle: cleanSubtitle }),
+      });
+      const parsed = await safeParseJsonResponse<{
+        category?: StoreCategoryRecord;
+        oldSlug?: string;
+        newSlug?: string;
+        error?: string;
+      }>(res);
+      if (parsed.isJson) {
+        if (!res.ok) {
+          throw new Error(parsed.data?.error || 'Gagal memperbarui kategori produk.');
+        }
+        if (parsed.data?.category && parsed.data.newSlug) {
+          serverResult = {
+            category: parsed.data.category,
+            oldSlug: parsed.data.oldSlug || oldSlug,
+            newSlug: parsed.data.newSlug,
+          };
+        }
+      }
+    }
+
+    const localResult = await renameDeviceStoreCategory(sid, oldSlug, {
+      name: serverResult?.category.name || cleanName,
+      subtitle: serverResult?.category.subtitle ?? cleanSubtitle,
+    });
+    const [allProducts, allCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid),
+    ]);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, allCats, false);
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      await renameStoreCategoryInFirestore(
+        sid,
+        oldSlug,
+        {
+          slug: localResult.newSlug,
+          name: localResult.category.name,
+          subtitle: localResult.category.subtitle,
+        },
+        activeStore
+      );
+    }
+    dispatchLocalStoreSync('products', sid, 'category_update');
+    return serverResult || localResult;
+  },
+
+  deleteStoreCategory: async (
+    storeId: number,
+    slug: string,
+    options?: {
+      reassignToSlug?: string;
+      reassignToName?: string;
+      reassignToSubtitle?: string;
+    },
+    staffToken?: string
+  ): Promise<{ deletedSlug: string; reassignedToSlug?: string; reassignedCount: number }> => {
+    const sid = assertValidStoreId(storeId);
+    const targetSlug = String(slug || '').trim().toLowerCase();
+    if (!targetSlug) {
+      throw new Error('Kategori yang akan dihapus tidak valid.');
+    }
+
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      const res = await fetch(`/api/staff/categories/${encodeURIComponent(targetSlug)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify(options || {}),
+      });
+      const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+      if (parsed.isJson && !res.ok) {
+        throw new Error(parsed.data?.error || 'Gagal menghapus kategori produk.');
+      }
+    }
+
+    const localRes = await deleteDeviceStoreCategory(sid, targetSlug, options);
+    const [allProducts, allCats] = await Promise.all([
+      getAllDeviceProducts(sid, true),
+      getDeviceStoreCategories(sid),
+    ]);
+    const normalizedAll = allProducts.map((p) => normalizeProductEntity(p, sid));
+    safeWriteLocalStorageJson(getProductsStorageKey(sid), normalizedAll);
+    buildStoreCategories(sid, normalizedAll, allCats, false);
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore)) {
+      const reassignTarget = localRes.reassignedToSlug
+        ? {
+            slug: localRes.reassignedToSlug,
+            name:
+              localRes.targetCategory?.name ||
+              options?.reassignToName ||
+              resolveCategoryName(localRes.reassignedToSlug) ||
+              localRes.reassignedToSlug,
+            subtitle:
+              localRes.targetCategory?.subtitle || options?.reassignToSubtitle || '',
+          }
+        : null;
+      await deleteStoreCategoryInFirestore(sid, targetSlug, reassignTarget, activeStore);
+    }
+    dispatchLocalStoreSync('products', sid, 'category_delete');
+    return localRes;
+  },
 
   // Review / Rating Repository (bound to store_id + product_id)
   listProductReviews: (storeId: number, productId: number) =>

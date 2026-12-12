@@ -135,6 +135,8 @@ export interface StoreCategoryRecord extends CategoryInfo {
   store_id: number;
   productCount: number;
   availableCount: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ProductRecord {

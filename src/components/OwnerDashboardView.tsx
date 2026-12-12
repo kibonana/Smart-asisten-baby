@@ -30,11 +30,11 @@ import {
   Wallet,
 } from 'lucide-react';
 import {
-  CATEGORY_MAP,
   DEFAULT_BUSINESS_CATEGORIES,
   formatRupiah,
   INDONESIA_PROVINCES,
   normalizeServiceFeeConfig,
+  resolveCategoryName,
 } from '../constants/categories';
 import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse } from '../services/apiClient';
@@ -43,6 +43,7 @@ import {
   subscribeBillingSettlementInFirestore,
   subscribeMultipleStoreOrdersInFirestore,
   subscribeStoreActivityInFirestore,
+  subscribeStoreCategoriesInFirestore,
   subscribeStoreOrdersInFirestore,
   subscribeStoreProductsInFirestore,
   subscribeStoreReviewsInFirestore,
@@ -57,6 +58,7 @@ import type {
   DashboardReport,
   ReportDateFilter,
   ServiceFeeConfig,
+  StoreCategoryRecord,
   StorePublicInfo,
   StoreStaffAccount,
 } from '../types';
@@ -516,6 +518,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [brandQuery, setBrandQuery] = useState('');
   const [expandedBrandKey, setExpandedBrandKey] = useState<string | null>(null);
   const [syncNonce, setSyncNonce] = useState(0);
+  const [storeCategories, setStoreCategories] = useState<StoreCategoryRecord[]>([]);
 
   // Branch management state
   const [branches, setBranches] = useState<StorePublicInfo[]>([]);
@@ -614,6 +617,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
     let unsubOrders: () => void = () => {};
     let unsubProducts: () => void = () => {};
+    let unsubCategories: () => void = () => {};
     let unsubReviews: () => void = () => {};
     let unsubActivity: () => void = () => {};
     let unsubMultiOrders: (() => void) | null = null;
@@ -628,6 +632,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const bumpBilling = () => setBillingSyncNonce((n) => n + 1);
       unsubOrders = subscribeStoreOrdersInFirestore(storeId, bump);
       unsubProducts = subscribeStoreProductsInFirestore(storeId, bump);
+      unsubCategories = subscribeStoreCategoriesInFirestore(storeId, (cats) => {
+        setStoreCategories(cats);
+      });
       unsubReviews = subscribeStoreReviewsInFirestore(storeId, bump);
       unsubActivity = subscribeStoreActivityInFirestore(storeId, bump);
       unsubMultiOrders = subscribeMultipleStoreOrdersInFirestore(ownedStoreIds, bumpBilling);
@@ -638,6 +645,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
       unsubOrders();
       unsubProducts();
+      unsubCategories();
       unsubReviews();
       unsubActivity();
       unsubMultiOrders?.();
@@ -645,6 +653,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       unsubFee?.();
     };
   }, [storeId, rootStoreId, ownedStoreIds]);
+
+  useEffect(() => {
+    let cancelled = false;
+    dataRepository
+      .listCategoriesForStaff(storeId)
+      .then((cats) => {
+        if (!cancelled) setStoreCategories(cats);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [storeId, syncNonce]);
 
   const loadOwnerBillingRecap = useCallback(async () => {
     const ownerStoreRef: StorePublicInfo = store || {
@@ -1858,9 +1879,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                                 {sku.categorySlug
                                                   ? getCategoryName(
                                                       sku.categorySlug,
-                                                      CATEGORY_MAP[
-                                                        sku.categorySlug as keyof typeof CATEGORY_MAP
-                                                      ]?.name || sku.categorySlug
+                                                      resolveCategoryName(
+                                                        sku.categorySlug,
+                                                        storeCategories
+                                                      ) || sku.categorySlug
                                                     )
                                                   : '-'}
                                               </td>
@@ -2063,7 +2085,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <td className="py-3 px-4 text-[#475569]">
                           {getCategoryName(
                             row.categorySlug,
-                            CATEGORY_MAP[row.categorySlug]?.name || row.categorySlug
+                            resolveCategoryName(row.categorySlug, storeCategories) || row.categorySlug
                           )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-medium tabular-nums text-[#1E293B]">
