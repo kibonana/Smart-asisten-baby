@@ -50,7 +50,11 @@ import {
   syncDeveloperDataToDevice,
 } from '../storage/developerDeviceDb';
 import { safeFetchJson } from '../services/apiClient';
-import { authenticateDeveloperAccount, toFriendlyAuthError } from '../services/authService';
+import {
+  authenticateDeveloperAccount,
+  clearDevSession,
+  toFriendlyAuthError,
+} from '../services/authService';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
@@ -81,11 +85,20 @@ import type {
 } from '../types';
 import { useI18n } from '../i18n/I18nContext';
 import { DuluinLogoMark } from './MockupIcons';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { StoreRegistrationForm } from './StoreRegistrationForm';
 import { VideoAdsManager } from './VideoAdsManager';
+import {
+  syncPushSubscriptionWithServer,
+  triggerSystemNotification,
+  unsubscribeCurrentPushDevice,
+} from '../services/notificationService';
 
 interface DeveloperPortalViewProps {
   initialDevToken?: string | null;
+  focusTab?: DevTab | null;
+  focusStoreId?: number | null;
+  onFocusConsumed?: () => void;
   isOnline?: boolean;
   onBackHome: () => void;
   onLogoutDeveloper?: () => void;
@@ -96,6 +109,9 @@ interface DeveloperPortalViewProps {
 
 export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   initialDevToken = null,
+  focusTab = null,
+  focusStoreId = null,
+  onFocusConsumed,
   isOnline = typeof navigator === 'undefined' || navigator.onLine !== false,
   onBackHome,
   onLogoutDeveloper,
@@ -115,7 +131,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     if (initialDevToken) setDevToken(initialDevToken);
   }, [initialDevToken]);
 
-  const [activeTab, setActiveTab] = useState<DevTab>('pelanggan');
+  const [activeTab, setActiveTab] = useState<DevTab>(() => focusTab || 'pelanggan');
+  const [highlightedRootStoreId, setHighlightedRootStoreId] = useState<number | null>(null);
   const [stores, setStores] = useState<StoreAdminRecord[]>([]);
   const [businessCategories, setBusinessCategories] = useState<BusinessCategoryRecord[]>(
     DEFAULT_BUSINESS_CATEGORIES
@@ -242,6 +259,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         if (syncRes.backendAvailable) {
           if (syncRes.status === 401) {
+            void unsubscribeCurrentPushDevice();
+            clearDevSession();
             setDevToken(null);
             setAuthError('Sesi Pengembang berakhir. Silakan login kembali.');
             return;
@@ -390,6 +409,81 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     }
   }, [devToken, refreshDevBillingRecap, billingSyncNonce]);
 
+  const knownBillingSignalsRef = React.useRef<Map<number, string>>(new Map());
+  const billingAlertsHydratedRef = React.useRef(false);
+
+  useEffect(() => {
+    if (!devToken) {
+      knownBillingSignalsRef.current.clear();
+      billingAlertsHydratedRef.current = false;
+      return;
+    }
+    if (billingGroups.length === 0) return;
+
+    const map = knownBillingSignalsRef.current;
+    if (!billingAlertsHydratedRef.current) {
+      for (const g of billingGroups) {
+        map.set(
+          g.rootStoreId,
+          `${g.settlementStatus}:${g.settlement?.confirmedAt || ''}:${g.dueStatus}`
+        );
+      }
+      billingAlertsHydratedRef.current = true;
+      return;
+    }
+
+    for (const g of billingGroups) {
+      const sig = `${g.settlementStatus}:${g.settlement?.confirmedAt || ''}:${g.dueStatus}`;
+      const prevSig = map.get(g.rootStoreId);
+      if (prevSig === sig) continue;
+      map.set(g.rootStoreId, sig);
+
+      const prevParts = prevSig ? prevSig.split(':') : ['', '', ''];
+      if (
+        g.settlementStatus === 'pending_verification' &&
+        (prevParts[0] !== 'pending_verification' ||
+          prevParts[1] !== (g.settlement?.confirmedAt || ''))
+      ) {
+        void triggerSystemNotification({
+          dedupeKey: `dev-billing-pay-${g.rootStoreId}-${g.settlement?.confirmedAt || Date.now()}`,
+          title: `Pembayaran Masuk dari ${g.mainStore.name}`,
+          body: `${g.totalTransactions} transaksi · Bagian Pengembang ${formatRupiah(g.totalDeveloperShare)} menunggu verifikasi lunas.`,
+          tag: `duluin-dev-billing-pay-${g.rootStoreId}-${g.settlement?.confirmedAt || ''}`,
+          data: {
+            targetRole: 'developer',
+            tab: 'tagihan',
+            storeId: g.rootStoreId,
+          },
+        });
+      } else if (g.dueStatus === 'overdue' && prevParts[2] !== 'overdue' && g.totalTransactions > 0) {
+        const todayStamp = new Date().toISOString().slice(0, 10);
+        void triggerSystemNotification({
+          dedupeKey: `dev-overdue-${g.rootStoreId}-${todayStamp}`,
+          title: `Tagihan Jatuh Tempo · ${g.mainStore.name}`,
+          body: `Sudah melewati batas ${g.maxLateDays} hari · Bagian Pengembang ${formatRupiah(g.totalDeveloperShare)}.`,
+          tag: `duluin-dev-overdue-${g.rootStoreId}-${todayStamp}`,
+          data: {
+            targetRole: 'developer',
+            tab: 'tagihan',
+            storeId: g.rootStoreId,
+          },
+        });
+      }
+    }
+  }, [billingGroups, devToken]);
+
+  useEffect(() => {
+    if (!devToken) return;
+    if (!focusTab && !focusStoreId) return;
+    if (focusTab) {
+      setActiveTab(focusTab);
+    }
+    if (focusStoreId) {
+      setHighlightedRootStoreId(focusStoreId);
+    }
+    onFocusConsumed?.();
+  }, [devToken, focusTab, focusStoreId, onFocusConsumed]);
+
   const handleDevLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -403,6 +497,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       const result = await authenticateDeveloperAccount(cleanPass, isOnline, '/api/dev/login');
       setDevToken(result.token);
       setDevPasswordInput('');
+      void syncPushSubscriptionWithServer({ role: 'developer', token: result.token });
     } catch (err: unknown) {
       setAuthError(tr(toFriendlyAuthError(err, 'Password Pengembang salah.')));
     } finally {
@@ -1055,9 +1150,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <button
             type="button"
             onClick={() => {
+              void unsubscribeCurrentPushDevice();
+              clearDevSession();
               setDevToken(null);
-              onLogoutDeveloper?.();
-              onBackHome();
+              if (onLogoutDeveloper) {
+                onLogoutDeveloper();
+              } else {
+                onBackHome();
+              }
             }}
             className="min-h-[40px] px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -1066,6 +1166,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           </button>
         </div>
       </section>
+
+      <NotificationPermissionBanner role="developer" token={devToken} compact />
 
       <section className="grid grid-cols-3 gap-3">
         <div className="rounded-2xl bg-white border border-sky-200 p-4 shadow-xs">
@@ -1655,6 +1757,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   <article
                     key={group.rootStoreId}
                     className={`rounded-3xl bg-white border p-4 sm:p-5 shadow-xs space-y-3.5 ${
+                      highlightedRootStoreId === group.rootStoreId ? 'ring-2 ring-amber-400 ' : ''
+                    }${
                       group.dueStatus === 'overdue'
                         ? 'border-rose-300'
                         : group.dueStatus === 'warning'

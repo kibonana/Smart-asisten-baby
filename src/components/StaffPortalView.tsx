@@ -52,9 +52,16 @@ import {
 import { dataRepository } from '../services/dataRepository';
 import {
   authenticateStaffPortalLogin,
+  clearStoreSession,
   toFriendlyAuthError,
   unlockOwnerDashboard,
+  updateSavedStoreSession,
 } from '../services/authService';
+import {
+  syncPushSubscriptionWithServer,
+  triggerSystemNotification,
+  unsubscribeCurrentPushDevice,
+} from '../services/notificationService';
 import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse } from '../services/apiClient';
 import {
@@ -77,6 +84,8 @@ import type {
   StoreStaffAccount,
 } from '../types';
 import { DuluinLogoMark } from './MockupIcons';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
+import { OwnerAccordionCard } from './OwnerAccordionCard';
 import { OwnerDashboardView } from './OwnerDashboardView';
 import { OwnerPaymentSettingsCard } from './OwnerPaymentSettingsCard';
 import { ProductVisual } from './ProductVisual';
@@ -103,8 +112,11 @@ interface StaffPortalViewProps {
     staffAccount?: StoreStaffAccount;
   } | null;
   initialOwnerAuth?: { store: StorePublicInfo; token: string } | null;
+  focusReceiptNumber?: string | null;
+  onFocusReceiptConsumed?: () => void;
   onClearInitialAuth?: () => void;
   onBackHome: () => void;
+  onLogoutToLogin?: (notice?: string) => void;
   onStoreAuthenticated?: (store: StorePublicInfo) => void;
   onBackgroundChanged?: (dataUrl: string) => void;
 }
@@ -279,8 +291,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   selectedStore: _selectedStore,
   initialStaffAuth = null,
   initialOwnerAuth = null,
+  focusReceiptNumber = null,
+  onFocusReceiptConsumed,
   onClearInitialAuth,
   onBackHome,
+  onLogoutToLogin,
   onStoreAuthenticated,
   onBackgroundChanged,
 }) => {
@@ -297,7 +312,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     initialSession ? initialSession.token : null
   );
   const [ownerToken, setOwnerToken] = useState<string | null>(() =>
-    initialSession?.role === 'owner' ? initialSession.token : null
+    initialOwnerAuth?.token || (initialSession?.role === 'owner' ? initialSession.token : null)
   );
   const [staffRole, setStaffRole] = useState<'staff' | 'sprinter' | 'owner'>(() =>
     initialSession?.role || 'staff'
@@ -307,6 +322,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   );
   const [staffAccount, setStaffAccount] = useState<StoreStaffAccount | null>(() =>
     initialStaffAuth?.staffAccount || null
+  );
+  const prevSessionIdentityRef = useRef<string | null>(
+    initialSession
+      ? `${initialSession.store.id}:${initialSession.role}:${initialStaffAuth?.staffAccount?.id || ''}`
+      : null
   );
 
   // Staff Login Gate Form
@@ -324,6 +344,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [ownerAuthLoading, setOwnerAuthLoading] = useState(false);
 
   // Owner Change Staff Password
+  const [passwordCardOpen, setPasswordCardOpen] = useState(false);
   const [newStaffPasswordInput, setNewStaffPasswordInput] = useState('');
   const [confirmStaffPasswordInput, setConfirmStaffPasswordInput] = useState('');
   const [showNewStaffPassword, setShowNewStaffPassword] = useState(false);
@@ -440,23 +461,45 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   useEffect(() => {
     if (initialStaffAuth) {
+      const nextIdentity = `${initialStaffAuth.store.id}:${initialStaffAuth.role}:${initialStaffAuth.staffAccount?.id || ''}`;
+      const identityChanged = prevSessionIdentityRef.current !== nextIdentity;
+      prevSessionIdentityRef.current = nextIdentity;
+
       setStaffToken(initialStaffAuth.token);
-      setOwnerToken(initialStaffAuth.role === 'owner' ? initialStaffAuth.token : null);
+      setOwnerToken((prev) =>
+        initialOwnerAuth?.token
+          ? initialOwnerAuth.token
+          : initialStaffAuth.role === 'owner'
+            ? initialStaffAuth.token
+            : identityChanged
+              ? null
+              : prev
+      );
       setStaffRole(initialStaffAuth.role);
       setLoggedInStore(initialStaffAuth.store);
       setStaffAccount(initialStaffAuth.staffAccount || null);
-      setActiveTab(initialStaffAuth.role === 'owner' ? 'dashboard' : 'products');
+      if (identityChanged && !focusReceiptNumber) {
+        setActiveTab(initialStaffAuth.role === 'owner' ? 'dashboard' : 'products');
+      }
     } else if (initialOwnerAuth) {
+      const nextIdentity = `${initialOwnerAuth.store.id}:owner:`;
+      const identityChanged = prevSessionIdentityRef.current !== nextIdentity;
+      prevSessionIdentityRef.current = nextIdentity;
+
       setStaffToken(initialOwnerAuth.token);
       setOwnerToken(initialOwnerAuth.token);
       setStaffRole('owner');
       setLoggedInStore(initialOwnerAuth.store);
       setStaffAccount(null);
-      setActiveTab('dashboard');
+      if (identityChanged && !focusReceiptNumber) {
+        setActiveTab('dashboard');
+      }
     }
-  }, [initialStaffAuth, initialOwnerAuth]);
+  }, [initialStaffAuth, initialOwnerAuth, focusReceiptNumber]);
 
   const handleUnauthorized = useCallback(() => {
+    void unsubscribeCurrentPushDevice();
+    clearStoreSession();
     setStaffToken(null);
     setOwnerToken(null);
     setStaffRole('staff');
@@ -464,8 +507,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setStaffAccount(null);
     setIncomingOrders([]);
     onClearInitialAuth?.();
-    setAuthError(copy.errSessionExpired);
-  }, [onClearInitialAuth, copy.errSessionExpired]);
+    if (onLogoutToLogin) {
+      onLogoutToLogin(copy.errSessionExpired);
+    } else {
+      setAuthError(copy.errSessionExpired);
+    }
+  }, [onClearInitialAuth, onLogoutToLogin, copy.errSessionExpired]);
+
+  useEffect(() => {
+    if (!focusReceiptNumber || !loggedInStore) return;
+    if (staffRole !== 'sprinter' && staffAccount?.role !== 'sprinter') {
+      setActiveTab('incoming');
+      setOrdersSubTab('incoming');
+    }
+  }, [focusReceiptNumber, loggedInStore, staffAccount?.role, staffRole]);
 
   useEffect(() => {
     if (!loggedInStore?.id) {
@@ -515,58 +570,126 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     [loggedInStore?.id, copy.errLoadProducts, tr]
   );
 
-  const evaluateOrderNotifications = useCallback((ordersList: SalesOrderRecord[]) => {
-    const nextMap = knownOrderPaymentStatesRef.current;
-    if (!ordersAlertHydratedRef.current) {
-      nextMap.clear();
+  const evaluateOrderNotifications = useCallback(
+    (ordersList: SalesOrderRecord[]) => {
+      const nextMap = knownOrderPaymentStatesRef.current;
+      const storeId = loggedInStore?.id || 0;
+      const targetRole = staffRole === 'owner' ? 'owner' : 'staff';
+
+      if (!ordersAlertHydratedRef.current) {
+        nextMap.clear();
+        for (const order of ordersList) {
+          const method = order.paymentMethod || 'cash';
+          const status =
+            order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
+          const orderStatus = order.status || 'incoming';
+          nextMap.set(order.receiptNumber, `${method}:${status}:${orderStatus}`);
+        }
+        ordersAlertHydratedRef.current = true;
+        return;
+      }
+
+      let latestAlert: {
+        id: string;
+        kind: 'cash' | 'paid_online';
+        receiptNumber: string;
+        customerName: string;
+        totalAmount: number;
+      } | null = null;
+
       for (const order of ordersList) {
         const method = order.paymentMethod || 'cash';
         const status =
           order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
-        nextMap.set(order.receiptNumber, `${method}:${status}`);
-      }
-      ordersAlertHydratedRef.current = true;
-      return;
-    }
+        const orderStatus = order.status || 'incoming';
+        const signature = `${method}:${status}:${orderStatus}`;
+        const prevSignature = nextMap.get(order.receiptNumber);
 
-    let latestAlert: {
-      id: string;
-      kind: 'cash' | 'paid_online';
-      receiptNumber: string;
-      customerName: string;
-      totalAmount: number;
-    } | null = null;
+        if (prevSignature !== signature) {
+          nextMap.set(order.receiptNumber, signature);
+          const prevPaymentPart = prevSignature ? prevSignature.split(':').slice(0, 2).join(':') : '';
+          const currPaymentPart = `${method}:${status}`;
+          const prevOrderPart = prevSignature ? prevSignature.split(':')[2] : '';
 
-    for (const order of ordersList) {
-      const method = order.paymentMethod || 'cash';
-      const status =
-        order.paymentStatus || (method === 'cash' ? 'waiting_cash' : 'pending_online');
-      const signature = `${method}:${status}`;
-      const prevSignature = nextMap.get(order.receiptNumber);
+          const isPaidOnlineNow =
+            method !== 'cash' && status === 'paid' && prevPaymentPart !== currPaymentPart;
+          const isNewCashOrder = method === 'cash' && !prevSignature;
+          const isReadyForCashierNow =
+            orderStatus === 'ready_for_pickup' && prevOrderPart !== 'ready_for_pickup';
 
-      if (prevSignature !== signature) {
-        nextMap.set(order.receiptNumber, signature);
-        const isPaidOnlineNow =
-          method !== 'cash' && status === 'paid' && prevSignature !== signature;
-        const isNewCashOrder = method === 'cash' && !prevSignature;
+          if (isPaidOnlineNow || isNewCashOrder) {
+            latestAlert = {
+              id: `${order.receiptNumber}-${Date.now()}`,
+              kind: isPaidOnlineNow ? 'paid_online' : 'cash',
+              receiptNumber: order.receiptNumber,
+              customerName: order.customerName,
+              totalAmount: Number(order.totalAmount) || 0,
+            };
 
-        if (isPaidOnlineNow || isNewCashOrder) {
-          latestAlert = {
-            id: `${order.receiptNumber}-${Date.now()}`,
-            kind: isPaidOnlineNow ? 'paid_online' : 'cash',
-            receiptNumber: order.receiptNumber,
-            customerName: order.customerName,
-            totalAmount: Number(order.totalAmount) || 0,
-          };
+            void triggerSystemNotification({
+              dedupeKey: `staff-${storeId}-${order.receiptNumber}-${isPaidOnlineNow ? 'paid' : 'new-cash'}`,
+              title: isPaidOnlineNow
+                ? `Pembayaran Lunas #${order.receiptNumber}`
+                : `Orderan Cash Baru #${order.receiptNumber}`,
+              body: `${order.customerName || 'Konsumen'} · ${formatRupiah(Number(order.totalAmount) || 0)}`,
+              tag: `duluin-store-${storeId}-${order.receiptNumber}`,
+              data: {
+                targetRole,
+                storeId,
+                receiptNumber: order.receiptNumber,
+                status: orderStatus,
+              },
+            });
+          } else if (isReadyForCashierNow) {
+            void triggerSystemNotification({
+              dedupeKey: `staff-${storeId}-${order.receiptNumber}-ready`,
+              title: `Siap Kasir #${order.receiptNumber}`,
+              body: `Sprinter selesai menyiapkan orderan ${order.customerName || 'Konsumen'}.`,
+              tag: `duluin-cashier-ready-${storeId}-${order.receiptNumber}`,
+              data: {
+                targetRole,
+                storeId,
+                receiptNumber: order.receiptNumber,
+                status: 'ready_for_pickup',
+              },
+            });
+          } else if (orderStatus === 'preparing' && prevOrderPart !== 'preparing') {
+            void triggerSystemNotification({
+              dedupeKey: `staff-${storeId}-${order.receiptNumber}-preparing`,
+              title: `Sedang Disiapkan #${order.receiptNumber}`,
+              body: `${order.assignedSprinterName || 'Sprinter'} mulai menyiapkan pesanan ${order.customerName || 'Konsumen'}.`,
+              tag: `duluin-cashier-prep-${storeId}-${order.receiptNumber}`,
+              data: {
+                targetRole,
+                storeId,
+                receiptNumber: order.receiptNumber,
+                status: 'preparing',
+              },
+            });
+          } else if (orderStatus === 'cancelled' && prevOrderPart !== 'cancelled') {
+            void triggerSystemNotification({
+              dedupeKey: `staff-${storeId}-${order.receiptNumber}-cancelled`,
+              title: `Orderan Dibatalkan #${order.receiptNumber}`,
+              body: `${order.customerName || 'Konsumen'} membatalkan pesanan.`,
+              tag: `duluin-cancel-${storeId}-${order.receiptNumber}`,
+              data: {
+                targetRole,
+                storeId,
+                receiptNumber: order.receiptNumber,
+                status: 'cancelled',
+              },
+            });
+          }
         }
       }
-    }
 
-    if (latestAlert) {
-      setOrderAlertToast(latestAlert);
-      playStaffOrderNotificationChime(latestAlert.kind);
-    }
-  }, []);
+      if (latestAlert) {
+        setOrderAlertToast(latestAlert);
+        playStaffOrderNotificationChime(latestAlert.kind);
+      }
+    },
+    [loggedInStore?.id, staffRole]
+  );
 
   const loadIncomingOrders = useCallback(
     async (storeIdToLoad?: number, tokenToUse?: string | null) => {
@@ -900,6 +1023,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setCatalogBrand(null);
       setPasswordInput('');
       onStoreAuthenticated?.(result.store);
+      void syncPushSubscriptionWithServer({
+        role: result.role,
+        token: result.staffToken,
+        storeId: result.store.id,
+      });
     } catch (err: unknown) {
       setAuthError(tr(toFriendlyAuthError(err, copy.errLoginFailed)));
     } finally {
@@ -926,6 +1054,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         isOnline: isOnlineNow,
       });
       setOwnerToken(nextOwnerToken);
+      updateSavedStoreSession({ ownerToken: nextOwnerToken });
       setOwnerPasswordInput('');
     } catch (err: unknown) {
       setOwnerAuthError(tr(toFriendlyAuthError(err, copy.errOwnerVerifyFailed)));
@@ -937,6 +1066,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const handleSwitchBranch = async (branch: StorePublicInfo) => {
     const bound = await dataRepository.bindActiveStore(branch, { seedFromServerIfEmpty: false });
     setLoggedInStore(bound);
+    updateSavedStoreSession({ store: bound });
     setCatalogCategory(null);
     setCatalogBrand(null);
     setSearchFilter('');
@@ -944,6 +1074,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     knownOrderPaymentStatesRef.current.clear();
     ordersAlertHydratedRef.current = false;
     onStoreAuthenticated?.(bound);
+    void syncPushSubscriptionWithServer({
+      role: staffRole,
+      token: staffToken,
+      storeId: bound.id,
+    });
     await loadProducts(bound.id);
     await loadIncomingOrders(bound.id, staffToken);
     setBannerMessage({
@@ -1833,6 +1968,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   }
 
   const handleLogoutPortal = () => {
+    void unsubscribeCurrentPushDevice();
+    clearStoreSession();
     setStaffToken(null);
     setOwnerToken(null);
     setStaffRole('staff');
@@ -1840,7 +1977,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     setStaffAccount(null);
     setIncomingOrders([]);
     onClearInitialAuth?.();
-    onBackHome();
+    if (onLogoutToLogin) {
+      onLogoutToLogin('');
+    } else {
+      onBackHome();
+    }
   };
 
   if (staffRole === 'sprinter' || staffAccount?.role === 'sprinter') {
@@ -1849,6 +1990,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         store={loggedInStore}
         sprinterAccount={staffAccount}
         staffToken={staffToken}
+        focusReceiptNumber={focusReceiptNumber}
+        onFocusReceiptConsumed={onFocusReceiptConsumed}
         onLogout={handleLogoutPortal}
       />
     );
@@ -1875,14 +2018,21 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       {/* MOCKUP 3 TOP HEADER */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
         <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 min-h-[60px] py-2 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onBackHome}
-            aria-label="Kembali ke Beranda"
-            className="w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+          {activeTab !== 'products' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('products');
+                setOrdersSubTab('incoming');
+              }}
+              aria-label="Kembali ke Menu Utama Toko"
+              className="w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          ) : (
+            <span className="w-10 h-10 shrink-0" aria-hidden="true" />
+          )}
 
           <div className="min-w-0 flex-1 text-center px-1">
             <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
@@ -1925,6 +2075,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       </header>
 
       <main className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-4 sm:pt-5 pb-28 sm:pb-32 space-y-4 overflow-x-clip">
+        <NotificationPermissionBanner
+          role={staffRole}
+          token={staffToken}
+          storeId={loggedInStore.id}
+          compact
+        />
+
         {/* Real-time Incoming Order Alert Banner */}
         {orderAlertToast && (
           <div
@@ -2925,6 +3082,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               orders={incomingOrders}
               loading={loadingIncomingOrders}
               staffToken={staffToken}
+              focusReceiptNumber={focusReceiptNumber}
+              onFocusReceiptConsumed={onFocusReceiptConsumed}
               onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
               onOrderPrinted={() => {
                 setHistoryRefreshSignal((n) => n + 1);
@@ -3143,94 +3302,104 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setOwnerToken(null)}
+                  onClick={() => {
+                    setOwnerToken(null);
+                    updateSavedStoreSession({ ownerToken: null });
+                  }}
                   className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-sky-200 text-[#475569] text-xs font-bold cursor-pointer"
                 >
                   Kunci Menu Owner
                 </button>
               </div>
 
-              {/* Update Primary Staff Password */}
-              <div className="rounded-3xl bg-white border border-sky-200 p-5 shadow-xs space-y-3">
-                <div className="flex items-center gap-2">
-                  <KeyRound className="w-5 h-5 text-[#0284C7]" />
-                  <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                    Ubah Password Login Kasir Utama ({loggedInStore.userId})
-                  </h3>
-                </div>
-                {staffPasswordMsg && (
-                  <p
-                    className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
-                      staffPasswordMsg.type === 'ok'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
-                    }`}
-                  >
-                    {staffPasswordMsg.text}
-                  </p>
-                )}
-                <form
-                  onSubmit={handleChangeStaffPassword}
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
-                >
-                  <div>
-                    <label className="block text-xs font-bold text-[#475569] mb-1">
-                      Password Baru
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showNewStaffPassword ? 'text' : 'password'}
-                        required
-                        minLength={4}
-                        value={newStaffPasswordInput}
-                        onChange={(e) => setNewStaffPasswordInput(e.target.value)}
-                        placeholder="Min 4 karakter"
-                        className="w-full min-h-[42px] px-3.5 py-2 pr-10 rounded-xl border border-sky-200 text-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewStaffPassword((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B]"
-                      >
-                        {showNewStaffPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#475569] mb-1">
-                      Ulangi Password Baru
-                    </label>
-                    <input
-                      type={showNewStaffPassword ? 'text' : 'password'}
-                      required
-                      minLength={4}
-                      value={confirmStaffPasswordInput}
-                      onChange={(e) => setConfirmStaffPasswordInput(e.target.value)}
-                      placeholder="Ulangi password"
-                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={savingStaffPassword}
-                    className="min-h-[42px] px-4 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                  >
-                    {savingStaffPassword ? 'Menyimpan...' : 'Simpan Password Pegawai'}
-                  </button>
-                </form>
-              </div>
-
-              <OwnerPaymentSettingsCard store={loggedInStore} ownerToken={ownerToken} />
-
               <OwnerDashboardView
                 storeId={loggedInStore.id}
                 store={loggedInStore}
                 staffToken={ownerToken}
                 onSwitchStore={handleSwitchBranch}
+                paymentSettingsSlot={
+                  <OwnerPaymentSettingsCard store={loggedInStore} ownerToken={ownerToken} />
+                }
+                passwordSettingsSlot={
+                  <OwnerAccordionCard
+                    isOpen={passwordCardOpen}
+                    onToggle={() => setPasswordCardOpen((v) => !v)}
+                    icon={<KeyRound className="w-5 h-5" />}
+                    iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
+                    title="Ubah Password Login Kasir Utama"
+                    badge={
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-mono font-bold text-[#0369A1]">
+                        {loggedInStore.userId}
+                      </span>
+                    }
+                    summary="Perbarui password akses akun kasir utama toko"
+                  >
+                    {staffPasswordMsg && (
+                      <p
+                        className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+                          staffPasswordMsg.type === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        {staffPasswordMsg.text}
+                      </p>
+                    )}
+                    <form
+                      onSubmit={handleChangeStaffPassword}
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+                    >
+                      <div>
+                        <label className="block text-xs font-bold text-[#475569] mb-1">
+                          Password Baru
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showNewStaffPassword ? 'text' : 'password'}
+                            required
+                            minLength={4}
+                            value={newStaffPasswordInput}
+                            onChange={(e) => setNewStaffPasswordInput(e.target.value)}
+                            placeholder="Min 4 karakter"
+                            className="w-full min-h-[42px] px-3.5 py-2 pr-10 rounded-xl border border-sky-200 text-sm"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewStaffPassword((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B]"
+                          >
+                            {showNewStaffPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-[#475569] mb-1">
+                          Ulangi Password Baru
+                        </label>
+                        <input
+                          type={showNewStaffPassword ? 'text' : 'password'}
+                          required
+                          minLength={4}
+                          value={confirmStaffPasswordInput}
+                          onChange={(e) => setConfirmStaffPasswordInput(e.target.value)}
+                          placeholder="Ulangi password"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingStaffPassword}
+                        className="min-h-[42px] px-4 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingStaffPassword ? 'Menyimpan...' : 'Simpan Password Pegawai'}
+                      </button>
+                    </form>
+                  </OwnerAccordionCard>
+                }
               />
             </div>
           )}

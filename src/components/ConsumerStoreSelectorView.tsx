@@ -36,10 +36,12 @@ import type {
 import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DuluinLogoMark } from './MockupIcons';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 
 interface ConsumerStoreSelectorViewProps {
   consumer: ConsumerAccount;
   isOnline: boolean;
+  focusReceiptNumber?: string;
   onSelectStore: (store: StorePublicInfo) => void;
   onLogout: () => void;
 }
@@ -193,6 +195,7 @@ const HeroPriorityCashierGraphic: React.FC = () => (
 export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps> = ({
   consumer,
   isOnline,
+  focusReceiptNumber,
   onSelectStore,
   onLogout,
 }) => {
@@ -612,10 +615,17 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           </button>
         </section>
 
+        <NotificationPermissionBanner
+          role="consumer"
+          phone={consumer.phone}
+          compact
+        />
+
         {/* 4. REAL ACTIVE CONSUMER ORDERS (LIVE STOPWATCH, 2-MIN CANCEL, READY NOTIFICATION) */}
         <ConsumerOrderTrackerSection
           storesList={allStores}
           whatsappNumber={consumer.phone}
+          focusReceiptNumber={focusReceiptNumber}
           title="Pesanan Berjalan"
           onOpenStore={(sid) => {
             const found = allStores.find((s) => s.id === sid);

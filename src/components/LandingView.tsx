@@ -18,6 +18,7 @@ import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
 import { DuluinLogoMark, PastelBagHeartIcon } from './MockupIcons';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { useI18n } from '../i18n/I18nContext';
 
 interface LandingViewProps {
@@ -370,13 +371,21 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       {/* ACTIVE CONSUMER ORDER TRACKER FOR THIS STORE */}
       {selectedStore && (
-        <ConsumerOrderTrackerSection
-          storeId={selectedStore.id}
-          storeName={selectedStore.name}
-          sessionId={sessionId}
-          whatsappNumber={whatsappNumber}
-          title={`Pesanan Aktif Anda di ${selectedStore.name}`}
-        />
+        <div className="space-y-3">
+          <NotificationPermissionBanner
+            role="consumer"
+            storeId={selectedStore.id}
+            phone={whatsappNumber}
+            compact
+          />
+          <ConsumerOrderTrackerSection
+            storeId={selectedStore.id}
+            storeName={selectedStore.name}
+            sessionId={sessionId}
+            whatsappNumber={whatsappNumber}
+            title={`Pesanan Aktif Anda di ${selectedStore.name}`}
+          />
+        </div>
       )}
 
       {/* TARGETED BANNER IMAGE ADS */}

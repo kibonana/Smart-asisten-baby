@@ -20,6 +20,7 @@ import { isFirebaseConfigured, isFirestoreOfflineError, isFirestorePermissionErr
 import {
   ensureCredentialVerifierSyncedInFirestore,
   fetchStoreCredentialVerifierFromFirestore,
+  fetchStoreFromFirestore,
   fetchStoreProductsFromFirestore,
   findStoreByLoginUserIdInFirestore,
   findStoreStaffAccountByUserIdInFirestore,
@@ -38,6 +39,22 @@ const STANDALONE_DEV_SCRYPT_HASH =
 export const DEVELOPER_USER_ID = '280308';
 
 const CONSUMER_SESSION_KEY = 'duluin_consumer_session_v1';
+const STORE_SESSION_KEY = 'duluin_store_session_v1';
+const DEV_SESSION_KEY = 'duluin_dev_session_v1';
+
+export interface SavedStoreSession {
+  store: StorePublicInfo;
+  role: 'staff' | 'sprinter' | 'owner';
+  token: string;
+  ownerToken: string | null;
+  staffAccount?: StoreStaffAccount;
+  savedAt: string;
+}
+
+export interface SavedDevSession {
+  token: string;
+  savedAt: string;
+}
 
 export type UnifiedLoginResult =
   | {
@@ -95,9 +112,11 @@ export function getSavedConsumerSession(): { consumer: ConsumerAccount; token: s
 export function saveConsumerSession(consumer: ConsumerAccount, token: string): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
+    window.localStorage.removeItem(STORE_SESSION_KEY);
+    window.localStorage.removeItem(DEV_SESSION_KEY);
     window.localStorage.setItem(
       CONSUMER_SESSION_KEY,
-      JSON.stringify({ consumer, token })
+      JSON.stringify({ consumer, token, savedAt: new Date().toISOString() })
     );
   } catch {
     // ignore quota errors
@@ -111,6 +130,334 @@ export function clearConsumerSession(): void {
   } catch {
     // ignore errors
   }
+}
+
+export function getSavedStoreSession(): SavedStoreSession | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(STORE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedStoreSession>;
+    if (
+      parsed?.store &&
+      Number.isInteger(Number(parsed.store.id)) &&
+      Number(parsed.store.id) > 0 &&
+      (parsed.role === 'staff' || parsed.role === 'sprinter' || parsed.role === 'owner') &&
+      typeof parsed.token === 'string' &&
+      parsed.token.trim().length > 0
+    ) {
+      return {
+        store: parsed.store,
+        role: parsed.role,
+        token: parsed.token,
+        ownerToken:
+          typeof parsed.ownerToken === 'string' && parsed.ownerToken.trim()
+            ? parsed.ownerToken
+            : parsed.role === 'owner'
+              ? parsed.token
+              : null,
+        staffAccount: parsed.staffAccount,
+        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveStoreSession(session: {
+  store: StorePublicInfo;
+  role: 'staff' | 'sprinter' | 'owner';
+  token: string;
+  ownerToken?: string | null;
+  staffAccount?: StoreStaffAccount | null;
+}): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(CONSUMER_SESSION_KEY);
+    window.localStorage.removeItem(DEV_SESSION_KEY);
+    const payload: SavedStoreSession = {
+      store: session.store,
+      role: session.role,
+      token: session.token,
+      ownerToken:
+        session.ownerToken !== undefined
+          ? session.ownerToken
+          : session.role === 'owner'
+            ? session.token
+            : null,
+      staffAccount: session.staffAccount || undefined,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(STORE_SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function updateSavedStoreSession(
+  patch: Partial<Omit<SavedStoreSession, 'savedAt'>>
+): SavedStoreSession | null {
+  const current = getSavedStoreSession();
+  if (!current) return null;
+  const next: SavedStoreSession = {
+    store: patch.store ?? current.store,
+    role: patch.role ?? current.role,
+    token: patch.token ?? current.token,
+    ownerToken: patch.ownerToken !== undefined ? patch.ownerToken : current.ownerToken,
+    staffAccount: patch.staffAccount !== undefined ? patch.staffAccount : current.staffAccount,
+    savedAt: new Date().toISOString(),
+  };
+  saveStoreSession(next);
+  return next;
+}
+
+export function clearStoreSession(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(STORE_SESSION_KEY);
+  } catch {
+    // ignore errors
+  }
+}
+
+export function getSavedDevSession(): SavedDevSession | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(DEV_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedDevSession>;
+    if (typeof parsed?.token === 'string' && parsed.token.trim().length > 0) {
+      return {
+        token: parsed.token,
+        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveDevSession(token: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return;
+  try {
+    window.localStorage.removeItem(CONSUMER_SESSION_KEY);
+    window.localStorage.removeItem(STORE_SESSION_KEY);
+    window.localStorage.setItem(
+      DEV_SESSION_KEY,
+      JSON.stringify({ token: cleanToken, savedAt: new Date().toISOString() })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearDevSession(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(DEV_SESSION_KEY);
+  } catch {
+    // ignore errors
+  }
+}
+
+export function clearAllSavedSessions(): void {
+  clearConsumerSession();
+  clearStoreSession();
+  clearDevSession();
+}
+
+export type SessionValidationResult =
+  | { status: 'none' }
+  | { status: 'offline_keep' }
+  | {
+      status: 'valid';
+      consumerSession?: { consumer: ConsumerAccount; token: string };
+      storeSession?: SavedStoreSession;
+      devSession?: SavedDevSession;
+    }
+  | { status: 'invalid'; message: string };
+
+export async function validatePersistedSession(params: {
+  kind: 'consumer' | 'store' | 'developer';
+  isOnline: boolean;
+}): Promise<SessionValidationResult> {
+  if (params.kind === 'consumer') {
+    const saved = getSavedConsumerSession();
+    if (!saved) return { status: 'none' };
+    if (!params.isOnline) return { status: 'offline_keep' };
+
+    const isLocalFallbackToken =
+      !saved.token ||
+      saved.token === 'consumer-session' ||
+      saved.token === 'consumer-cloud';
+
+    if (!isLocalFallbackToken) {
+      const res = await safeFetchJson<{
+        valid?: boolean;
+        role?: string;
+        token?: string;
+        consumer?: ConsumerAccount;
+        error?: string;
+      }>('/api/auth/session', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${saved.token}` },
+        timeoutMs: 5000,
+      });
+
+      if (res.backendAvailable) {
+        if (res.ok && res.data?.valid && res.data.role === 'consumer' && res.data.consumer) {
+          const nextToken = String(res.data.token || saved.token);
+          saveConsumerSession(res.data.consumer, nextToken);
+          return {
+            status: 'valid',
+            consumerSession: { consumer: res.data.consumer, token: nextToken },
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {
+            status: 'invalid',
+            message:
+              res.error || 'Sesi login konsumen Anda telah berakhir. Silakan masuk kembali.',
+          };
+        }
+        return { status: 'offline_keep' };
+      }
+    }
+    return { status: 'offline_keep' };
+  }
+
+  if (params.kind === 'developer') {
+    const savedDev = getSavedDevSession();
+    if (!savedDev) return { status: 'none' };
+    if (!params.isOnline || savedDev.token === 'offline-dev') {
+      return { status: 'offline_keep' };
+    }
+    const res = await safeFetchJson<{
+      valid?: boolean;
+      role?: string;
+      token?: string;
+      error?: string;
+    }>('/api/auth/session', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${savedDev.token}` },
+      timeoutMs: 5000,
+    });
+
+    if (res.backendAvailable) {
+      if (res.ok && res.data?.valid && res.data.role === 'developer') {
+        const nextToken = String(res.data.token || savedDev.token);
+        saveDevSession(nextToken);
+        return {
+          status: 'valid',
+          devSession: { token: nextToken, savedAt: new Date().toISOString() },
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          status: 'invalid',
+          message:
+            res.error || 'Sesi Pengembang Anda telah berakhir. Silakan masuk kembali.',
+        };
+      }
+      return { status: 'offline_keep' };
+    }
+    return { status: 'offline_keep' };
+  }
+
+  const savedStore = getSavedStoreSession();
+  if (!savedStore) return { status: 'none' };
+  if (!params.isOnline) return { status: 'offline_keep' };
+
+  const isLocalFallbackToken =
+    !savedStore.token || savedStore.token.startsWith('offline-');
+
+  if (!isLocalFallbackToken) {
+    const res = await safeFetchJson<{
+      valid?: boolean;
+      role?: 'staff' | 'sprinter' | 'owner';
+      token?: string;
+      store?: StorePublicInfo;
+      staffAccount?: StoreStaffAccount;
+      error?: string;
+    }>('/api/auth/session', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${savedStore.token}` },
+      timeoutMs: 5000,
+    });
+
+    if (res.backendAvailable) {
+      if (res.ok && res.data?.valid && res.data.store) {
+        const nextRole =
+          res.data.role === 'owner'
+            ? 'owner'
+            : res.data.role === 'sprinter' || res.data.staffAccount?.role === 'sprinter'
+              ? 'sprinter'
+              : 'staff';
+        const nextToken = String(res.data.token || savedStore.token);
+        const updated = updateSavedStoreSession({
+          store: res.data.store,
+          role: nextRole,
+          token: nextToken,
+          ownerToken:
+            nextRole === 'owner'
+              ? nextToken
+              : savedStore.ownerToken && !savedStore.ownerToken.startsWith('offline-')
+                ? savedStore.ownerToken
+                : savedStore.ownerToken,
+          staffAccount: res.data.staffAccount ?? savedStore.staffAccount,
+        });
+        return {
+          status: 'valid',
+          storeSession: updated || savedStore,
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          status: 'invalid',
+          message:
+            res.error || 'Sesi login toko Anda tidak lagi valid. Silakan masuk kembali.',
+        };
+      }
+      return { status: 'offline_keep' };
+    }
+  }
+
+  if (isFirebaseConfigured) {
+    try {
+      const fsStore = await fetchStoreFromFirestore(savedStore.store.id);
+      if (fsStore && !fsStore.store.isActive) {
+        return {
+          status: 'invalid',
+          message:
+            fsStore.store.blockReason || 'Akses toko Anda saat ini sedang dinonaktifkan.',
+        };
+      }
+      if (savedStore.staffAccount?.userId) {
+        const fsStaff = await findStoreStaffAccountByUserIdInFirestore(
+          savedStore.staffAccount.userId
+        );
+        if (fsStaff && !fsStaff.staffAccount.isActive) {
+          return {
+            status: 'invalid',
+            message: 'Akun pegawai Anda telah dinonaktifkan oleh Owner toko.',
+          };
+        }
+      }
+      if (fsStore?.store) {
+        const updated = updateSavedStoreSession({ store: fsStore.store });
+        return { status: 'valid', storeSession: updated || savedStore };
+      }
+    } catch {
+      return { status: 'offline_keep' };
+    }
+  }
+
+  return { status: 'offline_keep' };
 }
 
 export function toFriendlyAuthError(
@@ -209,8 +556,10 @@ export async function authenticateDeveloperAccount(
 
     if (res.backendAvailable) {
       if (res.ok && res.data?.token) {
+        const token = String(res.data.token);
         await saveOfflineDevVerifier(cleanPass).catch(() => {});
-        return { role: 'developer', token: String(res.data.token) };
+        saveDevSession(token);
+        return { role: 'developer', token };
       }
       throw new Error(res.error || 'Password Pengembang salah.');
     }
@@ -218,6 +567,7 @@ export async function authenticateDeveloperAccount(
 
   const offlineDev = await verifyOfflineDevLogin(DEVELOPER_USER_ID, cleanPass);
   if (offlineDev.ok) {
+    saveDevSession('offline-dev');
     return { role: 'developer', token: 'offline-dev' };
   }
 
@@ -226,6 +576,7 @@ export async function authenticateDeveloperAccount(
     const matchedInitial = await verifyNodeScryptHash(cleanPass, STANDALONE_DEV_SCRYPT_HASH);
     if (matchedInitial) {
       await saveOfflineDevVerifier(cleanPass).catch(() => {});
+      saveDevSession('offline-dev');
       return { role: 'developer', token: 'offline-dev' };
     }
     throw new Error('Password Pengembang salah.');
@@ -338,6 +689,7 @@ export async function registerFreeStoreAccount(input: {
     await saveOfflineStoreVerifier(bound, password);
     await syncStoreCloudAfterLogin(bound, 'owner', cleanUserId, password);
     await syncStoreCloudAfterLogin(bound, 'staff', cleanUserId, password);
+    saveStoreSession({ store: bound, role: 'owner', token, ownerToken: token });
     return { store: bound, token };
   }
 
@@ -360,6 +712,12 @@ export async function registerFreeStoreAccount(input: {
   const bound = await dataRepository.bindActiveStore(fsStore, { seedFromServerIfEmpty: false });
   await saveOfflineOwnerVerifier(bound, cleanUserId, password);
   await saveOfflineStoreVerifier(bound, password);
+  saveStoreSession({
+    store: bound,
+    role: 'owner',
+    token: 'offline-owner',
+    ownerToken: 'offline-owner',
+  });
   return { store: bound, token: 'offline-owner' };
 }
 
@@ -439,6 +797,14 @@ export async function authenticateUnifiedLogin(params: {
           { staffRole: resolvedRole, staffAccount: staffAccMatch.staffAccount }
         ).catch(() => {});
 
+        saveStoreSession({
+          store: boundStore,
+          role: resolvedRole,
+          token: resolvedToken,
+          ownerToken: null,
+          staffAccount: staffAccMatch.staffAccount,
+        });
+
         return {
           role: resolvedRole,
           store: boundStore,
@@ -506,6 +872,13 @@ export async function authenticateUnifiedLogin(params: {
           } else {
             await saveOfflineStoreVerifier(boundStore, rawPassword);
           }
+
+          saveStoreSession({
+            store: boundStore,
+            role: fsMatch.matchedRole,
+            token: resolvedToken,
+            ownerToken: fsMatch.matchedRole === 'owner' ? resolvedToken : null,
+          });
 
           return {
             role: fsMatch.matchedRole,
@@ -615,11 +988,19 @@ export async function authenticateUnifiedLogin(params: {
           });
         }
         await syncStoreCloudAfterLogin(boundStore, resolvedRole, cleanUserId, rawPassword);
+        const resolvedToken = String(res.data.token || '');
+        saveStoreSession({
+          store: boundStore,
+          role: resolvedRole,
+          token: resolvedToken,
+          ownerToken: resolvedRole === 'owner' ? resolvedToken : null,
+          staffAccount: res.data.staffAccount,
+        });
         return {
           role: resolvedRole,
           store: boundStore,
           staffAccount: res.data.staffAccount,
-          token: String(res.data.token || ''),
+          token: resolvedToken,
         };
       }
     }
@@ -636,6 +1017,13 @@ export async function authenticateUnifiedLogin(params: {
       offlineStaff.staffRole === 'sprinter' || offlineStaff.staffAccount?.role === 'sprinter'
         ? 'sprinter'
         : 'staff';
+    saveStoreSession({
+      store: offlineStaff.store,
+      role: offlineRole,
+      token: 'offline-staff',
+      ownerToken: null,
+      staffAccount: offlineStaff.staffAccount,
+    });
     return {
       role: offlineRole,
       store: offlineStaff.store,
@@ -646,6 +1034,12 @@ export async function authenticateUnifiedLogin(params: {
 
   const offlineOwner = await verifyOfflineOwnerLogin(cleanUserId, rawPassword);
   if (offlineOwner.ok && offlineOwner.store) {
+    saveStoreSession({
+      store: offlineOwner.store,
+      role: 'owner',
+      token: 'offline-owner',
+      ownerToken: 'offline-owner',
+    });
     return {
       role: 'owner',
       store: offlineOwner.store,
@@ -734,11 +1128,19 @@ export async function authenticateStaffPortalLogin(params: {
           { staffRole: resolvedRole, staffAccount: staffRes.data.staffAccount }
         );
         await syncStoreCloudAfterLogin(boundStore, resolvedRole, cleanUid, passwordInput);
+        const staffToken = String(staffRes.data.token || '');
+        saveStoreSession({
+          store: boundStore,
+          role: resolvedRole,
+          token: staffToken,
+          ownerToken: null,
+          staffAccount: staffRes.data.staffAccount,
+        });
         return {
           role: resolvedRole,
           store: boundStore,
           staffAccount: staffRes.data.staffAccount,
-          staffToken: String(staffRes.data.token || ''),
+          staffToken,
           ownerToken: null,
         };
       }
@@ -760,11 +1162,18 @@ export async function authenticateStaffPortalLogin(params: {
         const boundStore = await dataRepository.bindActiveStore(ownerRes.data.store);
         await dataRepository.saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
         await syncStoreCloudAfterLogin(boundStore, 'owner', cleanUid, passwordInput);
+        const ownerToken = String(ownerRes.data.token || '');
+        saveStoreSession({
+          store: boundStore,
+          role: 'owner',
+          token: ownerToken,
+          ownerToken,
+        });
         return {
           role: 'owner',
           store: boundStore,
-          staffToken: String(ownerRes.data.token || ''),
-          ownerToken: String(ownerRes.data.token || ''),
+          staffToken: ownerToken,
+          ownerToken,
         };
       }
       backendError = backendError || ownerRes.error;
@@ -798,6 +1207,13 @@ export async function authenticateStaffPortalLogin(params: {
           staffAccMatch.staffAccount.userId,
           { staffRole: resolvedRole, staffAccount: staffAccMatch.staffAccount }
         );
+        saveStoreSession({
+          store: boundStore,
+          role: resolvedRole,
+          token: 'offline-staff',
+          ownerToken: null,
+          staffAccount: staffAccMatch.staffAccount,
+        });
         return {
           role: resolvedRole,
           store: boundStore,
@@ -830,6 +1246,12 @@ export async function authenticateStaffPortalLogin(params: {
           }
           if (fsMatch.matchedRole === 'owner') {
             await dataRepository.saveOfflineOwnerVerifier(boundStore, cleanUid, passwordInput);
+            saveStoreSession({
+              store: boundStore,
+              role: 'owner',
+              token: 'offline-owner',
+              ownerToken: 'offline-owner',
+            });
             return {
               role: 'owner',
               store: boundStore,
@@ -838,6 +1260,12 @@ export async function authenticateStaffPortalLogin(params: {
             };
           }
           await dataRepository.saveOfflineStoreVerifier(boundStore, passwordInput);
+          saveStoreSession({
+            store: boundStore,
+            role: 'staff',
+            token: 'offline-staff',
+            ownerToken: null,
+          });
           return {
             role: 'staff',
             store: boundStore,
@@ -862,6 +1290,13 @@ export async function authenticateStaffPortalLogin(params: {
       offlineStaff.staffRole === 'sprinter' || offlineStaff.staffAccount?.role === 'sprinter'
         ? 'sprinter'
         : 'staff';
+    saveStoreSession({
+      store: boundOffline,
+      role: offlineRole,
+      token: 'offline-staff',
+      ownerToken: null,
+      staffAccount: offlineStaff.staffAccount,
+    });
     return {
       role: offlineRole,
       store: boundOffline,
@@ -875,6 +1310,12 @@ export async function authenticateStaffPortalLogin(params: {
   if (offlineOwner.ok && offlineOwner.store) {
     const boundOffline = await dataRepository.bindActiveStore(offlineOwner.store, {
       seedFromServerIfEmpty: false,
+    });
+    saveStoreSession({
+      store: boundOffline,
+      role: 'owner',
+      token: 'offline-owner',
+      ownerToken: 'offline-owner',
     });
     return {
       role: 'owner',
@@ -920,7 +1361,9 @@ export async function unlockOwnerDashboard(params: {
       if (res.ok && res.data?.token) {
         await dataRepository.saveOfflineOwnerVerifier(params.store, cleanUid, passwordInput);
         await syncStoreCloudAfterLogin(params.store, 'owner', cleanUid, passwordInput);
-        return String(res.data.token);
+        const token = String(res.data.token);
+        updateSavedStoreSession({ ownerToken: token });
+        return token;
       }
       if (res.status === 401 || res.status === 403) {
         if (!isFirebaseConfigured) {
@@ -948,6 +1391,7 @@ export async function unlockOwnerDashboard(params: {
           throw new Error('User ID atau Password Owner salah.');
         }
         await dataRepository.saveOfflineOwnerVerifier(params.store, cleanUid, passwordInput);
+        updateSavedStoreSession({ ownerToken: 'offline-owner' });
         return 'offline-owner';
       }
     }
@@ -967,5 +1411,6 @@ export async function unlockOwnerDashboard(params: {
       offlineOwner.error || 'Kredensial Owner tidak sesuai dengan toko di perangkat ini.'
     );
   }
+  updateSavedStoreSession({ ownerToken: 'offline-owner' });
   return 'offline-owner';
 }

@@ -1445,6 +1445,8 @@ interface StaffIncomingOrdersViewProps {
   onOrderPrinted: (printedOrder: SalesOrderRecord, noticeText: string) => void;
   onNotice?: (notice: NoticePayload) => void;
   staffToken?: string | null;
+  focusReceiptNumber?: string | null;
+  onFocusReceiptConsumed?: () => void;
 }
 
 export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = ({
@@ -1457,6 +1459,8 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   onOrderPrinted,
   onNotice,
   staffToken,
+  focusReceiptNumber,
+  onFocusReceiptConsumed,
 }) => {
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
@@ -1470,6 +1474,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     receiptLines: string[];
   } | null>(null);
   const [completingFallback, setCompletingFallback] = useState(false);
+
+  useEffect(() => {
+    if (!focusReceiptNumber || orders.length === 0) return;
+    const match = orders.find((o) => o.receiptNumber === focusReceiptNumber);
+    if (match) {
+      setReviewOrder(match);
+      onFocusReceiptConsumed?.();
+    }
+  }, [focusReceiptNumber, onFocusReceiptConsumed, orders]);
 
   const finalizeOrderPrinted = async (
     order: SalesOrderRecord,

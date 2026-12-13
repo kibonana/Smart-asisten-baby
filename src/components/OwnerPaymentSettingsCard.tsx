@@ -17,6 +17,7 @@ import {
   defaultStorePaymentSettingsClient,
   subscribeStorePaymentSettingsInFirestore,
 } from '../services/firestoreSync';
+import { OwnerAccordionCard } from './OwnerAccordionCard';
 import type { StorePaymentSettings, StorePublicInfo } from '../types';
 
 interface OwnerPaymentSettingsCardProps {
@@ -337,6 +338,7 @@ export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> =
   const [form, setForm] = useState<StorePaymentSettings>(() =>
     defaultStorePaymentSettingsClient(store.id)
   );
+  const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -448,22 +450,36 @@ export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> =
     }
   };
 
+  const activeMethodsList = [
+    form.cashEnabled ? 'Cash' : null,
+    form.bankTransferEnabled ? 'Bank' : null,
+    form.ewalletQrisEnabled ? 'QRIS / E-Wallet' : null,
+  ].filter(Boolean) as string[];
+
   return (
-    <section className="relative bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-      <div className="flex items-start gap-3">
-        <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-          <QrCode className="w-5 h-5" />
+    <OwnerAccordionCard
+      isOpen={isOpen}
+      onToggle={() => setIsOpen((v) => !v)}
+      icon={<QrCode className="w-5 h-5" />}
+      iconContainerClassName="bg-[#ECFDF5] border border-emerald-200 text-emerald-700"
+      title={copy.title}
+      badge={
+        <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+          {loading ? 'Memuat...' : `${activeMethodsList.length} Metode Aktif`}
         </span>
-        <div>
-          <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-            {copy.title}
-          </h3>
-          <p className="text-xs sm:text-sm text-[#475569]">{copy.subtitle}</p>
-        </div>
-      </div>
+      }
+      summary={
+        loading
+          ? 'Memuat status metode pembayaran...'
+          : activeMethodsList.length > 0
+            ? `Aktif: ${activeMethodsList.join(' · ')}`
+            : 'Belum ada metode aktif'
+      }
+    >
+      <p className="text-xs sm:text-sm text-[#475569]">{copy.subtitle}</p>
 
       {loading ? (
-        <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+        <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500">
           <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
           <span>Memuat pengaturan pembayaran...</span>
         </div>
@@ -801,6 +817,6 @@ export const OwnerPaymentSettingsCard: React.FC<OwnerPaymentSettingsCardProps> =
           </div>
         </form>
       )}
-    </section>
+    </OwnerAccordionCard>
   );
 };

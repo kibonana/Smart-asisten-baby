@@ -52,6 +52,7 @@ import {
 import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import { useI18n } from '../i18n/I18nContext';
+import { OwnerAccordionCard } from './OwnerAccordionCard';
 import type { AppLanguage } from '../i18n/types';
 import type {
   BillingGroupSummary,
@@ -70,6 +71,8 @@ interface OwnerDashboardViewProps {
   store?: StorePublicInfo | null;
   staffToken?: string;
   onSwitchStore?: (branch: StorePublicInfo) => void;
+  paymentSettingsSlot?: React.ReactNode;
+  passwordSettingsSlot?: React.ReactNode;
 }
 
 const OWNER_COPY: Record<
@@ -509,9 +512,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   store,
   staffToken,
   onSwitchStore,
+  paymentSettingsSlot,
+  passwordSettingsSlot,
 }) => {
   const { language, tr, getCategoryName } = useI18n();
   const copy = OWNER_COPY[language] || OWNER_COPY.id;
+  const [openSections, setOpenSections] = useState({
+    billing: false,
+    branches: false,
+    staff: false,
+    brandSales: false,
+    consumerActivity: false,
+    satisfaction: false,
+    productActivity: false,
+  });
+  const toggleSection = (key: keyof typeof openSections) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const [filter, setFilter] = useState<ReportDateFilter>('today');
   const [customDate, setCustomDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [report, setReport] = useState<DashboardReport | null>(null);
@@ -982,543 +999,120 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const activePeriodLabel =
     filter === 'custom' && customDate ? copy.customDateTitle(customDate) : copy.filterTitles[filter];
 
+  const activePeriodShortLabel =
+    filter === 'today'
+      ? copy.tabToday
+      : filter === 'week'
+        ? copy.tabWeek
+        : filter === 'month'
+          ? copy.tabMonth
+          : customDate || copy.tabCustom;
+
+  const sprinterCount = useMemo(
+    () => staffAccounts.filter((a) => a.role === 'sprinter').length,
+    [staffAccounts]
+  );
+  const kasirCount = useMemo(
+    () => staffAccounts.filter((a) => a.role !== 'sprinter').length,
+    [staffAccounts]
+  );
+
+  const renderPeriodFilterBar = () => (
+    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-100">
+      <span className="text-xs font-bold text-[#475569]">{activePeriodLabel}</span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { key: 'today', label: copy.tabToday },
+            { key: 'week', label: copy.tabWeek },
+            { key: 'month', label: copy.tabMonth },
+            { key: 'custom', label: copy.tabCustom },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => setFilter(item.key)}
+            className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              filter === item.key
+                ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-xs'
+                : 'bg-[#F0F9FF] border border-sky-200 text-[#475569] hover:bg-[#E0F2FE] hover:text-[#1E293B]'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+
+        {filter === 'custom' && (
+          <label className="inline-flex items-center gap-1.5 bg-white border border-sky-200 rounded-full px-3 min-h-[34px]">
+            <Calendar className="w-3.5 h-3.5 text-[#0284C7]" />
+            <input
+              type="date"
+              value={customDate}
+              onChange={(e) => setCustomDate(e.target.value)}
+              className="text-xs font-mono text-[#1E293B] bg-transparent focus:outline-none"
+            />
+          </label>
+        )}
+      </div>
+    </div>
+  );
+
+  const billingStatusBadge = billingRecap ? (
+    billingRecap.settlementStatus === 'pending_verification' ? (
+      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-[11px] font-bold text-amber-900">
+        Menunggu Verifikasi
+      </span>
+    ) : billingRecap.dueStatus === 'overdue' ? (
+      <span className="px-2.5 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-[11px] font-bold text-rose-800">
+        Lewat {billingRecap.maxLateDays} Hari
+      </span>
+    ) : billingRecap.totalTransactions === 0 ? (
+      <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+        Lunas
+      </span>
+    ) : (
+      <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+        Sisa {billingRecap.daysRemaining} Hari
+      </span>
+    )
+  ) : (
+    <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+      {Math.max(1, branches.length)} Lokasi
+    </span>
+  );
+
   return (
-    <div className="space-y-7 pb-12">
-      {/* CABANG TOKO & AKUN PEGAWAI TOKO */}
-      {store && staffToken && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          {/* Panel Cabang Toko */}
-          <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <span className="w-10 h-10 rounded-2xl bg-[#E0F2FE] border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
-                  <GitBranch className="w-5 h-5" />
-                </span>
-                <div>
-                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                    Cabang Toko ({branches.length || 1})
-                  </h3>
-                  <p className="text-xs text-[#475569]">
-                    Buka cabang baru & pindah kelola stok per cabang
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowBranchForm((v) => !v)}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{showBranchForm ? 'Tutup Form' : 'Tambah Cabang'}</span>
-              </button>
-            </div>
-
-            {branchMsg && (
-              <div
-                className={`p-3 rounded-2xl border text-xs font-semibold ${
-                  branchMsg.type === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                {branchMsg.text}
-              </div>
-            )}
-
-            {showBranchForm && (
-              <form
-                onSubmit={handleCreateBranch}
-                className="rounded-2xl bg-[#F0F9FF]/70 border border-sky-200 p-4 space-y-3"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Nama / Label Cabang
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={branchLabel}
-                      onChange={(e) => setBranchLabel(e.target.value)}
-                      placeholder="Contoh: Cabang Sudirman"
-                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Kategori Usaha
-                    </label>
-                    <select
-                      value={branchCategory}
-                      onChange={(e) => setBranchCategory(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    >
-                      {categories.map((cat) => (
-                        <option key={cat.id} value={cat.name}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">Provinsi</label>
-                    <select
-                      value={branchProvince}
-                      onChange={(e) => setBranchProvince(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    >
-                      {INDONESIA_PROVINCES.map((prov) => (
-                        <option key={prov} value={prov}>
-                          {prov}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Kota / Kabupaten
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={branchCity}
-                      onChange={(e) => setBranchCity(e.target.value)}
-                      placeholder="Contoh: Jakarta Selatan"
-                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Alamat Cabang
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={branchAddress}
-                    onChange={(e) => setBranchAddress(e.target.value)}
-                    placeholder="Jl. Raya..."
-                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1E293B]">Lokasi GPS Cabang</span>
-                    <button
-                      type="button"
-                      disabled={locatingBranchGps}
-                      onClick={handleCaptureBranchGps}
-                      className="min-h-[36px] px-3 py-1 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {locatingBranchGps ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Crosshair className="w-3.5 h-3.5" />
-                      )}
-                      Ambil Lokasi Saat Ini (GPS)
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      value={branchLat}
-                      onChange={(e) => setBranchLat(e.target.value)}
-                      placeholder="Latitude (-6.200000)"
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={branchLng}
-                      onChange={(e) => setBranchLng(e.target.value)}
-                      placeholder="Longitude (106.816666)"
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="submit"
-                    disabled={creatingBranch}
-                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    {creatingBranch && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Simpan Cabang Baru
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="space-y-2">
-              {loadingBranches && branches.length === 0 ? (
-                <p className="text-xs text-[#475569] py-2">Memuat daftar cabang...</p>
-              ) : (
-                (branches.length > 0 ? branches : [store]).map((branch) => {
-                  const isCurrent = branch.id === storeId;
-                  return (
-                    <div
-                      key={branch.id}
-                      className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2.5 ${
-                        isCurrent
-                          ? 'bg-[#E0F2FE]/70 border-sky-300'
-                          : 'bg-[#F8FAFC] border-sky-100'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Building2 className="w-4 h-4 text-[#0284C7] shrink-0" />
-                          <span className="font-display font-extrabold text-sm text-[#1E293B]">
-                            {branch.name}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full bg-white border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-                            {branch.isBranch ? 'Cabang' : 'Pusat'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#475569] mt-0.5">
-                          {[branch.city, branch.province, branch.businessCategory]
-                            .filter(Boolean)
-                            .join(' · ') || 'Lokasi toko'}
-                        </p>
-                      </div>
-                      {onSwitchStore && !isCurrent ? (
-                        <button
-                          type="button"
-                          onClick={() => onSwitchStore(branch)}
-                          className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-xs font-bold text-[#0369A1] cursor-pointer"
-                        >
-                          Kelola Cabang Ini
-                        </button>
-                      ) : (
-                        <span className="text-xs font-extrabold text-emerald-700 px-2.5">
-                          Sedang Dibuka
-                        </span>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </section>
-
-          {/* Panel Akun Sprinter & Pegawai Toko (Tanpa Batas Jumlah) */}
-          <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5" />
-                </span>
-                <div>
-                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                    Akun Sprinter & Pegawai ({staffAccounts.length})
-                  </h3>
-                  <p className="text-xs text-[#475569]">
-                    Jumlah akun Sprinter dan Kasir tidak dibatasi dalam 1 toko. Sprinter bertugas menyiapkan barang ke kasir.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowStaffForm((v) => !v)}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Akun'}</span>
-              </button>
-            </div>
-
-            {staffAccounts.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                {([
-                  { id: 'all', label: `Semua (${staffAccounts.length})` },
-                  {
-                    id: 'sprinter',
-                    label: `Sprinter (${staffAccounts.filter((a) => a.role === 'sprinter').length})`,
-                  },
-                  {
-                    id: 'staff',
-                    label: `Kasir / Pegawai (${staffAccounts.filter((a) => a.role !== 'sprinter').length})`,
-                  },
-                ] as const).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setStaffFilter(tab.id)}
-                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                      staffFilter === tab.id
-                        ? 'bg-[#0369A1] text-white border-[#0369A1]'
-                        : 'bg-[#F8FAFC] text-[#475569] border-sky-200 hover:bg-sky-50'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {staffMsg && (
-              <div
-                className={`p-3 rounded-2xl border text-xs font-semibold ${
-                  staffMsg.type === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                {staffMsg.text}
-              </div>
-            )}
-
-            {showStaffForm && (
-              <form
-                onSubmit={handleCreateStaffAccount}
-                className="rounded-2xl bg-[#ECFDF5]/70 border border-emerald-200 p-4 space-y-3"
-              >
-                <div>
-                  <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                    Pilih Peran Akun
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setStaffRole('sprinter')}
-                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                        staffRole === 'sprinter'
-                          ? 'bg-emerald-600 text-white border-emerald-700'
-                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-emerald-50'
-                      }`}
-                    >
-                      <span className="block text-xs font-extrabold">Sprinter (Penyiap Barang)</span>
-                      <span
-                        className={`block text-[11px] ${
-                          staffRole === 'sprinter' ? 'text-emerald-100' : 'text-[#64748B]'
-                        }`}
-                      >
-                        Hanya akses Orderan Masuk & checklist kategori
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStaffRole('staff')}
-                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                        staffRole === 'staff'
-                          ? 'bg-[#0369A1] text-white border-[#0369A1]'
-                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-sky-50'
-                      }`}
-                    >
-                      <span className="block text-xs font-extrabold">Kasir / Pegawai Toko</span>
-                      <span
-                        className={`block text-[11px] ${
-                          staffRole === 'staff' ? 'text-sky-100' : 'text-[#64748B]'
-                        }`}
-                      >
-                        Akses portal kasir, katalog, stok & cetak struk
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {staffRole === 'sprinter' ? 'Nama Sprinter' : 'Nama Pegawai / Kasir'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={staffName}
-                      onChange={(e) => setStaffName(e.target.value)}
-                      placeholder={
-                        staffRole === 'sprinter' ? 'Contoh: Andi Sprinter' : 'Contoh: Budi Kasir'
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Tugas di Cabang / Toko
-                    </label>
-                    <select
-                      value={staffTargetStoreId}
-                      onChange={(e) => setStaffTargetStoreId(Number(e.target.value))}
-                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
-                    >
-                      {(branches.length > 0 ? branches : [store]).map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      User ID Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={staffUserId}
-                      onChange={(e) => setStaffUserId(e.target.value)}
-                      placeholder={
-                        staffRole === 'sprinter' ? 'Contoh: sprinter_andi' : 'Contoh: kasir_budi'
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Password Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={4}
-                      value={staffPassword}
-                      onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="Minimal 4 karakter"
-                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
-                    />
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingStaff}
-                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    {savingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    {staffRole === 'sprinter' ? 'Simpan Akun Sprinter' : 'Simpan Akun Pegawai'}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="space-y-2">
-              {loadingStaff && staffAccounts.length === 0 ? (
-                <p className="text-xs text-[#475569] py-2">Memuat daftar akun...</p>
-              ) : staffAccounts.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-sky-200 bg-[#F8FAFC] p-4 text-xs text-[#475569]">
-                  Belum ada akun Sprinter atau pegawai tambahan. Klik <strong>Tambah Akun</strong> di atas
-                  untuk membuat akun Sprinter sebanyak yang dibutuhkan.
-                </div>
-              ) : (
-                staffAccounts
-                  .filter((acc) =>
-                    staffFilter === 'all'
-                      ? true
-                      : staffFilter === 'sprinter'
-                        ? acc.role === 'sprinter'
-                        : acc.role !== 'sprinter'
-                  )
-                  .map((acc) => {
-                    const targetBranch =
-                      branches.find((b) => b.id === acc.storeId)?.name || store.name;
-                    const isSprinter = acc.role === 'sprinter';
-                    return (
-                      <div
-                        key={acc.id}
-                        className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
-                          acc.isActive
-                            ? 'border-sky-100 bg-[#F8FAFC]'
-                            : 'border-slate-200 bg-slate-100/80 opacity-85'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="font-display font-bold text-sm text-[#1E293B]">
-                              {acc.name}
-                            </p>
-                            <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
-                                isSprinter
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                  : 'bg-sky-50 border-sky-200 text-sky-700'
-                              }`}
-                            >
-                              {isSprinter ? 'Sprinter' : 'Kasir / Pegawai'}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                                acc.isActive
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-rose-100 text-rose-700'
-                              }`}
-                            >
-                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#475569] mt-0.5">
-                            User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
-                            {targetBranch}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={togglingStaffId === acc.id}
-                            onClick={() => handleToggleStaffAccountActive(acc)}
-                            className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                              acc.isActive
-                                ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
-                                : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
-                            }`}
-                          >
-                            <Power className="w-3.5 h-3.5" />
-                            {acc.isActive ? 'Nonaktifkan' : 'Aktifkan'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingStaffId === acc.id}
-                            onClick={() => handleDeleteStaffAccount(acc)}
-                            className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Hapus
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-              )}
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* BIAYA APLIKASI / TRANSAKSI (TOKO UTAMA + SELURUH CABANG) */}
-      <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+    <div className="space-y-3.5 pb-12">
+      {/* 1. BIAYA APLIKASI / TRANSAKSI (COLLAPSIBLE, DEFAULT CLOSED) */}
+      <OwnerAccordionCard
+        isOpen={openSections.billing}
+        onToggle={() => toggleSection('billing')}
+        icon={<Wallet className="w-5 h-5" />}
+        iconContainerClassName="bg-gradient-to-br from-[#E0F2FE] to-[#FEF3C7] border border-sky-200 text-[#0369A1]"
+        title="Biaya Aplikasi / Transaksi"
+        badge={billingStatusBadge}
+        summary={
+          billingRecap
+            ? `${billingRecap.totalTransactions} Transaksi · Tagihan ${formatRupiah(billingRecap.totalServiceFee)} · ${billingRecap.branches.length} Lokasi`
+            : loadingBilling
+              ? 'Memuat rekap tagihan biaya aplikasi...'
+              : `${formatRupiah(feeConfig.totalFee)}/transaksi (Utama + Cabang)`
+        }
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#E0F2FE] to-[#FEF3C7] border border-sky-200 text-[#0369A1] flex items-center justify-center shrink-0">
-              <Wallet className="w-5 h-5" />
-            </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-                  Biaya Aplikasi / Transaksi
-                </h3>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-                  {billingRecap
-                    ? `${billingRecap.branches.length} Lokasi (Utama + Cabang)`
-                    : `${Math.max(1, branches.length)} Lokasi`}
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-                Rekap transaksi masuk (Cash, Bank & E-Wallet) sebesar{' '}
-                <strong>{formatRupiah(feeConfig.totalFee)}/transaksi</strong> (Pengembang{' '}
-                {formatRupiah(feeConfig.developerShare)} + Keuntungan Toko{' '}
-                {formatRupiah(feeConfig.storeShare)}).
-              </p>
-            </div>
-          </div>
+          <p className="text-xs sm:text-sm text-[#475569]">
+            Rekap transaksi masuk (Cash, Bank & E-Wallet) sebesar{' '}
+            <strong>{formatRupiah(feeConfig.totalFee)}/transaksi</strong> (Pengembang{' '}
+            {formatRupiah(feeConfig.developerShare)} + Keuntungan Toko{' '}
+            {formatRupiah(feeConfig.storeShare)}).
+          </p>
 
           <button
             type="button"
             disabled={loadingBilling}
             onClick={() => void loadOwnerBillingRecap()}
-            className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-60"
+            className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-60 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingBilling ? 'animate-spin' : ''}`} />
             <span>Segarkan Tagihan</span>
@@ -1790,83 +1384,559 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           </>
         )}
-      </section>
+      </OwnerAccordionCard>
 
-      {/* Filter Header (Harian / Mingguan / Bulanan / Tanggal Pilihan) */}
-      <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
-        <div>
-          <h2 className="font-display text-xl font-extrabold text-[#1E293B]">
-            {copy.headerTitle}
-          </h2>
-          <p className="text-sm text-[#475569]">{copy.headerSubtitle}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              { key: 'today', label: copy.tabToday },
-              { key: 'week', label: copy.tabWeek },
-              { key: 'month', label: copy.tabMonth },
-              { key: 'custom', label: copy.tabCustom },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setFilter(item.key)}
-              className={`min-h-[44px] px-4 py-2 rounded-full text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring ${
-                filter === item.key
-                  ? 'bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-sky-300 text-[#1E293B] shadow-xs'
-                  : 'bg-[#F0F9FF] border border-sky-200 text-[#475569] hover:bg-[#E0F2FE] hover:text-[#1E293B]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-
-          {filter === 'custom' && (
-            <label className="inline-flex items-center gap-2 bg-white border border-sky-200 rounded-full px-3.5 min-h-[44px]">
-              <Calendar className="w-4 h-4 text-[#0284C7]" />
-              <input
-                type="date"
-                value={customDate}
-                onChange={(e) => setCustomDate(e.target.value)}
-                className="text-sm font-mono text-[#1E293B] bg-transparent focus:outline-none"
-              />
-            </label>
-          )}
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {loading && !report && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="h-28 rounded-3xl bg-white/95 border border-sky-200 animate-pulse" />
-          ))}
-        </div>
-      )}
-
-      {report && (
+      {/* 2. CABANG TOKO & 3. AKUN SPRINTER & PEGAWAI (COLLAPSIBLE, DEFAULT CLOSED) */}
+      {store && staffToken && (
         <>
-          {/* 1. LAPORAN PENJUALAN BRAND (SELL-OUT) */}
-          <section className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-              <div>
-                <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  {copy.sec1Title}
-                </h3>
-                <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-                  {activePeriodLabel} · {copy.sec1SubtitleSuffix}
-                </p>
-              </div>
+          <OwnerAccordionCard
+            isOpen={openSections.branches}
+            onToggle={() => toggleSection('branches')}
+            icon={<GitBranch className="w-5 h-5" />}
+            iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
+            title="Cabang Toko"
+            badge={
+              <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+                {branches.length || 1} Lokasi
+              </span>
+            }
+            summary={`Aktif sekarang: ${store.name}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[#475569]">
+                Buka cabang baru & pindah kelola stok per cabang
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowBranchForm((v) => !v)}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{showBranchForm ? 'Tutup Form' : 'Tambah Cabang'}</span>
+              </button>
+            </div>
 
+            {branchMsg && (
+              <div
+                className={`p-3 rounded-2xl border text-xs font-semibold ${
+                  branchMsg.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {branchMsg.text}
+              </div>
+            )}
+
+            {showBranchForm && (
+              <form
+                onSubmit={handleCreateBranch}
+                className="rounded-2xl bg-[#F0F9FF]/70 border border-sky-200 p-4 space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Nama / Label Cabang
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={branchLabel}
+                      onChange={(e) => setBranchLabel(e.target.value)}
+                      placeholder="Contoh: Cabang Sudirman"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Kategori Usaha
+                    </label>
+                    <select
+                      value={branchCategory}
+                      onChange={(e) => setBranchCategory(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.name}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">Provinsi</label>
+                    <select
+                      value={branchProvince}
+                      onChange={(e) => setBranchProvince(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {INDONESIA_PROVINCES.map((prov) => (
+                        <option key={prov} value={prov}>
+                          {prov}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Kota / Kabupaten
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={branchCity}
+                      onChange={(e) => setBranchCity(e.target.value)}
+                      placeholder="Contoh: Jakarta Selatan"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Alamat Cabang
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={branchAddress}
+                    onChange={(e) => setBranchAddress(e.target.value)}
+                    placeholder="Jl. Raya..."
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#1E293B]">Lokasi GPS Cabang</span>
+                    <button
+                      type="button"
+                      disabled={locatingBranchGps}
+                      onClick={handleCaptureBranchGps}
+                      className="min-h-[36px] px-3 py-1 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {locatingBranchGps ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Crosshair className="w-3.5 h-3.5" />
+                      )}
+                      Ambil Lokasi Saat Ini (GPS)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={branchLat}
+                      onChange={(e) => setBranchLat(e.target.value)}
+                      placeholder="Latitude (-6.200000)"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={branchLng}
+                      onChange={(e) => setBranchLng(e.target.value)}
+                      placeholder="Longitude (106.816666)"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-sky-200 bg-white text-xs font-mono text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="submit"
+                    disabled={creatingBranch}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {creatingBranch && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Simpan Cabang Baru
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {loadingBranches && branches.length === 0 ? (
+                <p className="text-xs text-[#475569] py-2">Memuat daftar cabang...</p>
+              ) : (
+                (branches.length > 0 ? branches : [store]).map((branch) => {
+                  const isCurrent = branch.id === storeId;
+                  return (
+                    <div
+                      key={branch.id}
+                      className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2.5 ${
+                        isCurrent
+                          ? 'bg-[#E0F2FE]/70 border-sky-300'
+                          : 'bg-[#F8FAFC] border-sky-100'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Building2 className="w-4 h-4 text-[#0284C7] shrink-0" />
+                          <span className="font-display font-extrabold text-sm text-[#1E293B]">
+                            {branch.name}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+                            {branch.isBranch ? 'Cabang' : 'Pusat'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#475569] mt-0.5">
+                          {[branch.city, branch.province, branch.businessCategory]
+                            .filter(Boolean)
+                            .join(' · ') || 'Lokasi toko'}
+                        </p>
+                      </div>
+                      {onSwitchStore && !isCurrent ? (
+                        <button
+                          type="button"
+                          onClick={() => onSwitchStore(branch)}
+                          className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-xs font-bold text-[#0369A1] cursor-pointer"
+                        >
+                          Kelola Cabang Ini
+                        </button>
+                      ) : (
+                        <span className="text-xs font-extrabold text-emerald-700 px-2.5">
+                          Sedang Dibuka
+                        </span>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </OwnerAccordionCard>
+
+          {/* 3. AKUN SPRINTER & PEGAWAI TOKO (COLLAPSIBLE, DEFAULT CLOSED) */}
+          <OwnerAccordionCard
+            isOpen={openSections.staff}
+            onToggle={() => toggleSection('staff')}
+            icon={<UserCheck className="w-5 h-5" />}
+            iconContainerClassName="bg-[#ECFDF5] border border-emerald-200 text-emerald-700"
+            title="Akun Sprinter & Pegawai"
+            badge={
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                {staffAccounts.length} Akun
+              </span>
+            }
+            summary={`${sprinterCount} Sprinter · ${kasirCount} Kasir / Pegawai`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[#475569]">
+                Jumlah akun Sprinter dan Kasir tidak dibatasi dalam 1 toko. Sprinter bertugas menyiapkan barang ke kasir.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowStaffForm((v) => !v)}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Akun'}</span>
+              </button>
+            </div>
+
+            {staffAccounts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {([
+                  { id: 'all', label: `Semua (${staffAccounts.length})` },
+                  {
+                    id: 'sprinter',
+                    label: `Sprinter (${staffAccounts.filter((a) => a.role === 'sprinter').length})`,
+                  },
+                  {
+                    id: 'staff',
+                    label: `Kasir / Pegawai (${staffAccounts.filter((a) => a.role !== 'sprinter').length})`,
+                  },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStaffFilter(tab.id)}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      staffFilter === tab.id
+                        ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-sky-200 hover:bg-sky-50'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {staffMsg && (
+              <div
+                className={`p-3 rounded-2xl border text-xs font-semibold ${
+                  staffMsg.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {staffMsg.text}
+              </div>
+            )}
+
+            {showStaffForm && (
+              <form
+                onSubmit={handleCreateStaffAccount}
+                className="rounded-2xl bg-[#ECFDF5]/70 border border-emerald-200 p-4 space-y-3"
+              >
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                    Pilih Peran Akun
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStaffRole('sprinter')}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        staffRole === 'sprinter'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">Sprinter (Penyiap Barang)</span>
+                      <span
+                        className={`block text-[11px] ${
+                          staffRole === 'sprinter' ? 'text-emerald-100' : 'text-[#64748B]'
+                        }`}
+                      >
+                        Hanya akses Orderan Masuk & checklist kategori
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStaffRole('staff')}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        staffRole === 'staff'
+                          ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-sky-50'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">Kasir / Pegawai Toko</span>
+                      <span
+                        className={`block text-[11px] ${
+                          staffRole === 'staff' ? 'text-sky-100' : 'text-[#64748B]'
+                        }`}
+                      >
+                        Akses portal kasir, katalog, stok & cetak struk
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      {staffRole === 'sprinter' ? 'Nama Sprinter' : 'Nama Pegawai / Kasir'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffName}
+                      onChange={(e) => setStaffName(e.target.value)}
+                      placeholder={
+                        staffRole === 'sprinter' ? 'Contoh: Andi Sprinter' : 'Contoh: Budi Kasir'
+                      }
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Tugas di Cabang / Toko
+                    </label>
+                    <select
+                      value={staffTargetStoreId}
+                      onChange={(e) => setStaffTargetStoreId(Number(e.target.value))}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
+                    >
+                      {(branches.length > 0 ? branches : [store]).map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      User ID Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={staffUserId}
+                      onChange={(e) => setStaffUserId(e.target.value)}
+                      placeholder={
+                        staffRole === 'sprinter' ? 'Contoh: sprinter_andi' : 'Contoh: kasir_budi'
+                      }
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      Password Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Minimal 4 karakter"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingStaff}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {staffRole === 'sprinter' ? 'Simpan Akun Sprinter' : 'Simpan Akun Pegawai'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {loadingStaff && staffAccounts.length === 0 ? (
+                <p className="text-xs text-[#475569] py-2">Memuat daftar akun...</p>
+              ) : staffAccounts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-sky-200 bg-[#F8FAFC] p-4 text-xs text-[#475569]">
+                  Belum ada akun Sprinter atau pegawai tambahan. Klik <strong>Tambah Akun</strong> di atas
+                  untuk membuat akun Sprinter sebanyak yang dibutuhkan.
+                </div>
+              ) : (
+                staffAccounts
+                  .filter((acc) =>
+                    staffFilter === 'all'
+                      ? true
+                      : staffFilter === 'sprinter'
+                        ? acc.role === 'sprinter'
+                        : acc.role !== 'sprinter'
+                  )
+                  .map((acc) => {
+                    const targetBranch =
+                      branches.find((b) => b.id === acc.storeId)?.name || store.name;
+                    const isSprinter = acc.role === 'sprinter';
+                    return (
+                      <div
+                        key={acc.id}
+                        className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          acc.isActive
+                            ? 'border-sky-100 bg-[#F8FAFC]'
+                            : 'border-slate-200 bg-slate-100/80 opacity-85'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-display font-bold text-sm text-[#1E293B]">
+                              {acc.name}
+                            </p>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                                isSprinter
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : 'bg-sky-50 border-sky-200 text-sky-700'
+                              }`}
+                            >
+                              {isSprinter ? 'Sprinter' : 'Kasir / Pegawai'}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                                acc.isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#475569] mt-0.5">
+                            User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
+                            {targetBranch}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={togglingStaffId === acc.id}
+                            onClick={() => handleToggleStaffAccountActive(acc)}
+                            className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              acc.isActive
+                                ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                                : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            {acc.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingStaffId === acc.id}
+                            onClick={() => handleDeleteStaffAccount(acc)}
+                            className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+          </OwnerAccordionCard>
+        </>
+      )}
+
+      {/* 4. PENGATURAN METODE PEMBAYARAN TOKO & 5. PASSWORD KASIR */}
+      {paymentSettingsSlot}
+      {passwordSettingsSlot}
+
+      {/* 6. LAPORAN PENJUALAN BRAND (SELL-OUT) - COLLAPSIBLE */}
+      <OwnerAccordionCard
+        isOpen={openSections.brandSales}
+        onToggle={() => toggleSection('brandSales')}
+        icon={<ShoppingBag className="w-5 h-5" />}
+        iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
+        title={copy.sec1Title}
+        badge={
+          <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+            {activePeriodShortLabel}
+          </span>
+        }
+        summary={
+          report
+            ? `${report.brandSalesSummary.totalTransactions} Tx · ${report.brandSalesSummary.totalUnitsSold} Unit · ${formatRupiah(report.brandSalesSummary.totalRevenue)}`
+            : loading
+              ? 'Memuat laporan penjualan...'
+              : copy.sec1SubtitleSuffix
+        }
+      >
+        {renderPeriodFilterBar()}
+
+        {errorMsg && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {loading && !report && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-24 rounded-2xl bg-slate-100 border border-sky-100 animate-pulse" />
+            ))}
+          </div>
+        )}
+
+        {report && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs sm:text-sm text-[#475569]">{copy.sec1SubtitleSuffix}</p>
               <label className="relative w-full sm:w-72">
                 <Search className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -2065,62 +2135,86 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
               )}
             </div>
-          </section>
+          </div>
+        )}
+      </OwnerAccordionCard>
 
-          {/* 2. AKTIVITAS KONSUMEN - 3 KPI CARDS */}
-          <section className="space-y-4">
-            <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-              {copy.sec2Title}
-            </h3>
+      {/* 7. AKTIVITAS KONSUMEN - COLLAPSIBLE */}
+      <OwnerAccordionCard
+        isOpen={openSections.consumerActivity}
+        onToggle={() => toggleSection('consumerActivity')}
+        icon={<Users className="w-5 h-5" />}
+        iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
+        title={copy.sec2Title}
+        badge={
+          <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+            {activePeriodShortLabel}
+          </span>
+        }
+        summary={
+          report
+            ? `${report.consumerActivity.totalAppSessions} Sesi · ${report.consumerActivity.totalSearches} Pencarian · ${report.consumerActivity.totalProductViews} Dilihat`
+            : loading
+              ? 'Memuat aktivitas konsumen...'
+              : 'Pantau sesi, pencarian & klik produk'
+        }
+      >
+        {renderPeriodFilterBar()}
 
+        {loading && !report && (
+          <div className="h-24 rounded-2xl bg-slate-100 border border-sky-100 animate-pulse" />
+        )}
+
+        {report && (
+          <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 2xl:gap-5">
-              <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <div className="flex items-center justify-between text-[#475569] mb-2">
+              <div className="bg-[#F8FAFC] rounded-2xl border border-sky-200 p-4">
+                <div className="flex items-center justify-between text-[#475569] mb-1.5">
                   <span className="text-xs font-semibold">{copy.kpiSessionsTitle}</span>
                   <Users className="w-4 h-4 text-[#0284C7]" />
                 </div>
-                <p className="font-mono text-3xl font-bold text-[#1E293B] tabular-nums">
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#1E293B] tabular-nums">
                   {report.consumerActivity.totalAppSessions}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{copy.kpiSessionsDesc}</p>
               </div>
 
-              <div className="bg-white/95 rounded-3xl border border-emerald-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <div className="flex items-center justify-between text-[#475569] mb-2">
+              <div className="bg-[#ECFDF5]/60 rounded-2xl border border-emerald-200 p-4">
+                <div className="flex items-center justify-between text-[#475569] mb-1.5">
                   <span className="text-xs font-semibold">{copy.kpiSearchesTitle}</span>
                   <Search className="w-4 h-4 text-emerald-600" />
                 </div>
-                <p className="font-mono text-3xl font-bold text-[#1E293B] tabular-nums">
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#1E293B] tabular-nums">
                   {report.consumerActivity.totalSearches}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{copy.kpiSearchesDesc}</p>
               </div>
 
-              <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-                <div className="flex items-center justify-between text-[#475569] mb-2">
+              <div className="bg-[#F8FAFC] rounded-2xl border border-sky-200 p-4">
+                <div className="flex items-center justify-between text-[#475569] mb-1.5">
                   <span className="text-xs font-semibold">{copy.kpiViewsTitle}</span>
                   <Eye className="w-4 h-4 text-[#0284C7]" />
                 </div>
-                <p className="font-mono text-3xl font-bold text-[#1E293B] tabular-nums">
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-[#1E293B] tabular-nums">
                   {report.consumerActivity.totalProductViews}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{copy.kpiViewsDesc}</p>
               </div>
             </div>
 
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-5 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
-              <h4 className="font-display font-bold text-[#1E293B] mb-3 flex items-center gap-2">
+            <div className="bg-[#F8FAFC] rounded-2xl border border-sky-200 p-4">
+              <h4 className="font-display font-bold text-[#1E293B] mb-2.5 flex items-center gap-2 text-sm">
                 <Search className="w-4 h-4 text-amber-600" />
                 {copy.zeroSearchTitle}
               </h4>
               {report.consumerActivity.zeroResultSearches.length === 0 ? (
-                <p className="text-sm text-slate-500 py-2">{copy.zeroSearchEmpty}</p>
+                <p className="text-xs sm:text-sm text-slate-500 py-1">{copy.zeroSearchEmpty}</p>
               ) : (
                 <ul className="divide-y divide-sky-100">
                   {report.consumerActivity.zeroResultSearches.map((item, idx) => (
                     <li
                       key={idx}
-                      className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                      className="py-2 flex items-center justify-between gap-3 text-xs sm:text-sm"
                     >
                       <span className="font-medium text-[#1E293B] break-words">
                         &ldquo;{item.queryText}&rdquo;
@@ -2133,15 +2227,38 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </ul>
               )}
             </div>
-          </section>
+          </div>
+        )}
+      </OwnerAccordionCard>
 
-          {/* 3. KEPUASAN KONSUMEN */}
-          <section className="space-y-4">
-            <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-              {copy.sec3Title}
-            </h3>
+      {/* 8. KEPUASAN KONSUMEN - COLLAPSIBLE */}
+      <OwnerAccordionCard
+        isOpen={openSections.satisfaction}
+        onToggle={() => toggleSection('satisfaction')}
+        icon={<Star className="w-5 h-5" />}
+        iconContainerClassName="bg-[#FEF3C7] border border-amber-200 text-amber-700"
+        title={copy.sec3Title}
+        badge={
+          <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+            {activePeriodShortLabel}
+          </span>
+        }
+        summary={
+          report
+            ? `${report.satisfaction.totalRatings} Penilaian · Rata-rata ${report.satisfaction.averageRating.toFixed(2)} / 3.00`
+            : loading
+              ? 'Memuat kepuasan konsumen...'
+              : 'Lihat rating pengalaman belanja konsumen'
+        }
+      >
+        {renderPeriodFilterBar()}
 
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+        {loading && !report && (
+          <div className="h-24 rounded-2xl bg-slate-100 border border-sky-100 animate-pulse" />
+        )}
+
+        {report && (
+          <div className="bg-[#F8FAFC] rounded-2xl border border-sky-200 p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
               <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-6 border-b lg:border-b-0 lg:border-r border-sky-100 pb-5 lg:pb-0 lg:pr-6">
                 <div>
                   <p className="text-xs font-semibold text-slate-500">{copy.totalRatingsLabel}</p>
@@ -2201,16 +2318,39 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                 ))}
               </div>
-            </div>
-          </section>
+          </div>
+        )}
+      </OwnerAccordionCard>
 
-          {/* 4. LAPORAN AKTIVITAS PRODUK */}
-          <section className="space-y-4">
-            <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-              {copy.sec4Title}
-            </h3>
+      {/* 9. LAPORAN AKTIVITAS PRODUK - COLLAPSIBLE */}
+      <OwnerAccordionCard
+        isOpen={openSections.productActivity}
+        onToggle={() => toggleSection('productActivity')}
+        icon={<Eye className="w-5 h-5" />}
+        iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
+        title={copy.sec4Title}
+        badge={
+          report ? (
+            <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
+              {report.productReport.length} Produk
+            </span>
+          ) : undefined
+        }
+        summary={
+          report && report.productReport[0]
+            ? `Paling banyak dilihat: ${report.productReport[0].name} (${report.productReport[0].viewCount}x)`
+            : loading
+              ? 'Memuat aktivitas produk...'
+              : 'Interaksi dan jumlah produk dilihat konsumen'
+        }
+      >
+        {loading && !report && (
+          <div className="h-24 rounded-2xl bg-slate-100 border border-sky-100 animate-pulse" />
+        )}
 
-            <div className="bg-[#F0F9FF] border border-sky-200 rounded-2xl p-4 flex items-start gap-2.5 text-sm text-[#1E293B]">
+        {report && (
+          <div className="space-y-4">
+            <div className="bg-[#F0F9FF] border border-sky-200 rounded-2xl p-4 flex items-start gap-2.5 text-xs sm:text-sm text-[#1E293B]">
               <Info className="w-5 h-5 text-[#0284C7] shrink-0 mt-0.5" />
               <p>
                 <strong>{copy.importantNoteLabel}</strong> {copy.importantNoteBody1}
@@ -2219,7 +2359,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </p>
             </div>
 
-            <div className="bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
+            <div className="bg-white rounded-2xl border border-sky-200 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[600px] text-left border-collapse text-sm">
                   <thead>
@@ -2259,9 +2399,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </table>
               </div>
             </div>
-          </section>
-        </>
-      )}
+          </div>
+        )}
+      </OwnerAccordionCard>
     </div>
   );
 };

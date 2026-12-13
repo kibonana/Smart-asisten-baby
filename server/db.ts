@@ -310,6 +310,18 @@ export function initDatabase(): void {
       verified_at TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'consumer',
+      store_id INTEGER,
+      user_id TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      tracked_receipts_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   const storeColumns: Array<[string, string]> = [
@@ -352,6 +364,9 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_consumers_uid ON consumers(LOWER(TRIM(user_id)));
     CREATE INDEX IF NOT EXISTS idx_staff_acc_store ON store_staff_accounts(store_id);
     CREATE INDEX IF NOT EXISTS idx_staff_acc_uid ON store_staff_accounts(LOWER(TRIM(user_id)));
+    CREATE INDEX IF NOT EXISTS idx_push_role_store ON push_subscriptions(role, store_id);
+    CREATE INDEX IF NOT EXISTS idx_push_phone ON push_subscriptions(phone);
+    CREATE INDEX IF NOT EXISTS idx_push_uid ON push_subscriptions(LOWER(TRIM(user_id)));
   `);
 
   // Backfill normalized name & address for pre-existing rows
@@ -1129,6 +1144,21 @@ export function verifyConsumerLogin(
   };
 }
 
+export function getConsumerById(consumerId: string): ConsumerAccount | null {
+  const cleanId = String(consumerId || '').trim();
+  if (!cleanId) return null;
+  const row = db.prepare(`SELECT * FROM consumers WHERE id = ?`).get(cleanId) as any;
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    phone: String(row.phone || ''),
+    userId: String(row.user_id),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 // --- FREE STORE REGISTRATION & OWNER BRANCHES ---
 
 export function registerFreeStore(input: {
@@ -1415,6 +1445,13 @@ export function deleteStoreStaffAccount(ownerStoreId: number, staffAccountId: st
   }
   const info = db.prepare(`DELETE FROM store_staff_accounts WHERE id = ?`).run(staffAccountId);
   return info.changes > 0;
+}
+
+export function getStoreStaffAccountById(staffAccountId: string): StoreStaffAccount | null {
+  const cleanId = String(staffAccountId || '').trim();
+  if (!cleanId) return null;
+  const row = db.prepare(`SELECT * FROM store_staff_accounts WHERE id = ?`).get(cleanId) as any;
+  return row ? mapStaffAccountRow(row) : null;
 }
 
 // --- UNIFIED AUTH & ROLE RESOLUTION ---
@@ -5410,3 +5447,188 @@ export function buildBillingRecapGroups(options?: {
   groups.sort((a, b) => b.daysElapsed - a.daysElapsed || b.totalServiceFee - a.totalServiceFee);
   return { config, groups };
 }
+
+// --- APP SETTINGS & WEB PUSH SUBSCRIPTIONS ---
+
+export function getAppSetting(key: string): string | null {
+  const row = db
+    .prepare(`SELECT setting_value FROM app_settings WHERE setting_key = ?`)
+    .get(key) as { setting_value?: string } | undefined;
+  return typeof row?.setting_value === 'string' ? row.setting_value : null;
+}
+
+export function setAppSetting(key: string, value: string): void {
+  db.prepare(
+    `INSERT OR REPLACE INTO app_settings (setting_key, setting_value) VALUES (?, ?)`
+  ).run(key, value);
+}
+
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  storeId: number | null;
+  userId: string;
+  phone: string;
+  trackedReceipts: string[];
+  updatedAt: string;
+}
+
+function normalizePushPhone(raw: string): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('62') && digits.length >= 9) return `0${digits.slice(2)}`;
+  if (digits.startsWith('8') && digits.length >= 8) return `0${digits}`;
+  return digits;
+}
+
+function parseReceiptListJson(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .map((item) => String(item || '').trim().toUpperCase())
+          .filter((r) => Boolean(r) && r.length <= 64)
+      )
+    ).slice(0, 40);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parseReceiptListJson(parsed);
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapPushSubscriptionRow(row: any): PushSubscriptionRecord {
+  const rawRole = String(row.role || 'consumer').trim().toLowerCase();
+  const role: PushSubscriptionRecord['role'] =
+    rawRole === 'developer'
+      ? 'developer'
+      : rawRole === 'owner'
+        ? 'owner'
+        : rawRole === 'sprinter'
+          ? 'sprinter'
+          : rawRole === 'staff'
+            ? 'staff'
+            : 'consumer';
+  return {
+    endpoint: String(row.endpoint),
+    p256dh: String(row.p256dh),
+    auth: String(row.auth),
+    role,
+    storeId: row.store_id ? Number(row.store_id) : null,
+    userId: String(row.user_id || ''),
+    phone: String(row.phone || ''),
+    trackedReceipts: parseReceiptListJson(row.tracked_receipts_json),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function upsertPushSubscription(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  storeId?: number | null;
+  userId?: string;
+  phone?: string;
+  trackedReceipts?: string[];
+}): void {
+  const endpoint = String(input.endpoint || '').trim();
+  const p256dh = String(input.p256dh || '').trim();
+  const auth = String(input.auth || '').trim();
+  if (!endpoint || !p256dh || !auth) {
+    throw new Error('Data langganan notifikasi tidak lengkap.');
+  }
+  const existing = db
+    .prepare(`SELECT tracked_receipts_json, phone, user_id FROM push_subscriptions WHERE endpoint = ?`)
+    .get(endpoint) as { tracked_receipts_json?: string; phone?: string; user_id?: string } | undefined;
+
+  const mergedReceipts = Array.from(
+    new Set([
+      ...parseReceiptListJson(input.trackedReceipts || []),
+      ...(input.role === 'consumer' ? parseReceiptListJson(existing?.tracked_receipts_json) : []),
+    ])
+  ).slice(0, 40);
+
+  const normPhone = normalizePushPhone(input.phone || (input.role === 'consumer' ? existing?.phone || '' : ''));
+  const cleanUserId = String(input.userId || '').trim().slice(0, 80);
+  const storeId =
+    input.storeId && Number.isInteger(Number(input.storeId)) && Number(input.storeId) > 0
+      ? Number(input.storeId)
+      : null;
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT OR REPLACE INTO push_subscriptions (
+       endpoint, p256dh, auth, role, store_id, user_id, phone, tracked_receipts_json, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    endpoint,
+    p256dh,
+    auth,
+    input.role,
+    storeId,
+    cleanUserId,
+    normPhone,
+    JSON.stringify(mergedReceipts),
+    nowIso
+  );
+}
+
+export function deletePushSubscription(endpoint: string): void {
+  const clean = String(endpoint || '').trim();
+  if (!clean) return;
+  db.prepare(`DELETE FROM push_subscriptions WHERE endpoint = ?`).run(clean);
+}
+
+export function listPushSubscriptionsForStoreStaff(
+  storeId: number,
+  targetRoles: Array<'staff' | 'sprinter' | 'owner'> = ['staff', 'sprinter', 'owner']
+): PushSubscriptionRecord[] {
+  if (!Number.isInteger(storeId) || storeId <= 0 || targetRoles.length === 0) return [];
+  const rolePlaceholders = targetRoles.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM push_subscriptions
+       WHERE store_id = ? AND role IN (${rolePlaceholders})`
+    )
+    .all(storeId, ...targetRoles) as any[];
+  return rows.map(mapPushSubscriptionRow);
+}
+
+export function listPushSubscriptionsForDevelopers(): PushSubscriptionRecord[] {
+  const rows = db
+    .prepare(`SELECT * FROM push_subscriptions WHERE role = 'developer'`)
+    .all() as any[];
+  return rows.map(mapPushSubscriptionRow);
+}
+
+export function listPushSubscriptionsForConsumerOrder(params: {
+  receiptNumber?: string;
+  whatsappNumber?: string;
+}): PushSubscriptionRecord[] {
+  const normReceipt = String(params.receiptNumber || '').trim().toUpperCase();
+  const normPhone = normalizePushPhone(params.whatsappNumber || '');
+  if (!normReceipt && !normPhone) return [];
+
+  const rows = db
+    .prepare(`SELECT * FROM push_subscriptions WHERE role = 'consumer'`)
+    .all() as any[];
+
+  return rows
+    .map(mapPushSubscriptionRow)
+    .filter((sub) => {
+      if (normReceipt && sub.trackedReceipts.includes(normReceipt)) return true;
+      if (normPhone && sub.phone && sub.phone === normPhone) return true;
+      return false;
+    });
+}
+

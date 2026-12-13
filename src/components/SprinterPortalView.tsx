@@ -40,11 +40,15 @@ import {
   type StoreSyncEvent,
 } from '../utils/storeSync';
 import { DuluinLogoMark } from './MockupIcons';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
+import { triggerSystemNotification } from '../services/notificationService';
 
 interface SprinterPortalViewProps {
   store: StorePublicInfo;
   sprinterAccount: StoreStaffAccount | null;
   staffToken: string;
+  focusReceiptNumber?: string | null;
+  onFocusReceiptConsumed?: () => void;
   onLogout: () => void;
 }
 
@@ -78,6 +82,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   store,
   sprinterAccount,
   staffToken,
+  focusReceiptNumber,
+  onFocusReceiptConsumed,
   onLogout,
 }) => {
   const sprinterInfo = useMemo(
@@ -101,6 +107,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   const [confirmPendingSubmit, setConfirmPendingSubmit] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const knownIncomingReceiptsRef = React.useRef<Set<string>>(new Set());
+  const sprinterHydratedRef = React.useRef(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -118,6 +126,33 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
           preferServer: true,
         });
         setOrders(list);
+
+        const known = knownIncomingReceiptsRef.current;
+        const incomingOnly = list.filter((o) => o.status === 'incoming');
+        if (!sprinterHydratedRef.current) {
+          for (const ord of incomingOnly) {
+            known.add(ord.receiptNumber);
+          }
+          sprinterHydratedRef.current = true;
+        } else {
+          for (const ord of incomingOnly) {
+            if (!known.has(ord.receiptNumber)) {
+              known.add(ord.receiptNumber);
+              void triggerSystemNotification({
+                dedupeKey: `sprinter-new-${store.id}-${ord.receiptNumber}`,
+                title: `Orderan Masuk #${ord.receiptNumber}`,
+                body: `${ord.customerName || 'Konsumen'} · ${ord.items.length} jenis barang siap disiapkan.`,
+                tag: `duluin-new-order-${store.id}-${ord.receiptNumber}`,
+                data: {
+                  targetRole: 'sprinter',
+                  storeId: store.id,
+                  receiptNumber: ord.receiptNumber,
+                  status: 'incoming',
+                },
+              });
+            }
+          }
+        }
       } catch {
         // Keep cached orders offline
       } finally {
@@ -208,6 +243,27 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
         : null,
     [orders, selectedReceiptNumber]
   );
+
+  useEffect(() => {
+    if (!focusReceiptNumber || orders.length === 0) return;
+    const match = orders.find((o) => o.receiptNumber === focusReceiptNumber);
+    if (!match) return;
+    if (match.status === 'ready_for_pickup') {
+      setActiveSubTab('ready');
+    } else {
+      setActiveSubTab('incoming');
+      if (match.status === 'preparing' && isOrderClaimedBySelf(match, sprinterInfo)) {
+        setSelectedReceiptNumber(match.receiptNumber);
+        setSelectedCategorySlug(null);
+      } else if (match.status === 'incoming') {
+        setNotice({
+          type: 'ok',
+          text: `Order #${match.receiptNumber} (${match.customerName || 'Konsumen'}) siap diambil untuk penyiapan.`,
+        });
+      }
+    }
+    onFocusReceiptConsumed?.();
+  }, [focusReceiptNumber, onFocusReceiptConsumed, orders, sprinterInfo]);
 
   useEffect(() => {
     if (!selectedReceiptNumber) return;
@@ -481,6 +537,13 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       </header>
 
       <main className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pt-4 pb-24 space-y-4">
+        <NotificationPermissionBanner
+          role="sprinter"
+          token={staffToken}
+          storeId={store.id}
+          compact
+        />
+
         {notice && (
           <div
             role="status"

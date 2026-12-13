@@ -4,6 +4,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import * as webpush from 'web-push';
 import {
   BANNER_UPLOAD_DIR,
   buildBillingRecapGroups,
@@ -20,11 +21,14 @@ import {
   deleteAdVideoSlot,
   deleteBusinessCategory,
   deleteProduct,
+  deletePushSubscription,
   deleteStoreCategory,
   deleteStorePermanently,
   deleteStoreStaffAccount,
   exportDeveloperStoreBackupRows,
   getAllProducts,
+  getAppSetting,
+  getConsumerById,
   getDashboardReport,
   getDeveloperState,
   getHomeAdVideos,
@@ -38,6 +42,7 @@ import {
   getStoreCustomBackground,
   getStorePaymentSettings,
   getStoreSalesOrdersForPeriod,
+  getStoreStaffAccountById,
   hasSessionRated,
   initDatabase,
   listAdBanners,
@@ -47,6 +52,9 @@ import {
   listConsumerOrders,
   listOwnerBranches,
   listPublicStores,
+  listPushSubscriptionsForConsumerOrder,
+  listPushSubscriptionsForDevelopers,
+  listPushSubscriptionsForStoreStaff,
   listStoreCategories,
   listStoreOrdersByStatus,
   listStoreStaffAccounts,
@@ -64,6 +72,7 @@ import {
   saveCustomerRating,
   saveServiceFeeConfig,
   searchProducts,
+  setAppSetting,
   setStoreActiveStatus,
   setStoreCustomBackground,
   settleOnlinePaymentRecord,
@@ -80,6 +89,7 @@ import {
   upsertAdBanner,
   upsertAdVideo,
   upsertBillingSettlement,
+  upsertPushSubscription,
   upsertStoreCategory,
   upsertStorePaymentSettings,
   verifyConsumerLogin,
@@ -88,6 +98,7 @@ import {
   verifyStoreStaffLogin,
   verifyUniversalLogin,
   VIDEO_UPLOAD_DIR,
+  type PushSubscriptionRecord,
 } from './server/db.ts';
 import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
 import {
@@ -116,6 +127,92 @@ initDatabase();
 const PORT = 3000;
 const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() || getOrCreateSessionSecret();
+const PERSISTENT_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function resolveOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+  const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPublic && envPrivate) {
+    return { publicKey: envPublic, privateKey: envPrivate };
+  }
+  const storedPublic = getAppSetting('vapid_public_key');
+  const storedPrivate = getAppSetting('vapid_private_key');
+  if (storedPublic && storedPrivate) {
+    return { publicKey: storedPublic, privateKey: storedPrivate };
+  }
+  const generated = webpush.generateVAPIDKeys();
+  setAppSetting('vapid_public_key', generated.publicKey);
+  setAppSetting('vapid_private_key', generated.privateKey);
+  return generated;
+}
+
+const VAPID_KEYS = resolveOrCreateVapidKeys();
+let webPushReady = false;
+try {
+  webpush.setVapidDetails(
+    (process.env.VAPID_SUBJECT || '').trim() || 'mailto:notifikasi@duluin.app',
+    VAPID_KEYS.publicKey,
+    VAPID_KEYS.privateKey
+  );
+  webPushReady = true;
+} catch (err) {
+  console.warn('Web Push VAPID configuration failed:', err);
+}
+
+interface PushNotificationPayload {
+  title: string;
+  body: string;
+  tag: string;
+  data: {
+    targetRole: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+    tab?: string;
+    storeId?: number;
+    receiptNumber?: string;
+    status?: string;
+    url: string;
+  };
+}
+
+function dispatchWebPushToSubscriptions(
+  subscriptions: PushSubscriptionRecord[],
+  buildPayload: (sub: PushSubscriptionRecord) => PushNotificationPayload
+): void {
+  if (!webPushReady || subscriptions.length === 0) return;
+  const seenEndpoints = new Set<string>();
+  const uniqueSubs = subscriptions.filter((sub) => {
+    if (!sub.endpoint || seenEndpoints.has(sub.endpoint)) return false;
+    seenEndpoints.add(sub.endpoint);
+    return true;
+  });
+
+  void Promise.allSettled(
+    uniqueSubs.map(async (sub) => {
+      try {
+        const payload = buildPayload(sub);
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          JSON.stringify({
+            title: payload.title,
+            body: payload.body,
+            tag: payload.tag,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            data: payload.data,
+          }),
+          { TTL: 3600 }
+        );
+      } catch (err: any) {
+        const statusCode = Number(err?.statusCode || 0);
+        if (statusCode === 404 || statusCode === 410) {
+          deletePushSubscription(sub.endpoint);
+        }
+      }
+    })
+  );
+}
 
 const CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
 
@@ -207,7 +304,7 @@ function timingSafeComparePlain(a: string, b: string): boolean {
 
 function signToken(
   payloadObj: Record<string, unknown>,
-  ttlMs = 12 * 60 * 60 * 1000
+  ttlMs = PERSISTENT_TOKEN_TTL_MS
 ): string {
   const payload = Buffer.from(
     JSON.stringify({ ...payloadObj, exp: Date.now() + ttlMs })
@@ -265,11 +362,31 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
     });
     return;
   }
+  const staffAccountId = typeof data.staffAccountId === 'string' ? data.staffAccountId.trim() : '';
+  if (staffAccountId) {
+    const staffAcc = getStoreStaffAccountById(staffAccountId);
+    if (!staffAcc) {
+      res.status(401).json({
+        error: 'Akun pegawai atau Sprinter sudah dihapus oleh Owner. Silakan masuk kembali.',
+      });
+      return;
+    }
+    if (!staffAcc.isActive) {
+      res.status(403).json({
+        error: 'Akun pegawai atau Sprinter Anda telah dinonaktifkan oleh Owner.',
+      });
+      return;
+    }
+    req.staffRole = staffAcc.role === 'sprinter' ? 'sprinter' : 'staff';
+    req.staffUserId = staffAcc.userId;
+    req.staffName = staffAcc.name;
+  } else {
+    req.staffRole = data.role === 'sprinter' ? 'sprinter' : data.role === 'owner' ? 'owner' : 'staff';
+    req.staffUserId = typeof data.userId === 'string' ? data.userId : store.userId;
+    req.staffName = typeof data.staffName === 'string' ? data.staffName : '';
+  }
   req.staffStoreId = store.id;
-  req.staffRole = data.role === 'sprinter' ? 'sprinter' : data.role === 'owner' ? 'owner' : 'staff';
-  req.staffAccountId = typeof data.staffAccountId === 'string' ? data.staffAccountId : '';
-  req.staffUserId = typeof data.userId === 'string' ? data.userId : store.userId;
-  req.staffName = typeof data.staffName === 'string' ? data.staffName : '';
+  req.staffAccountId = staffAccountId;
   next();
 }
 
@@ -484,6 +601,52 @@ async function startServer() {
       verifiedSource: params.verifiedSource,
     });
 
+    if (params.nextStatus === 'paid') {
+      const orders = listConsumerOrders(params.storeId, { receiptNumbers: [params.receiptNumber] });
+      const matchedOrder = orders[0];
+      const staffSubs = listPushSubscriptionsForStoreStaff(params.storeId, [
+        'staff',
+        'sprinter',
+        'owner',
+      ]);
+      dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
+        title:
+          sub.role === 'sprinter'
+            ? `Siap Disiapkan (Lunas) #${params.receiptNumber}`
+            : `Pembayaran Lunas #${params.receiptNumber}`,
+        body: matchedOrder?.customerName
+          ? sub.role === 'sprinter'
+            ? `Pesanan ${matchedOrder.customerName} (${matchedOrder.items.length} jenis barang) lunas dan siap disiapkan.`
+            : `${matchedOrder.customerName} sudah membayar online · Siap diproses di Jalur Prioritas.`
+          : 'Pembayaran online telah terverifikasi. Pesanan siap diproses.',
+        tag: `duluin-paid-store-${params.storeId}-${params.receiptNumber}`,
+        data: {
+          targetRole: sub.role,
+          storeId: params.storeId,
+          receiptNumber: params.receiptNumber,
+          status: matchedOrder?.status || 'incoming',
+          url: `/?notifRole=${sub.role}&storeId=${params.storeId}&receipt=${encodeURIComponent(params.receiptNumber)}`,
+        },
+      }));
+
+      const consumerSubs = listPushSubscriptionsForConsumerOrder({
+        receiptNumber: params.receiptNumber,
+        whatsappNumber: matchedOrder?.whatsappNumber,
+      });
+      dispatchWebPushToSubscriptions(consumerSubs, () => ({
+        title: `Pembayaran Terverifikasi #${params.receiptNumber}`,
+        body: 'Pembayaran berhasil dikonfirmasi. Pesanan Anda segera diteruskan ke petugas toko.',
+        tag: `duluin-paid-consumer-${params.receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId: params.storeId,
+          receiptNumber: params.receiptNumber,
+          status: matchedOrder?.status || 'incoming',
+          url: `/?notifRole=consumer&storeId=${params.storeId}&receipt=${encodeURIComponent(params.receiptNumber)}`,
+        },
+      }));
+    }
+
     return {
       ...settled,
       firestoreSynced,
@@ -594,6 +757,20 @@ async function startServer() {
         storeId: store.id,
         userId: store.ownerUserId || store.userId,
       });
+
+      const devSubs = listPushSubscriptionsForDevelopers();
+      dispatchWebPushToSubscriptions(devSubs, () => ({
+        title: `Toko Baru Terdaftar: ${store.name}`,
+        body: `${store.city || 'Indonesia'} · Owner: ${store.ownerName || store.ownerUserId || store.userId}`,
+        tag: `duluin-dev-new-store-${store.id}`,
+        data: {
+          targetRole: 'developer',
+          tab: 'pelanggan',
+          storeId: store.id,
+          url: `/?notifRole=developer&tab=pelanggan&storeId=${store.id}`,
+        },
+      }));
+
       res.status(201).json({ role: 'owner', token, store });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
@@ -637,13 +814,17 @@ async function startServer() {
         return;
       }
       if (unified.role === 'staff' && unified.store) {
+        const resolvedRole: 'staff' | 'sprinter' =
+          unified.staffAccount?.role === 'sprinter' ? 'sprinter' : 'staff';
         const token = signToken({
-          role: 'staff',
+          role: resolvedRole,
           storeId: unified.store.id,
           userId: unified.staffAccount?.userId || unified.store.userId,
+          staffAccountId: unified.staffAccount?.id || '',
+          staffName: unified.staffAccount?.name || '',
         });
         res.json({
-          role: 'staff',
+          role: resolvedRole,
           token,
           store: unified.store,
           staffAccount: unified.staffAccount,
@@ -1112,6 +1293,82 @@ async function startServer() {
         paymentMethod,
         paymentStatus,
       });
+
+      const recordedOrder = result.order;
+      if (!result.duplicate && recordedOrder) {
+        const recordedStore = getStoreById(storeId);
+        const staffSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'sprinter', 'owner']);
+        const methodText =
+          paymentMethod === 'cash'
+            ? 'Cash (Bayar di Kasir)'
+            : paymentStatus === 'paid'
+              ? 'Sudah Dibayar Online'
+              : 'Menunggu Pembayaran Online';
+        dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
+          title:
+            sub.role === 'sprinter'
+              ? `Tugas Penyiapan Baru #${receiptNumber}`
+              : `Pesanan Baru #${receiptNumber}`,
+          body:
+            sub.role === 'sprinter'
+              ? `${recordedOrder.customerName || 'Konsumen'} · ${recordedOrder.items.length} jenis barang perlu segera disiapkan.`
+              : `${recordedOrder.customerName || 'Konsumen'} · Rp ${totalAmount.toLocaleString('id-ID')} (${methodText})`,
+          tag: `duluin-new-order-${storeId}-${receiptNumber}`,
+          data: {
+            targetRole: sub.role,
+            storeId,
+            receiptNumber,
+            status: 'incoming',
+            url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+          },
+        }));
+
+        const consumerSubs = listPushSubscriptionsForConsumerOrder({
+          receiptNumber,
+          whatsappNumber: recordedOrder.whatsappNumber,
+        });
+        dispatchWebPushToSubscriptions(consumerSubs, () => ({
+          title: `Pesanan Dikonfirmasi #${receiptNumber}`,
+          body: `${recordedStore?.name || 'Toko'} menerima pesanan Anda (${recordedOrder.items.length} item · Rp ${totalAmount.toLocaleString('id-ID')}).`,
+          tag: `duluin-confirmed-${receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId,
+            receiptNumber,
+            status: 'incoming',
+            url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+          },
+        }));
+
+        try {
+          const rootStoreId = recordedStore?.parentStoreId || storeId;
+          const billingGroup = buildBillingRecapGroups({ rootStoreId }).groups[0];
+          if (billingGroup && billingGroup.dueStatus === 'overdue' && billingGroup.totalTransactions > 0) {
+            const devSubs = listPushSubscriptionsForDevelopers();
+            if (devSubs.length > 0) {
+              const todayStamp = new Date().toISOString().slice(0, 10);
+              const alertKey = `dev_overdue_push_${rootStoreId}`;
+              if (getAppSetting(alertKey) !== todayStamp) {
+                setAppSetting(alertKey, todayStamp);
+                dispatchWebPushToSubscriptions(devSubs, () => ({
+                  title: `Tagihan Jatuh Tempo · ${billingGroup.mainStore.name}`,
+                  body: `Sudah melewati batas ${billingGroup.maxLateDays} hari (${billingGroup.totalTransactions} trx · Bagian Pengembang Rp ${billingGroup.totalDeveloperShare.toLocaleString('id-ID')}).`,
+                  tag: `duluin-dev-overdue-${rootStoreId}-${todayStamp}`,
+                  data: {
+                    targetRole: 'developer',
+                    tab: 'tagihan',
+                    storeId: rootStoreId,
+                    url: `/?notifRole=developer&tab=tagihan&storeId=${rootStoreId}`,
+                  },
+                }));
+              }
+            }
+          }
+        } catch {
+          // Ignore non-critical billing notification failure
+        }
+      }
+
       res.json({ ok: true, duplicate: result.duplicate, order: result.order });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mencatat pesanan.' });
@@ -1173,7 +1430,40 @@ async function startServer() {
         receiptNumber,
         status: 'cancelled',
       });
-      res.json({ ok: true, order: result.order });
+
+      const cancelledOrder = result.order;
+      const staffSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'sprinter', 'owner']);
+      dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
+        title: `Orderan Dibatalkan #${receiptNumber}`,
+        body: `${cancelledOrder.customerName || 'Konsumen'} membatalkan pesanan.`,
+        tag: `duluin-cancel-${storeId}-${receiptNumber}`,
+        data: {
+          targetRole: sub.role,
+          storeId,
+          receiptNumber,
+          status: 'cancelled',
+          url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
+      const consumerSubs = listPushSubscriptionsForConsumerOrder({
+        receiptNumber,
+        whatsappNumber: cancelledOrder.whatsappNumber,
+      });
+      dispatchWebPushToSubscriptions(consumerSubs, () => ({
+        title: `Orderan #${receiptNumber} Dibatalkan`,
+        body: 'Pembatalan pesanan Anda telah dikonfirmasi.',
+        tag: `duluin-cancelled-${receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId,
+          receiptNumber,
+          status: 'cancelled',
+          url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
+      res.json({ ok: true, order: cancelledOrder });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal membatalkan orderan.' });
     }
@@ -1576,6 +1866,243 @@ async function startServer() {
     }
   });
 
+  const handleSessionValidateAndRefresh = (req: Request, res: Response) => {
+    try {
+      const header = req.headers.authorization || '';
+      const rawToken = header.startsWith('Bearer ')
+        ? header.slice(7).trim()
+        : typeof req.body?.token === 'string'
+          ? req.body.token.trim()
+          : '';
+      if (!rawToken) {
+        res.status(401).json({ valid: false, error: 'Sesi login tidak ditemukan. Silakan masuk kembali.' });
+        return;
+      }
+      const data = verifyToken(rawToken);
+      if (!data || typeof data.role !== 'string') {
+        res.status(401).json({ valid: false, error: 'Sesi login Anda telah berakhir atau tidak valid. Silakan masuk kembali.' });
+        return;
+      }
+
+      if (data.role === 'developer') {
+        const refreshed = signToken({ role: 'developer' });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ valid: true, role: 'developer', token: refreshed });
+        return;
+      }
+
+      if (data.role === 'consumer') {
+        const consumerId = typeof data.consumerId === 'string' ? data.consumerId.trim() : '';
+        const consumer = getConsumerById(consumerId);
+        if (!consumer) {
+          res.status(401).json({ valid: false, error: 'Akun konsumen tidak ditemukan. Silakan masuk kembali.' });
+          return;
+        }
+        const refreshed = signToken({
+          role: 'consumer',
+          consumerId: consumer.id,
+          userId: consumer.userId,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ valid: true, role: 'consumer', token: refreshed, consumer });
+        return;
+      }
+
+      if (data.role === 'staff' || data.role === 'sprinter' || data.role === 'owner') {
+        const storeId = Number(data.storeId);
+        if (!Number.isInteger(storeId) || storeId <= 0) {
+          res.status(401).json({ valid: false, error: 'Data toko sesi tidak valid. Silakan masuk kembali.' });
+          return;
+        }
+        const store = getStoreById(storeId);
+        if (!store) {
+          res.status(401).json({ valid: false, error: 'Toko sudah tidak terdaftar. Silakan masuk kembali.' });
+          return;
+        }
+        if (!store.isActive) {
+          res.status(403).json({
+            valid: false,
+            error: store.blockReason || 'Akses toko saat ini sedang dinonaktifkan.',
+          });
+          return;
+        }
+
+        const staffAccountId = typeof data.staffAccountId === 'string' ? data.staffAccountId.trim() : '';
+        let staffAccount = undefined;
+        let effectiveRole: 'staff' | 'sprinter' | 'owner' =
+          data.role === 'owner' ? 'owner' : data.role === 'sprinter' ? 'sprinter' : 'staff';
+
+        if (staffAccountId) {
+          const found = getStoreStaffAccountById(staffAccountId);
+          if (!found) {
+            res.status(401).json({ valid: false, error: 'Akun pegawai Anda sudah dihapus oleh Owner.' });
+            return;
+          }
+          if (!found.isActive) {
+            res.status(403).json({ valid: false, error: 'Akun pegawai Anda dinonaktifkan oleh Owner.' });
+            return;
+          }
+          staffAccount = found;
+          effectiveRole = found.role === 'sprinter' ? 'sprinter' : 'staff';
+        }
+
+        const refreshed = signToken({
+          role: effectiveRole,
+          storeId: store.id,
+          userId:
+            effectiveRole === 'owner'
+              ? store.ownerUserId || store.userId
+              : staffAccount?.userId || store.userId,
+          staffAccountId: staffAccount?.id || '',
+          staffName: staffAccount?.name || '',
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          valid: true,
+          role: effectiveRole,
+          token: refreshed,
+          store,
+          staffAccount,
+        });
+        return;
+      }
+
+      res.status(401).json({ valid: false, error: 'Peran sesi tidak dikenali.' });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memverifikasi sesi.' });
+    }
+  };
+
+  app.get('/api/auth/session', handleSessionValidateAndRefresh);
+  app.post('/api/auth/session', handleSessionValidateAndRefresh);
+
+  app.get('/api/notifications/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ publicKey: VAPID_KEYS.publicKey, enabled: webPushReady });
+  });
+
+  app.post('/api/notifications/subscribe', (req, res) => {
+    try {
+      const sub = req.body?.subscription || {};
+      const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint.trim() : '';
+      const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+      const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+
+      if (!endpoint || endpoint.length > 1024 || !p256dh || !auth) {
+        res.status(400).json({ error: 'Data push subscription tidak valid.' });
+        return;
+      }
+      try {
+        const parsedUrl = new URL(endpoint);
+        if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost') {
+          res.status(400).json({ error: 'Endpoint notifikasi harus menggunakan HTTPS.' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'Format endpoint notifikasi tidak valid.' });
+        return;
+      }
+
+      const authHeader = req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const tokenData = bearer ? verifyToken(bearer) : null;
+
+      let role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer' = 'consumer';
+      let storeId: number | null = null;
+      let userId = '';
+      let phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 40) : '';
+      const trackedReceipts = Array.isArray(req.body?.trackedReceipts)
+        ? req.body.trackedReceipts.map((r: unknown) => String(r || '').trim()).filter(Boolean)
+        : [];
+
+      const requestedRole = String(req.body?.role || 'consumer').trim().toLowerCase();
+      if (requestedRole === 'developer') {
+        if (!tokenData || tokenData.role !== 'developer') {
+          res.status(401).json({ error: 'Otorisasi Pengembang diperlukan untuk notifikasi Pengembang.' });
+          return;
+        }
+        role = 'developer';
+        storeId = null;
+        userId = '280308';
+      } else if (requestedRole === 'staff' || requestedRole === 'sprinter' || requestedRole === 'owner') {
+        if (
+          !tokenData ||
+          (tokenData.role !== 'staff' && tokenData.role !== 'sprinter' && tokenData.role !== 'owner') ||
+          !Number.isInteger(Number(tokenData.storeId))
+        ) {
+          res.status(401).json({ error: 'Otorisasi toko diperlukan untuk notifikasi pegawai.' });
+          return;
+        }
+        storeId = Number(tokenData.storeId);
+        const requestedStoreId = Number(req.body?.storeId);
+        if (
+          Number.isInteger(requestedStoreId) &&
+          requestedStoreId > 0 &&
+          tokenData.role === 'owner'
+        ) {
+          const targetBranch = getStoreById(requestedStoreId);
+          const rootToken = getStoreById(storeId);
+          if (
+            targetBranch &&
+            rootToken &&
+            (targetBranch.id === rootToken.id ||
+              targetBranch.parentStoreId === rootToken.id ||
+              (rootToken.parentStoreId && targetBranch.parentStoreId === rootToken.parentStoreId))
+          ) {
+            storeId = targetBranch.id;
+          }
+        }
+        role =
+          tokenData.role === 'owner'
+            ? 'owner'
+            : tokenData.role === 'sprinter'
+              ? 'sprinter'
+              : 'staff';
+        userId = typeof tokenData.userId === 'string' ? tokenData.userId : '';
+      } else {
+        role = 'consumer';
+        if (tokenData && tokenData.role === 'consumer' && typeof tokenData.consumerId === 'string') {
+          const consumer = getConsumerById(tokenData.consumerId);
+          if (consumer) {
+            userId = consumer.userId;
+            if (!phone && consumer.phone) phone = consumer.phone;
+          }
+        }
+        const rawStoreId = Number(req.body?.storeId);
+        if (Number.isInteger(rawStoreId) && rawStoreId > 0) {
+          storeId = rawStoreId;
+        }
+      }
+
+      upsertPushSubscription({
+        endpoint,
+        p256dh,
+        auth,
+        role,
+        storeId,
+        userId,
+        phone,
+        trackedReceipts,
+      });
+
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mendaftarkan notifikasi push.' });
+    }
+  });
+
+  app.post('/api/notifications/unsubscribe', (req, res) => {
+    try {
+      const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+      if (endpoint) {
+        deletePushSubscription(endpoint);
+      }
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal membatalkan langganan notifikasi.' });
+    }
+  });
+
   app.post('/api/owner/login', (req, res) => {
     try {
       const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
@@ -1861,6 +2388,23 @@ async function startServer() {
         confirmedAt: nowIso,
       });
       const updated = buildBillingRecapGroups({ rootStoreId });
+      const devSubs = listPushSubscriptionsForDevelopers();
+      const settledGroup = updated.groups[0];
+      const devShareAmount = settledGroup?.totalDeveloperShare ?? settlement.lastDeveloperShare ?? 0;
+      const trxCount = settledGroup?.totalTransactions ?? settlement.lastOrderCount ?? 0;
+      const storeLabel = settledGroup?.mainStore?.name || mainStore?.name || `Toko #${rootStoreId}`;
+      dispatchWebPushToSubscriptions(devSubs, () => ({
+        title: `Pembayaran Masuk dari ${storeLabel}`,
+        body: `${trxCount} transaksi · Bagian Pengembang Rp ${devShareAmount.toLocaleString('id-ID')} menunggu verifikasi lunas.${ownerNote ? ` Catatan: ${ownerNote}` : ''}`,
+        tag: `duluin-dev-billing-pay-${rootStoreId}-${settlement.confirmedAt || nowIso}`,
+        data: {
+          targetRole: 'developer',
+          tab: 'tagihan',
+          storeId: rootStoreId,
+          url: `/?notifRole=developer&tab=tagihan&storeId=${rootStoreId}`,
+        },
+      }));
+
       res.json({
         ok: true,
         settlement,
@@ -2545,11 +3089,44 @@ async function startServer() {
         return;
       }
 
+      const claimedOrder = result.order;
       broadcastStoreEvent(storeId, 'orders', {
         receiptNumber,
-        status: result.order.status,
-        assignedSprinterName: result.order.assignedSprinterName,
+        status: claimedOrder.status,
+        assignedSprinterName: claimedOrder.assignedSprinterName,
       });
+
+      const consumerSubs = listPushSubscriptionsForConsumerOrder({
+        receiptNumber,
+        whatsappNumber: claimedOrder.whatsappNumber,
+      });
+      dispatchWebPushToSubscriptions(consumerSubs, () => ({
+        title: `Pesanan #${receiptNumber} Sedang Disiapkan`,
+        body: `${sprinterName} sedang menyiapkan barang belanja Anda.`,
+        tag: `duluin-preparing-${receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId,
+          receiptNumber,
+          status: claimedOrder.status,
+          url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
+      const cashierSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'owner']);
+      dispatchWebPushToSubscriptions(cashierSubs, (sub) => ({
+        title: `Sedang Disiapkan #${receiptNumber}`,
+        body: `${sprinterName} mulai menyiapkan pesanan ${claimedOrder.customerName || 'Konsumen'}.`,
+        tag: `duluin-cashier-prep-${storeId}-${receiptNumber}`,
+        data: {
+          targetRole: sub.role,
+          storeId,
+          receiptNumber,
+          status: claimedOrder.status,
+          url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
       res.json({ ok: true, order: result.order });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengambil alih penyiapan orderan.' });
@@ -2644,6 +3221,38 @@ async function startServer() {
         status: 'ready_for_pickup',
         totalAmount: result.order.totalAmount,
       });
+
+      const consumerSubs = listPushSubscriptionsForConsumerOrder({
+        receiptNumber,
+        whatsappNumber: result.order.whatsappNumber,
+      });
+      dispatchWebPushToSubscriptions(consumerSubs, () => ({
+        title: `Pesanan #${receiptNumber} Siap Diambil!`,
+        body: 'Silakan menuju Jalur Prioritas Duluin di kasir toko untuk pengambilan.',
+        tag: `duluin-ready-${receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId,
+          receiptNumber,
+          status: 'ready_for_pickup',
+          url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
+      const cashierSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'owner']);
+      dispatchWebPushToSubscriptions(cashierSubs, (sub) => ({
+        title: `Siap Kasir #${receiptNumber}`,
+        body: `Sprinter selesai menyiapkan orderan ${result.order?.customerName || 'Konsumen'}.`,
+        tag: `duluin-cashier-ready-${storeId}-${receiptNumber}`,
+        data: {
+          targetRole: sub.role,
+          storeId,
+          receiptNumber,
+          status: 'ready_for_pickup',
+          url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
       res.json({ ok: true, order: result.order });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal menandai order siap diambil.' });
@@ -2793,6 +3402,24 @@ async function startServer() {
         status: 'printed',
         paymentStatus: updated.paymentStatus,
       });
+
+      const consumerSubs = listPushSubscriptionsForConsumerOrder({
+        receiptNumber,
+        whatsappNumber: updated.whatsappNumber,
+      });
+      dispatchWebPushToSubscriptions(consumerSubs, () => ({
+        title: `Pesanan #${receiptNumber} Selesai Diambil`,
+        body: 'Terima kasih telah berbelanja lewat Jalur Prioritas Duluin!',
+        tag: `duluin-printed-${receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId,
+          receiptNumber,
+          status: 'printed',
+          url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+        },
+      }));
+
       res.json({ ok: true, order: updated });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal memperbarui status cetak order.' });

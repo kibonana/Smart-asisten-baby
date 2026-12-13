@@ -31,9 +31,21 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useI18n } from './i18n/I18nContext';
 import { safeParseJsonResponse } from './services/apiClient';
 import {
-  clearConsumerSession,
+  clearAllSavedSessions,
   getSavedConsumerSession,
+  getSavedDevSession,
+  getSavedStoreSession,
+  validatePersistedSession,
 } from './services/authService';
+import {
+  clearNotificationDeepLinkFromUrl,
+  parseNotificationDeepLinkFromLocation,
+  subscribeNotificationDeepLinks,
+  syncPushSubscriptionWithServer,
+  triggerSystemNotification,
+  unsubscribeCurrentPushDevice,
+  type DuluinNotificationDeepLink,
+} from './services/notificationService';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
 import {
@@ -54,12 +66,16 @@ import {
   revokeDeviceMediaUrls,
   saveDeviceCustomBackground,
 } from './storage/deviceStoreDb';
-import { saveTrackedConsumerReceipt } from './storage/consumerTracker';
+import {
+  getTrackedConsumerReceipts,
+  saveTrackedConsumerReceipt,
+} from './storage/consumerTracker';
 import type {
   AdVideoRecord,
   CartItem,
   ConsumerAccount,
   CustomerOrderInfo,
+  DevTab,
   HomeAdsPayload,
   ProductRecord,
   SalesOrderRecord,
@@ -127,30 +143,65 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const [barcodeStoreId] = useState<number | null>(() => getBarcodeStoreIdFromUrl());
   const isBarcodeConsumerMode = barcodeStoreId !== null;
-  const savedConsumerOnBoot = useMemo(() => getSavedConsumerSession(), []);
+  const savedStoreOnBoot = useMemo(() => getSavedStoreSession(), []);
+  const savedConsumerOnBoot = useMemo(
+    () => (savedStoreOnBoot ? null : getSavedConsumerSession()),
+    [savedStoreOnBoot]
+  );
+  const savedDevOnBoot = useMemo(
+    () => (savedStoreOnBoot || savedConsumerOnBoot ? null : getSavedDevSession()),
+    [savedStoreOnBoot, savedConsumerOnBoot]
+  );
 
   const [consumerAccount, setConsumerAccount] = useState<ConsumerAccount | null>(() =>
-    barcodeStoreId === null && savedConsumerOnBoot ? savedConsumerOnBoot.consumer : null
+    barcodeStoreId === null && !savedStoreOnBoot && savedConsumerOnBoot
+      ? savedConsumerOnBoot.consumer
+      : null
   );
 
   const [view, setView] = useState<AppView>(() => {
     if (barcodeStoreId !== null) return 'landing';
+    if (savedStoreOnBoot) return 'staff';
     if (savedConsumerOnBoot) return 'consumer_stores';
+    if (savedDevOnBoot) return 'developer';
     return 'login';
   });
 
-  const [selectedStore, setSelectedStore] = useState<StorePublicInfo | null>(null);
-  const [initialDevToken, setInitialDevToken] = useState<string | null>(null);
+  const [selectedStore, setSelectedStore] = useState<StorePublicInfo | null>(() =>
+    barcodeStoreId === null && savedStoreOnBoot ? normalizeStoreEntity(savedStoreOnBoot.store) : null
+  );
+  const [initialDevToken, setInitialDevToken] = useState<string | null>(() =>
+    barcodeStoreId === null && savedDevOnBoot ? savedDevOnBoot.token : null
+  );
   const [initialStaffAuth, setInitialStaffAuth] = useState<{
     store: StorePublicInfo;
     role: 'staff' | 'sprinter' | 'owner';
     token: string;
     staffAccount?: StoreStaffAccount;
-  } | null>(null);
+  } | null>(() =>
+    barcodeStoreId === null && savedStoreOnBoot
+      ? {
+          store: normalizeStoreEntity(savedStoreOnBoot.store),
+          role: savedStoreOnBoot.role,
+          token: savedStoreOnBoot.token,
+          staffAccount: savedStoreOnBoot.staffAccount,
+        }
+      : null
+  );
   const [initialOwnerAuth, setInitialOwnerAuth] = useState<{
     store: StorePublicInfo;
     token: string;
-  } | null>(null);
+  } | null>(() =>
+    barcodeStoreId === null && savedStoreOnBoot?.ownerToken
+      ? {
+          store: normalizeStoreEntity(savedStoreOnBoot.store),
+          token: savedStoreOnBoot.ownerToken,
+        }
+      : null
+  );
+  const [pendingDeepLink, setPendingDeepLink] = useState<DuluinNotificationDeepLink | null>(() =>
+    parseNotificationDeepLinkFromLocation()
+  );
 
   const [loginNotice, setLoginNotice] = useState('');
   const [barcodeBootLoading, setBarcodeBootLoading] = useState<boolean>(isBarcodeConsumerMode);
@@ -159,7 +210,14 @@ export default function App() {
   const [homeAds, setHomeAds] = useState<HomeAdsPayload>(EMPTY_HOME_ADS);
   const [sessionId, setSessionId] = useState<string>(() => createSessionId());
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
-  const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(null);
+  const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(() =>
+    barcodeStoreId === null && !savedStoreOnBoot && savedConsumerOnBoot
+      ? {
+          customerName: savedConsumerOnBoot.consumer.name,
+          whatsappNumber: savedConsumerOnBoot.consumer.phone,
+        }
+      : null
+  );
   const [lastSubmittedOrder, setLastSubmittedOrder] = useState<SalesOrderRecord | null>(null);
   const [alreadyRated, setAlreadyRated] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
@@ -651,10 +709,30 @@ export default function App() {
       if (targetStoreId) {
         dispatchLocalStoreSync('orders', targetStoreId, order.receiptNumber);
       }
+      const savedCons = getSavedConsumerSession();
+      void syncPushSubscriptionWithServer({
+        role: 'consumer',
+        token: savedCons?.token,
+        storeId: targetStoreId,
+        phone: consumerAccount?.phone || order.whatsappNumber,
+        trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
+      });
+      void triggerSystemNotification({
+        dedupeKey: `consumer-${order.receiptNumber}-incoming`,
+        title: `Pesanan Dikonfirmasi #${order.receiptNumber}`,
+        body: `${selectedStore?.name || 'Toko'} menerima pesanan Anda (${order.items.length} item).`,
+        tag: `duluin-confirmed-${order.receiptNumber}`,
+        data: {
+          targetRole: 'consumer',
+          storeId: targetStoreId,
+          receiptNumber: order.receiptNumber,
+          status: 'incoming',
+        },
+      });
       setPostOrderWaitSec(5);
       setView('post_order_wait');
     },
-    [alreadyRated, selectedStore?.id, selectedStore?.name]
+    [alreadyRated, consumerAccount?.phone, selectedStore?.id, selectedStore?.name]
   );
 
   const openConsumerMenuWithAd = useCallback(() => {
@@ -748,21 +826,168 @@ export default function App() {
     }
   }, [isBarcodeConsumerMode, view, consumerAccount, selectedStore]);
 
-  const handleLogoutToLogin = () => {
-    consumerEntryAdPlayedRef.current = false;
-    adInterstitialRef.current = null;
-    setAdInterstitial(null);
-    clearConsumerSession();
-    setConsumerAccount(null);
-    setCartItems([]);
-    setCustomerOrderInfo(null);
-    setInitialDevToken(null);
-    setInitialStaffAuth(null);
-    setInitialOwnerAuth(null);
-    setSelectedStore(null);
-    setCustomBackgroundUrl('');
-    setView('login');
-  };
+  const handleLogoutToLogin = useCallback(
+    (noticeText = '') => {
+      consumerEntryAdPlayedRef.current = false;
+      adInterstitialRef.current = null;
+      setAdInterstitial(null);
+      void unsubscribeCurrentPushDevice();
+      clearAllSavedSessions();
+      setConsumerAccount(null);
+      setCartItems([]);
+      setCustomerOrderInfo(null);
+      setInitialDevToken(null);
+      setInitialStaffAuth(null);
+      setInitialOwnerAuth(null);
+      setSelectedStore(null);
+      setCustomBackgroundUrl('');
+      setPendingDeepLink(null);
+      setLoginNotice(noticeText);
+      setView('login');
+    },
+    []
+  );
+
+  // Silent session validation & refresh on boot, online reconnect, and app foreground return
+  useEffect(() => {
+    if (isBarcodeConsumerMode) return;
+    let active = true;
+
+    const runSessionCheck = async () => {
+      const storedStore = getSavedStoreSession();
+      const storedConsumer = storedStore ? null : getSavedConsumerSession();
+      const storedDev = storedStore || storedConsumer ? null : getSavedDevSession();
+      if (!storedStore && !storedConsumer && !storedDev) return;
+
+      const result = await validatePersistedSession({
+        kind: storedStore ? 'store' : storedConsumer ? 'consumer' : 'developer',
+        isOnline,
+      });
+      if (!active) return;
+
+      if (result.status === 'invalid') {
+        handleLogoutToLogin(result.message);
+        return;
+      }
+
+      if (result.status === 'valid') {
+        if (result.storeSession) {
+          const normalized = normalizeStoreEntity(result.storeSession.store);
+          await dataRepository.bindActiveStore(normalized, { seedFromServerIfEmpty: false });
+          if (!active) return;
+          setSelectedStore(normalized);
+          setInitialStaffAuth({
+            store: normalized,
+            role: result.storeSession.role,
+            token: result.storeSession.token,
+            staffAccount: result.storeSession.staffAccount,
+          });
+          setInitialOwnerAuth(
+            result.storeSession.ownerToken
+              ? { store: normalized, token: result.storeSession.ownerToken }
+              : null
+          );
+          void syncPushSubscriptionWithServer({
+            role: result.storeSession.role,
+            token: result.storeSession.token,
+            storeId: normalized.id,
+          });
+        } else if (result.consumerSession) {
+          setConsumerAccount(result.consumerSession.consumer);
+          void syncPushSubscriptionWithServer({
+            role: 'consumer',
+            token: result.consumerSession.token,
+            phone: result.consumerSession.consumer.phone,
+            trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
+          });
+        } else if (result.devSession) {
+          setInitialDevToken(result.devSession.token);
+          void syncPushSubscriptionWithServer({
+            role: 'developer',
+            token: result.devSession.token,
+          });
+        }
+      }
+    };
+
+    void runSessionCheck();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runSessionCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [handleLogoutToLogin, isBarcodeConsumerMode, isOnline]);
+
+  // Listen to Service Worker notification clicks (foreground & background -> deep link)
+  useEffect(() => {
+    clearNotificationDeepLinkFromUrl();
+    return subscribeNotificationDeepLinks((payload) => {
+      setPendingDeepLink(payload);
+    });
+  }, []);
+
+  // Apply notification click deep link cleanly to current authenticated role
+  useEffect(() => {
+    if (!pendingDeepLink) return;
+
+    if (isBarcodeConsumerMode) {
+      setView('landing');
+      return;
+    }
+
+    const storedStore = getSavedStoreSession();
+    const storedConsumer = getSavedConsumerSession();
+    const storedDev = getSavedDevSession();
+
+    if (
+      pendingDeepLink.targetRole === 'developer' &&
+      (storedDev || initialDevToken || view === 'developer')
+    ) {
+      setView('developer');
+      return;
+    }
+
+    if (
+      (pendingDeepLink.targetRole === 'staff' ||
+        pendingDeepLink.targetRole === 'sprinter' ||
+        pendingDeepLink.targetRole === 'owner') &&
+      (storedStore || view === 'staff')
+    ) {
+      setView('staff');
+      return;
+    }
+
+    if (pendingDeepLink.targetRole === 'consumer' && (consumerAccount || storedConsumer)) {
+      if (
+        pendingDeepLink.storeId &&
+        selectedStore &&
+        selectedStore.id === pendingDeepLink.storeId &&
+        view === 'landing'
+      ) {
+        return;
+      }
+      setView('consumer_stores');
+      return;
+    }
+
+    // Clear unactionable deep link if user is logged out
+    if (
+      !storedStore &&
+      !storedConsumer &&
+      !storedDev &&
+      !consumerAccount &&
+      !initialDevToken &&
+      view === 'login'
+    ) {
+      setPendingDeepLink(null);
+    }
+  }, [consumerAccount, initialDevToken, isBarcodeConsumerMode, pendingDeepLink, selectedStore, view]);
 
   const showTopHeader =
     view !== 'login' && view !== 'consumer_stores' && view !== 'staff';
@@ -853,7 +1078,7 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={handleLogoutToLogin}
+                    onClick={() => handleLogoutToLogin()}
                     className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs sm:text-sm font-bold text-[#475569] bg-rose-50/70 border border-rose-200/70 hover:text-rose-700 hover:bg-rose-100/80 transition-colors whitespace-nowrap cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-full"
                     title="Keluar ke Menu Awal"
                     aria-label="Keluar"
@@ -897,6 +1122,13 @@ export default function App() {
               });
               setLoginNotice('');
               setView('consumer_stores');
+              const savedCons = getSavedConsumerSession();
+              void syncPushSubscriptionWithServer({
+                role: 'consumer',
+                token: savedCons?.token,
+                phone: consumer.phone,
+                trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
+              });
             }}
             onStoreLoginSuccess={async (store, role, token, staffAccount) => {
               const normalizedStore = normalizeStoreEntity(store);
@@ -914,13 +1146,24 @@ export default function App() {
                 role === 'owner' && token ? { store: normalizedStore, token } : null
               );
               setView('staff');
+              void syncPushSubscriptionWithServer({
+                role,
+                token,
+                storeId: normalizedStore.id,
+              });
             }}
             onDeveloperLoginSuccess={(token) => {
               setConsumerAccount(null);
+              setSelectedStore(null);
               setInitialDevToken(token);
               setInitialStaffAuth(null);
               setInitialOwnerAuth(null);
+              setLoginNotice('');
               setView('developer');
+              void syncPushSubscriptionWithServer({
+                role: 'developer',
+                token,
+              });
             }}
           />
         )}
@@ -929,10 +1172,12 @@ export default function App() {
           <ConsumerStoreSelectorView
             consumer={consumerAccount}
             isOnline={isOnline}
+            focusReceiptNumber={pendingDeepLink?.receiptNumber}
             onSelectStore={(store) => {
+              setPendingDeepLink(null);
               void handleSelectConsumerStore(store);
             }}
-            onLogout={handleLogoutToLogin}
+            onLogout={() => handleLogoutToLogin()}
           />
         )}
 
@@ -1125,15 +1370,17 @@ export default function App() {
             selectedStore={selectedStore}
             initialStaffAuth={initialStaffAuth}
             initialOwnerAuth={initialOwnerAuth}
+            focusReceiptNumber={pendingDeepLink?.receiptNumber}
+            onFocusReceiptConsumed={() => setPendingDeepLink(null)}
             onClearInitialAuth={() => {
               setInitialStaffAuth(null);
               setInitialOwnerAuth(null);
             }}
             onBackHome={() => {
-              setInitialStaffAuth(null);
-              setInitialOwnerAuth(null);
-              if (selectedStore) setView('landing');
-              else setView('login');
+              handleLogoutToLogin();
+            }}
+            onLogoutToLogin={(msg) => {
+              handleLogoutToLogin(msg || '');
             }}
             onStoreAuthenticated={(store) => {
               setSelectedStore(store);
@@ -1149,6 +1396,20 @@ export default function App() {
         {view === 'developer' && !isBarcodeConsumerMode && (
           <DeveloperPortalView
             initialDevToken={initialDevToken}
+            focusTab={
+              pendingDeepLink?.targetRole === 'developer' &&
+              (pendingDeepLink.tab === 'pelanggan' ||
+                pendingDeepLink.tab === 'tagihan' ||
+                pendingDeepLink.tab === 'kategori' ||
+                pendingDeepLink.tab === 'iklan' ||
+                pendingDeepLink.tab === 'hapus')
+                ? (pendingDeepLink.tab as DevTab)
+                : null
+            }
+            focusStoreId={
+              pendingDeepLink?.targetRole === 'developer' ? pendingDeepLink.storeId || null : null
+            }
+            onFocusConsumed={() => setPendingDeepLink(null)}
             isOnline={isOnline}
             onBackHome={() => {
               if (selectedStore) setView('landing');
@@ -1156,8 +1417,7 @@ export default function App() {
               else setView('login');
             }}
             onLogoutDeveloper={() => {
-              setInitialDevToken(null);
-              setView('login');
+              handleLogoutToLogin();
             }}
             onStoresChanged={async (newlyRegisteredStore) => {
               if (newlyRegisteredStore) {

@@ -25,6 +25,10 @@ import {
   markReadyNotificationSeen,
   playConsumerReadyChime,
 } from '../storage/consumerTracker';
+import {
+  syncPushSubscriptionWithServer,
+  triggerSystemNotification,
+} from '../services/notificationService';
 import type { SalesOrderRecord, StorePublicInfo } from '../types';
 import {
   STORE_SYNC_WINDOW_EVENT,
@@ -67,6 +71,8 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
   const [cancellingReceipt, setCancellingReceipt] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [readyBanners, setReadyBanners] = useState<SalesOrderRecord[]>([]);
+  const prevStatusMapRef = React.useRef<Map<string, string>>(new Map());
+  const statusHydratedRef = React.useRef(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -172,23 +178,116 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
     };
   }, [loadTrackedOrders, orders, storeId, trackedReceiptsMeta]);
 
-  // Trigger prominent ready notification + chime once per order entering ready_for_pickup
+  // Trigger prominent ready notification + chime & OS system notification on order status changes
   useEffect(() => {
+    if (orders.length === 0) return;
+
+    void syncPushSubscriptionWithServer({
+      role: 'consumer',
+      storeId,
+      phone: whatsappNumber,
+      trackedReceipts: orders.map((o) => o.receiptNumber),
+    });
+
     const newlyReady = orders.filter(
       (ord) => ord.status === 'ready_for_pickup' && !hasSeenReadyNotification(ord.receiptNumber)
     );
-    if (newlyReady.length === 0) return;
-
-    for (const ord of newlyReady) {
-      markReadyNotificationSeen(ord.receiptNumber);
+    if (newlyReady.length > 0) {
+      for (const ord of newlyReady) {
+        markReadyNotificationSeen(ord.receiptNumber);
+        const sName = resolveOrderStoreName(ord);
+        void triggerSystemNotification({
+          dedupeKey: `consumer-${ord.receiptNumber}-ready_for_pickup`,
+          title: `Pesanan #${ord.receiptNumber} Siap Diambil!`,
+          body: `Belanjaan Anda di ${sName} sudah siap di Jalur Prioritas Duluin.`,
+          tag: `duluin-ready-${ord.receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId: ord.storeId,
+            receiptNumber: ord.receiptNumber,
+            status: 'ready_for_pickup',
+          },
+        });
+      }
+      playConsumerReadyChime();
+      setReadyBanners((prev) => {
+        const existingIds = new Set(prev.map((p) => p.receiptNumber));
+        const added = newlyReady.filter((n) => !existingIds.has(n.receiptNumber));
+        return added.length > 0 ? [...added, ...prev] : prev;
+      });
     }
-    playConsumerReadyChime();
-    setReadyBanners((prev) => {
-      const existingIds = new Set(prev.map((p) => p.receiptNumber));
-      const added = newlyReady.filter((n) => !existingIds.has(n.receiptNumber));
-      return added.length > 0 ? [...added, ...prev] : prev;
-    });
-  }, [orders]);
+
+    const map = prevStatusMapRef.current;
+    if (!statusHydratedRef.current) {
+      for (const ord of orders) {
+        map.set(ord.receiptNumber, ord.status || 'incoming');
+      }
+      statusHydratedRef.current = true;
+      return;
+    }
+
+    for (const ord of orders) {
+      const currStatus = ord.status || 'incoming';
+      const prevStatus = map.get(ord.receiptNumber);
+      if (prevStatus === currStatus) continue;
+      map.set(ord.receiptNumber, currStatus);
+
+      const sName = resolveOrderStoreName(ord);
+      if (currStatus === 'incoming' && !prevStatus) {
+        void triggerSystemNotification({
+          dedupeKey: `consumer-${ord.receiptNumber}-incoming`,
+          title: `Pesanan Dikonfirmasi #${ord.receiptNumber}`,
+          body: `${sName} telah menerima pesanan Anda (${ord.items.length} item · ${formatRupiah(Number(ord.totalAmount) || 0)}).`,
+          tag: `duluin-confirmed-${ord.receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId: ord.storeId,
+            receiptNumber: ord.receiptNumber,
+            status: 'incoming',
+          },
+        });
+      } else if (currStatus === 'preparing') {
+        void triggerSystemNotification({
+          dedupeKey: `consumer-${ord.receiptNumber}-preparing`,
+          title: `Pesanan #${ord.receiptNumber} Sedang Disiapkan`,
+          body: `${ord.assignedSprinterName || 'Petugas toko'} di ${sName} sedang menyiapkan barang belanja Anda.`,
+          tag: `duluin-preparing-${ord.receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId: ord.storeId,
+            receiptNumber: ord.receiptNumber,
+            status: 'preparing',
+          },
+        });
+      } else if (currStatus === 'printed') {
+        void triggerSystemNotification({
+          dedupeKey: `consumer-${ord.receiptNumber}-printed`,
+          title: `Pesanan #${ord.receiptNumber} Selesai Diambil`,
+          body: `Terima kasih telah berbelanja di ${sName} melalui Jalur Prioritas Duluin.`,
+          tag: `duluin-printed-${ord.receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId: ord.storeId,
+            receiptNumber: ord.receiptNumber,
+            status: 'printed',
+          },
+        });
+      } else if (currStatus === 'cancelled') {
+        void triggerSystemNotification({
+          dedupeKey: `consumer-${ord.receiptNumber}-cancelled`,
+          title: `Orderan #${ord.receiptNumber} Dibatalkan`,
+          body: `Pesanan di ${sName} telah dibatalkan.`,
+          tag: `duluin-cancelled-${ord.receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId: ord.storeId,
+            receiptNumber: ord.receiptNumber,
+            status: 'cancelled',
+          },
+        });
+      }
+    }
+  }, [orders, storeId, whatsappNumber]);
 
   const resolveOrderStoreName = (ord: SalesOrderRecord): string => {
     if (storeId && ord.storeId === storeId && storeName) return storeName;
@@ -331,10 +430,16 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
           const isConfirmingThis = confirmCancelReceipt === order.receiptNumber;
           const isCancellingThis = cancellingReceipt === order.receiptNumber;
 
+          const isFocused = Boolean(
+            focusReceiptNumber && order.receiptNumber === focusReceiptNumber
+          );
+
           return (
             <article
               key={order.receiptNumber}
               className={`rounded-2xl border p-4 shadow-xs space-y-3 transition-all ${
+                isFocused ? 'ring-2 ring-sky-400 ' : ''
+              }${
                 isReady
                   ? 'bg-gradient-to-br from-[#ECFDF5] via-white to-[#E0F2FE]/60 border-emerald-400'
                   : isCancelled

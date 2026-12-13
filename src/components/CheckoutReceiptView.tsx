@@ -49,6 +49,7 @@ import {
   type StoreSyncEvent,
 } from '../utils/storeSync';
 import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { ProductVisual } from './ProductVisual';
 
 const CHECKOUT_COPY: Record<
@@ -1016,7 +1017,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             </div>
           </div>
 
-          <div className="text-left">
+          <div className="text-left space-y-3">
+            <NotificationPermissionBanner
+              role="consumer"
+              storeId={store.id}
+              phone={cashSubmittedOrder.whatsappNumber}
+              trackedReceipts={[cashSubmittedOrder.receiptNumber]}
+              compact
+            />
             <ConsumerOrderTrackerSection
               storeId={store.id}
               storeName={store.name}
@@ -1192,6 +1200,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   </h1>
                   <p className="text-xs sm:text-sm text-[#475569]">{copy.onlineWaitingDesc}</p>
                 </div>
+
+                <NotificationPermissionBanner
+                  role="consumer"
+                  storeId={store.id}
+                  phone={onlineWaitingOrder.whatsappNumber}
+                  trackedReceipts={[onlineWaitingOrder.receiptNumber]}
+                  compact
+                />
 
                 {/* Amount & Ref Summary */}
                 <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-2.5">
