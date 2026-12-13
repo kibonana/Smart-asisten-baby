@@ -45,7 +45,7 @@ export type UnifiedLoginResult =
       token: string;
     }
   | {
-      role: 'staff' | 'owner';
+      role: 'staff' | 'sprinter' | 'owner';
       store: StorePublicInfo;
       staffAccount?: StoreStaffAccount;
       token: string;
@@ -57,7 +57,7 @@ export type UnifiedLoginResult =
     };
 
 export interface StaffPortalLoginResult {
-  role: 'staff' | 'owner';
+  role: 'staff' | 'sprinter' | 'owner';
   store: StorePublicInfo;
   staffAccount?: StoreStaffAccount;
   staffToken: string;
@@ -65,7 +65,7 @@ export interface StaffPortalLoginResult {
 }
 
 interface BackendAuthResponse {
-  role?: 'developer' | 'staff' | 'owner' | 'consumer';
+  role?: 'developer' | 'staff' | 'sprinter' | 'owner' | 'consumer';
   token?: string;
   store?: StorePublicInfo;
   staffAccount?: StoreStaffAccount;
@@ -167,15 +167,17 @@ export function toFriendlyAuthError(
 
 async function syncStoreCloudAfterLogin(
   store: StorePublicInfo,
-  role: 'staff' | 'owner',
+  role: 'staff' | 'sprinter' | 'owner',
   cleanUserId: string,
   rawPassword: string
 ): Promise<void> {
   if (!isFirebaseConfigured) return;
   await upsertStoreInFirestore(store).catch(() => {});
-  await ensureCredentialVerifierSyncedInFirestore(store, role, cleanUserId, rawPassword).catch(
-    () => {}
-  );
+  if (role === 'staff' || role === 'owner') {
+    await ensureCredentialVerifierSyncedInFirestore(store, role, cleanUserId, rawPassword).catch(
+      () => {}
+    );
+  }
   const fsProducts = await fetchStoreProductsFromFirestore(store.id).catch(() => []);
   if (fsProducts.length > 0) {
     await dataRepository.syncProductsSnapshot(store.id, fsProducts).catch(() => {});
@@ -421,6 +423,8 @@ export async function authenticateUnifiedLogin(params: {
           resolvedToken = String(serverSyncRes.data.token);
         }
 
+        const resolvedRole: 'staff' | 'sprinter' =
+          staffAccMatch.staffAccount.role === 'sprinter' ? 'sprinter' : 'staff';
         const boundStore = await dataRepository.bindActiveStore(staffAccMatch.store, {
           seedFromServerIfEmpty: false,
         });
@@ -430,11 +434,13 @@ export async function authenticateUnifiedLogin(params: {
         }
         await saveOfflineStoreVerifier(
           { ...boundStore, userId: staffAccMatch.staffAccount.userId },
-          rawPassword
+          rawPassword,
+          staffAccMatch.staffAccount.userId,
+          { staffRole: resolvedRole, staffAccount: staffAccMatch.staffAccount }
         ).catch(() => {});
 
         return {
-          role: 'staff',
+          role: resolvedRole,
           store: boundStore,
           staffAccount: staffAccMatch.staffAccount,
           token: resolvedToken,
@@ -586,19 +592,31 @@ export async function authenticateUnifiedLogin(params: {
         };
       }
 
-      if (res.ok && res.data?.store && (res.data.role === 'staff' || res.data.role === 'owner')) {
-        const role = res.data.role;
+      if (
+        res.ok &&
+        res.data?.store &&
+        (res.data.role === 'staff' || res.data.role === 'sprinter' || res.data.role === 'owner')
+      ) {
+        const resolvedRole =
+          res.data.staffAccount?.role === 'sprinter' || res.data.role === 'sprinter'
+            ? 'sprinter'
+            : res.data.role === 'owner'
+              ? 'owner'
+              : 'staff';
         const boundStore = await dataRepository.bindActiveStore(res.data.store, {
           seedFromServerIfEmpty: true,
         });
-        if (role === 'owner') {
+        if (resolvedRole === 'owner') {
           await saveOfflineOwnerVerifier(boundStore, cleanUserId, rawPassword);
         } else {
-          await saveOfflineStoreVerifier(boundStore, rawPassword);
+          await saveOfflineStoreVerifier(boundStore, rawPassword, cleanUserId, {
+            staffRole: resolvedRole,
+            staffAccount: res.data.staffAccount,
+          });
         }
-        await syncStoreCloudAfterLogin(boundStore, role, cleanUserId, rawPassword);
+        await syncStoreCloudAfterLogin(boundStore, resolvedRole, cleanUserId, rawPassword);
         return {
-          role,
+          role: resolvedRole,
           store: boundStore,
           staffAccount: res.data.staffAccount,
           token: String(res.data.token || ''),
@@ -614,9 +632,14 @@ export async function authenticateUnifiedLogin(params: {
   // 3. Offline Device Fallback
   const offlineStaff = await verifyOfflineStoreLogin(cleanUserId, rawPassword);
   if (offlineStaff.ok && offlineStaff.store) {
+    const offlineRole: 'staff' | 'sprinter' =
+      offlineStaff.staffRole === 'sprinter' || offlineStaff.staffAccount?.role === 'sprinter'
+        ? 'sprinter'
+        : 'staff';
     return {
-      role: 'staff',
+      role: offlineRole,
       store: offlineStaff.store,
+      staffAccount: offlineStaff.staffAccount,
       token: 'offline-staff',
     };
   }
@@ -686,6 +709,7 @@ export async function authenticateStaffPortalLogin(params: {
   if (params.isOnline) {
     const staffRes = await safeFetchJson<{
       token?: string;
+      role?: 'staff' | 'sprinter';
       store?: StorePublicInfo;
       staffAccount?: StoreStaffAccount;
       error?: string;
@@ -698,11 +722,20 @@ export async function authenticateStaffPortalLogin(params: {
     if (staffRes.backendAvailable) {
       backendAvailable = true;
       if (staffRes.ok && staffRes.data?.store) {
+        const resolvedRole: 'staff' | 'sprinter' =
+          staffRes.data.role === 'sprinter' || staffRes.data.staffAccount?.role === 'sprinter'
+            ? 'sprinter'
+            : 'staff';
         const boundStore = await dataRepository.bindActiveStore(staffRes.data.store);
-        await dataRepository.saveOfflineStoreVerifier(boundStore, passwordInput);
-        await syncStoreCloudAfterLogin(boundStore, 'staff', cleanUid, passwordInput);
+        await dataRepository.saveOfflineStoreVerifier(
+          boundStore,
+          passwordInput,
+          cleanUid,
+          { staffRole: resolvedRole, staffAccount: staffRes.data.staffAccount }
+        );
+        await syncStoreCloudAfterLogin(boundStore, resolvedRole, cleanUid, passwordInput);
         return {
-          role: 'staff',
+          role: resolvedRole,
           store: boundStore,
           staffAccount: staffRes.data.staffAccount,
           staffToken: String(staffRes.data.token || ''),
@@ -750,6 +783,8 @@ export async function authenticateStaffPortalLogin(params: {
         if (!staffAccMatch.store || !staffAccMatch.store.isActive) {
           throw new Error(staffAccMatch.store?.blockReason || 'Toko sedang tidak aktif.');
         }
+        const resolvedRole: 'staff' | 'sprinter' =
+          staffAccMatch.staffAccount.role === 'sprinter' ? 'sprinter' : 'staff';
         const boundStore = await dataRepository.bindActiveStore(staffAccMatch.store, {
           seedFromServerIfEmpty: false,
         });
@@ -759,10 +794,12 @@ export async function authenticateStaffPortalLogin(params: {
         }
         await dataRepository.saveOfflineStoreVerifier(
           { ...boundStore, userId: staffAccMatch.staffAccount.userId },
-          passwordInput
+          passwordInput,
+          staffAccMatch.staffAccount.userId,
+          { staffRole: resolvedRole, staffAccount: staffAccMatch.staffAccount }
         );
         return {
-          role: 'staff',
+          role: resolvedRole,
           store: boundStore,
           staffAccount: staffAccMatch.staffAccount,
           staffToken: 'offline-staff',
@@ -821,9 +858,14 @@ export async function authenticateStaffPortalLogin(params: {
     const boundOffline = await dataRepository.bindActiveStore(offlineStaff.store, {
       seedFromServerIfEmpty: false,
     });
+    const offlineRole: 'staff' | 'sprinter' =
+      offlineStaff.staffRole === 'sprinter' || offlineStaff.staffAccount?.role === 'sprinter'
+        ? 'sprinter'
+        : 'staff';
     return {
-      role: 'staff',
+      role: offlineRole,
       store: boundOffline,
+      staffAccount: offlineStaff.staffAccount,
       staffToken: 'offline-staff',
       ownerToken: null,
     };

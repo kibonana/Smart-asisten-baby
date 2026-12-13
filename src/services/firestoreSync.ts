@@ -21,7 +21,9 @@ import type {
   CategorySlug,
   ConsumerAccount,
   DiscountType,
+  OrderItemPrepStatus,
   OrderPaymentStatus,
+  OrderStatus,
   PaymentMethodId,
   PriceTier,
   ProductRecord,
@@ -29,6 +31,7 @@ import type {
   SalesOrderRecord,
   SaltedCredentialVerifierPayload,
   ServiceFeeConfig,
+  StaffAccountRole,
   StoreAdminRecord,
   StoreCategoryRecord,
   StorePaymentSettings,
@@ -548,6 +551,24 @@ function normalizePaymentStatusClient(
   return method === 'cash' ? 'waiting_cash' : 'pending_online';
 }
 
+function normalizeOrderStatusClient(raw: unknown): OrderStatus {
+  if (
+    raw === 'incoming' ||
+    raw === 'preparing' ||
+    raw === 'ready_for_pickup' ||
+    raw === 'printed' ||
+    raw === 'cancelled'
+  ) {
+    return raw;
+  }
+  return 'incoming';
+}
+
+function normalizeItemPrepStatusClient(raw: unknown): OrderItemPrepStatus {
+  if (raw === 'ready' || raw === 'empty') return raw;
+  return 'pending';
+}
+
 function serializeOrderForFirestore(
   storeId: number,
   order: SalesOrderRecord
@@ -557,7 +578,16 @@ function serializeOrderForFirestore(
   const cleanItems = (order.items || []).slice(0, 100).map((it) => {
     const qty = Math.max(1, Math.min(999, Math.round(Number(it.quantity) || 1)));
     const unitPrice = Math.max(0, Math.round(Number(it.unitPrice) || 0));
-    const lineTotal = Math.max(0, Math.round(Number(it.lineTotal) || qty * unitPrice));
+    const prepStatus = normalizeItemPrepStatusClient(it.prepStatus);
+    const computedBase = qty * unitPrice;
+    const originalLineTotal = Math.max(
+      0,
+      Math.round(Number(it.originalLineTotal) || (prepStatus === 'empty' ? computedBase : Number(it.lineTotal) || computedBase))
+    );
+    const lineTotal =
+      prepStatus === 'empty'
+        ? 0
+        : Math.max(0, Math.round(Number(it.lineTotal) || originalLineTotal || computedBase));
     return {
       productId: Math.max(0, Math.round(Number(it.productId) || 0)),
       productName: clampString(it.productName, 160) || 'Produk',
@@ -567,6 +597,8 @@ function serializeOrderForFirestore(
       quantity: qty,
       unitPrice,
       lineTotal,
+      originalLineTotal,
+      prepStatus,
     };
   });
 
@@ -574,7 +606,7 @@ function serializeOrderForFirestore(
     throw new Error('Daftar item order tidak boleh kosong.');
   }
 
-  const status = order.status === 'printed' ? 'printed' : 'incoming';
+  const status = normalizeOrderStatusClient(order.status);
   const paymentMethod = normalizePaymentMethodClient(order.paymentMethod);
   const paymentStatus = normalizePaymentStatusClient(order.paymentStatus, paymentMethod);
   const now = new Date().toISOString();
@@ -582,6 +614,15 @@ function serializeOrderForFirestore(
     typeof order.serviceFee === 'number' && Number.isFinite(order.serviceFee)
       ? Math.max(0, Math.round(order.serviceFee))
       : Math.max(0, Math.round(Number(order.priorityFee) || 0));
+  const originalSubtotalAmount = Math.max(
+    0,
+    Math.round(
+      Number(order.originalSubtotalAmount) ||
+        cleanItems.reduce((sum, it) => sum + it.originalLineTotal, 0) ||
+        Number(order.subtotalAmount) ||
+        0
+    )
+  );
 
   const payload: Record<string, unknown> = {
     store_id: sid,
@@ -591,6 +632,7 @@ function serializeOrderForFirestore(
     whatsappNumber: clampString(order.whatsappNumber || '', 40),
     note: clampString(order.note || '', 300),
     subtotalAmount: Math.max(0, Math.round(Number(order.subtotalAmount) || 0)),
+    originalSubtotalAmount,
     priorityFee: resolvedServiceFee,
     serviceFee: resolvedServiceFee,
     ...(typeof order.developerFeeShare === 'number'
@@ -604,6 +646,16 @@ function serializeOrderForFirestore(
     status,
     printedAt: status === 'printed' ? ensureIsoTimestamp(order.printedAt || now) : null,
     printerName: status === 'printed' ? clampString(order.printerName || '', 120) : '',
+    assignedSprinterId: clampString(order.assignedSprinterId || '', 128),
+    assignedSprinterUserId: clampString(order.assignedSprinterUserId || '', 80),
+    assignedSprinterName: clampString(order.assignedSprinterName || '', 120),
+    claimedAt: order.claimedAt ? ensureIsoTimestamp(order.claimedAt) : null,
+    preparingStartedAt: order.preparingStartedAt
+      ? ensureIsoTimestamp(order.preparingStartedAt)
+      : null,
+    readyAt: order.readyAt ? ensureIsoTimestamp(order.readyAt) : null,
+    cancelledAt: order.cancelledAt ? ensureIsoTimestamp(order.cancelledAt) : null,
+    cancelReason: clampString(order.cancelReason || '', 240),
     paymentMethod,
     paymentStatus,
     paymentChannel: clampString(
@@ -633,7 +685,7 @@ function deserializeOrderFromFirestore(
   raw: Record<string, unknown>
 ): SalesOrderRecord {
   const sid = assertValidStoreId(Number(raw.store_id ?? storeId));
-  const status = raw.status === 'printed' ? 'printed' : 'incoming';
+  const status = normalizeOrderStatusClient(raw.status);
   const paymentMethod = normalizePaymentMethodClient(raw.paymentMethod);
   const paymentStatus = normalizePaymentStatusClient(raw.paymentStatus, paymentMethod);
   const priorityFee = Math.max(0, Math.round(Number(raw.priorityFee) || 0));
@@ -643,6 +695,42 @@ function deserializeOrderFromFirestore(
       : priorityFee > 0
         ? priorityFee
         : undefined;
+  const rawItems = Array.isArray(raw.items) ? (raw.items as Record<string, unknown>[]) : [];
+  const items: SalesOrderRecord['items'] = rawItems.map((it) => {
+    const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+    const unitPrice = Math.max(0, Math.round(Number(it.unitPrice) || 0));
+    const prepStatus = normalizeItemPrepStatusClient(it.prepStatus);
+    const computedBase = qty * unitPrice;
+    const originalLineTotal = Math.max(
+      0,
+      Math.round(Number(it.originalLineTotal) || (prepStatus === 'empty' ? computedBase : Number(it.lineTotal) || computedBase))
+    );
+    const lineTotal =
+      prepStatus === 'empty'
+        ? 0
+        : Math.max(0, Math.round(Number(it.lineTotal) || originalLineTotal || computedBase));
+    return {
+      productId: Math.max(0, Math.round(Number(it.productId) || 0)),
+      productName: String(it.productName || 'Produk'),
+      brand: String(it.brand || 'Umum'),
+      variant: typeof it.variant === 'string' ? it.variant : '',
+      categorySlug: String(it.categorySlug || ''),
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+      originalLineTotal,
+      prepStatus,
+    };
+  });
+  const subtotalAmount = Math.max(0, Math.round(Number(raw.subtotalAmount) || 0));
+  const originalSubtotalAmount = Math.max(
+    0,
+    Math.round(
+      Number(raw.originalSubtotalAmount) ||
+        items.reduce((sum, it) => sum + (Number(it.originalLineTotal) || Number(it.lineTotal) || 0), 0) ||
+        subtotalAmount
+    )
+  );
   return {
     storeId: sid,
     store_id: sid,
@@ -651,7 +739,8 @@ function deserializeOrderFromFirestore(
     customerName: String(raw.customerName || ''),
     whatsappNumber: String(raw.whatsappNumber || ''),
     note: String(raw.note || ''),
-    subtotalAmount: Math.max(0, Math.round(Number(raw.subtotalAmount) || 0)),
+    subtotalAmount,
+    originalSubtotalAmount,
     priorityFee,
     ...(serviceFee !== undefined ? { serviceFee } : {}),
     ...(typeof raw.developerFeeShare === 'number'
@@ -665,6 +754,16 @@ function deserializeOrderFromFirestore(
     status,
     printedAt: status === 'printed' && typeof raw.printedAt === 'string' ? raw.printedAt : null,
     printerName: status === 'printed' ? String(raw.printerName || '') : '',
+    assignedSprinterId: typeof raw.assignedSprinterId === 'string' ? raw.assignedSprinterId : '',
+    assignedSprinterUserId:
+      typeof raw.assignedSprinterUserId === 'string' ? raw.assignedSprinterUserId : '',
+    assignedSprinterName:
+      typeof raw.assignedSprinterName === 'string' ? raw.assignedSprinterName : '',
+    claimedAt: typeof raw.claimedAt === 'string' ? raw.claimedAt : null,
+    preparingStartedAt: typeof raw.preparingStartedAt === 'string' ? raw.preparingStartedAt : null,
+    readyAt: typeof raw.readyAt === 'string' ? raw.readyAt : null,
+    cancelledAt: typeof raw.cancelledAt === 'string' ? raw.cancelledAt : null,
+    cancelReason: typeof raw.cancelReason === 'string' ? raw.cancelReason : '',
     paymentMethod,
     paymentStatus,
     paymentChannel: typeof raw.paymentChannel === 'string' ? raw.paymentChannel : '',
@@ -680,7 +779,7 @@ function deserializeOrderFromFirestore(
     paidAt: typeof raw.paidAt === 'string' ? raw.paidAt : null,
     paymentUpdatedAt: typeof raw.paymentUpdatedAt === 'string' ? raw.paymentUpdatedAt : null,
     paymentExpiresAt: typeof raw.paymentExpiresAt === 'string' ? raw.paymentExpiresAt : null,
-    items: Array.isArray(raw.items) ? (raw.items as SalesOrderRecord['items']) : [],
+    items,
     createdAt: ensureIsoTimestamp(raw.createdAt as string),
   };
 }
@@ -1005,6 +1104,7 @@ export function getStaffAccountDocId(storeId: number, userId: string): string {
 }
 
 function deserializeStoreStaffAccount(raw: Record<string, unknown>): StoreStaffAccount {
+  const role: StaffAccountRole = raw.role === 'sprinter' ? 'sprinter' : 'staff';
   return {
     id: String(raw.id || ''),
     storeId: Number(raw.storeId) || 0,
@@ -1013,7 +1113,8 @@ function deserializeStoreStaffAccount(raw: Record<string, unknown>): StoreStaffA
         ? raw.parentStoreId
         : null,
     userId: String(raw.userId || ''),
-    name: String(raw.name || 'Pegawai Toko'),
+    name: String(raw.name || (role === 'sprinter' ? 'Sprinter Toko' : 'Pegawai Toko')),
+    role,
     isActive: raw.isActive !== false,
     createdAt: ensureIsoTimestamp(raw.createdAt as string),
     updatedAt: ensureIsoTimestamp(raw.updatedAt as string),
@@ -1120,13 +1221,16 @@ export async function createStoreStaffAccountInFirestore(input: {
   userId: string;
   password: string;
   name: string;
+  role?: StaffAccountRole;
 }): Promise<StoreStaffAccount> {
   if (!isFirebaseConfigured) {
     throw new Error('Firebase Firestore belum dikonfigurasi.');
   }
   const sid = assertValidStoreId(input.storeId);
   const cleanUserId = clampString(input.userId, 80);
-  const cleanName = clampString(input.name, 120) || 'Pegawai Toko';
+  const resolvedRole: StaffAccountRole = input.role === 'sprinter' ? 'sprinter' : 'staff';
+  const cleanName =
+    clampString(input.name, 120) || (resolvedRole === 'sprinter' ? 'Sprinter Toko' : 'Pegawai Toko');
   const pass = String(input.password || '').trim();
 
   if (cleanUserId.length < 2 || pass.length < 4) {
@@ -1158,6 +1262,7 @@ export async function createStoreStaffAccountInFirestore(input: {
         : null,
     userId: cleanUserId,
     name: cleanName,
+    role: resolvedRole,
     isActive: true,
     salt: verifier.salt,
     hash: verifier.hash,
@@ -1173,6 +1278,24 @@ export async function createStoreStaffAccountInFirestore(input: {
     return deserializeStoreStaffAccount(payload);
   } catch (error) {
     handleOrFallback(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function toggleStoreStaffAccountActiveInFirestore(
+  staffId: string,
+  isActive: boolean
+): Promise<void> {
+  if (!isFirebaseConfigured || !staffId) return;
+  const cleanId = sanitizeId(staffId, 'staff');
+  const path = `store_staff_accounts/${cleanId}`;
+  try {
+    await updateDoc(doc(db, 'store_staff_accounts', cleanId), {
+      isActive: Boolean(isActive),
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
     throw error;
   }
 }
@@ -2265,6 +2388,9 @@ export async function markOrderPrintedInFirestore(
     }
 
     const existingData = snap.data() as Record<string, unknown>;
+    if (existingData.status === 'cancelled') {
+      throw new Error('Orderan ini telah dibatalkan oleh konsumen dan tidak dapat dicetak.');
+    }
     if (existingData.status === 'printed') {
       return;
     }
@@ -2297,6 +2423,243 @@ export async function markOrderPrintedInFirestore(
     await updateDoc(ref, updatePayload);
   } catch (error) {
     handleOrFallback(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchSingleOrderFromFirestore(
+  storeId: number,
+  receiptNumber: string
+): Promise<SalesOrderRecord | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  try {
+    const snap = await getDoc(doc(db, 'stores', String(sid), 'orders', receiptId));
+    if (!snap.exists()) return null;
+    return deserializeOrderFromFirestore(sid, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleOrFallback(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function claimOrderInFirestore(
+  storeId: number,
+  receiptNumber: string,
+  sprinter: { id: string; userId: string; name: string },
+  orderFallback?: SalesOrderRecord | null,
+  storeFallback?: StorePublicInfo | null
+): Promise<SalesOrderRecord | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  const now = new Date().toISOString();
+
+  await ensureStoreDocInFirestore(storeFallback);
+  const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
+  const snap = await getDoc(ref);
+
+  if (!snap.exists()) {
+    if (!orderFallback) return null;
+    const payload = serializeOrderForFirestore(sid, {
+      ...orderFallback,
+      status: 'preparing',
+      assignedSprinterId: sprinter.id,
+      assignedSprinterUserId: sprinter.userId,
+      assignedSprinterName: sprinter.name,
+      claimedAt: now,
+      preparingStartedAt: orderFallback.preparingStartedAt || now,
+    });
+    await setDoc(ref, payload);
+    return deserializeOrderFromFirestore(sid, payload);
+  }
+
+  const existing = deserializeOrderFromFirestore(sid, snap.data() as Record<string, unknown>);
+  if (existing.status === 'cancelled') {
+    throw new Error('Orderan ini sudah dibatalkan oleh konsumen.');
+  }
+  if (existing.status === 'printed') {
+    throw new Error('Orderan ini sudah selesai dan dicetak kasir.');
+  }
+  if (existing.status === 'ready_for_pickup') {
+    throw new Error('Orderan ini sudah ditandai siap diambil.');
+  }
+  if (
+    existing.assignedSprinterId &&
+    existing.assignedSprinterId !== sprinter.id
+  ) {
+    throw new Error(
+      `Orderan ini sedang ditangani oleh ${existing.assignedSprinterName || existing.assignedSprinterUserId || 'Sprinter lain'}.`
+    );
+  }
+
+  const claimedAt = existing.claimedAt || now;
+  const preparingStartedAt = existing.preparingStartedAt || claimedAt;
+  await updateDoc(ref, {
+    status: 'preparing',
+    assignedSprinterId: sprinter.id,
+    assignedSprinterUserId: sprinter.userId,
+    assignedSprinterName: sprinter.name,
+    claimedAt,
+    preparingStartedAt,
+    updatedAt: now,
+  });
+
+  return {
+    ...existing,
+    status: 'preparing',
+    assignedSprinterId: sprinter.id,
+    assignedSprinterUserId: sprinter.userId,
+    assignedSprinterName: sprinter.name,
+    claimedAt,
+    preparingStartedAt,
+  };
+}
+
+export async function updateOrderItemPrepInFirestore(
+  storeId: number,
+  receiptNumber: string,
+  updatedOrder: SalesOrderRecord,
+  storeFallback?: StorePublicInfo | null
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  try {
+    await ensureStoreDocInFirestore(storeFallback);
+    const serialized = serializeOrderForFirestore(sid, updatedOrder);
+    const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, serialized);
+      return;
+    }
+    const existingData = snap.data() as Record<string, unknown>;
+    if (existingData.status === 'cancelled') {
+      throw new Error('Orderan sudah dibatalkan oleh konsumen.');
+    }
+    await updateDoc(ref, {
+      items: serialized.items,
+      subtotalAmount: serialized.subtotalAmount,
+      originalSubtotalAmount: serialized.originalSubtotalAmount,
+      serviceFee: serialized.serviceFee,
+      priorityFee: serialized.priorityFee,
+      ...(serialized.developerFeeShare !== undefined
+        ? { developerFeeShare: serialized.developerFeeShare }
+        : {}),
+      ...(serialized.storeFeeShare !== undefined
+        ? { storeFeeShare: serialized.storeFeeShare }
+        : {}),
+      totalAmount: serialized.totalAmount,
+      status: serialized.status,
+      assignedSprinterId: serialized.assignedSprinterId,
+      assignedSprinterUserId: serialized.assignedSprinterUserId,
+      assignedSprinterName: serialized.assignedSprinterName,
+      claimedAt: serialized.claimedAt,
+      preparingStartedAt: serialized.preparingStartedAt,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    if (error instanceof Error && error.message.includes('dibatalkan')) {
+      throw error;
+    }
+  }
+}
+
+export async function completeOrderReadyInFirestore(
+  storeId: number,
+  receiptNumber: string,
+  updatedOrder: SalesOrderRecord,
+  storeFallback?: StorePublicInfo | null
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  try {
+    await ensureStoreDocInFirestore(storeFallback);
+    const serialized = serializeOrderForFirestore(sid, {
+      ...updatedOrder,
+      status: 'ready_for_pickup',
+      readyAt: updatedOrder.readyAt || new Date().toISOString(),
+    });
+    const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, serialized);
+      return;
+    }
+    const existingData = snap.data() as Record<string, unknown>;
+    if (existingData.status === 'cancelled') {
+      throw new Error('Orderan sudah dibatalkan oleh konsumen.');
+    }
+    await updateDoc(ref, {
+      status: 'ready_for_pickup',
+      readyAt: serialized.readyAt,
+      items: serialized.items,
+      subtotalAmount: serialized.subtotalAmount,
+      originalSubtotalAmount: serialized.originalSubtotalAmount,
+      serviceFee: serialized.serviceFee,
+      priorityFee: serialized.priorityFee,
+      ...(serialized.developerFeeShare !== undefined
+        ? { developerFeeShare: serialized.developerFeeShare }
+        : {}),
+      ...(serialized.storeFeeShare !== undefined
+        ? { storeFeeShare: serialized.storeFeeShare }
+        : {}),
+      totalAmount: serialized.totalAmount,
+      assignedSprinterId: serialized.assignedSprinterId,
+      assignedSprinterUserId: serialized.assignedSprinterUserId,
+      assignedSprinterName: serialized.assignedSprinterName,
+      claimedAt: serialized.claimedAt,
+      preparingStartedAt: serialized.preparingStartedAt,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    if (error instanceof Error && error.message.includes('dibatalkan')) {
+      throw error;
+    }
+  }
+}
+
+export async function cancelOrderInFirestore(
+  storeId: number,
+  receiptNumber: string,
+  reason = 'Dibatalkan oleh konsumen dalam batas waktu 2 menit'
+): Promise<void> {
+  if (!checkFirestoreWritable(storeId)) return;
+  const sid = assertValidStoreId(storeId);
+  const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
+  try {
+    const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const data = snap.data() as Record<string, unknown>;
+    const status = normalizeOrderStatusClient(data.status);
+    if (status === 'cancelled') return;
+    if (status === 'ready_for_pickup' || status === 'printed') {
+      throw new Error('Orderan sudah siap diambil / diproses kasir dan tidak dapat dibatalkan.');
+    }
+    const createdMs = Date.parse(String(data.createdAt || ''));
+    if (!Number.isNaN(createdMs) && Date.now() - createdMs > 120_000) {
+      throw new Error('Batas waktu pembatalan (2 menit) telah berakhir.');
+    }
+    const now = new Date().toISOString();
+    await updateDoc(ref, {
+      status: 'cancelled',
+      cancelledAt: now,
+      cancelReason: clampString(reason, 240),
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    if (error instanceof Error) throw error;
   }
 }
 

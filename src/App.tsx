@@ -11,6 +11,7 @@ import {
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
+import { ConsumerOrderTrackerSection } from './components/ConsumerOrderTrackerSection';
 import { ConsumerStoreSelectorView } from './components/ConsumerStoreSelectorView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { DuluinBackdrop } from './components/DuluinBackdrop';
@@ -53,6 +54,7 @@ import {
   revokeDeviceMediaUrls,
   saveDeviceCustomBackground,
 } from './storage/deviceStoreDb';
+import { saveTrackedConsumerReceipt } from './storage/consumerTracker';
 import type {
   AdVideoRecord,
   CartItem,
@@ -141,7 +143,7 @@ export default function App() {
   const [initialDevToken, setInitialDevToken] = useState<string | null>(null);
   const [initialStaffAuth, setInitialStaffAuth] = useState<{
     store: StorePublicInfo;
-    role: 'staff' | 'owner';
+    role: 'staff' | 'sprinter' | 'owner';
     token: string;
     staffAccount?: StoreStaffAccount;
   } | null>(null);
@@ -158,6 +160,7 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string>(() => createSessionId());
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [customerOrderInfo, setCustomerOrderInfo] = useState<CustomerOrderInfo | null>(null);
+  const [lastSubmittedOrder, setLastSubmittedOrder] = useState<SalesOrderRecord | null>(null);
   const [alreadyRated, setAlreadyRated] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('');
 
@@ -629,6 +632,15 @@ export default function App() {
 
   const handleOrderSubmitted = useCallback(
     (order: SalesOrderRecord) => {
+      const targetStoreId = selectedStore?.id || order.storeId;
+      saveTrackedConsumerReceipt({
+        storeId: targetStoreId,
+        storeName: selectedStore?.name,
+        receiptNumber: order.receiptNumber,
+        whatsappNumber: order.whatsappNumber,
+        createdAt: order.createdAt,
+      });
+      setLastSubmittedOrder(order);
       setCartItems([]);
       setCustomerOrderInfo(null);
       setIsPostOrderRatingFlow(true);
@@ -636,13 +648,13 @@ export default function App() {
         setSessionId(createSessionId());
         setAlreadyRated(false);
       }
-      if (selectedStore?.id) {
-        dispatchLocalStoreSync('orders', selectedStore.id, order.receiptNumber);
+      if (targetStoreId) {
+        dispatchLocalStoreSync('orders', targetStoreId, order.receiptNumber);
       }
       setPostOrderWaitSec(5);
       setView('post_order_wait');
     },
-    [alreadyRated, selectedStore?.id]
+    [alreadyRated, selectedStore?.id, selectedStore?.name]
   );
 
   const openConsumerMenuWithAd = useCallback(() => {
@@ -950,6 +962,8 @@ export default function App() {
             selectedStore={selectedStore}
             homeAds={homeAds}
             isBarcodeConsumerMode={isBarcodeConsumerMode}
+            sessionId={sessionId}
+            whatsappNumber={consumerAccount?.phone || customerOrderInfo?.whatsappNumber}
             onSelectConsumer={openConsumerMenuWithAd}
             onSelectStaff={() => {
               if (!selectedStore || !selectedStore.isActive) return;
@@ -996,8 +1010,8 @@ export default function App() {
         )}
 
         {view === 'post_order_wait' && selectedStore && (
-          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-11 shadow-xl text-center space-y-6">
+          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-14 space-y-5">
+            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-10 shadow-xl text-center space-y-5">
               <DuluinLogoMark className="w-16 h-16 sm:w-20 sm:h-20 mx-auto" />
               <div className="space-y-2.5">
                 <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-bold">
@@ -1024,6 +1038,15 @@ export default function App() {
                 </p>
               </div>
             </section>
+
+            <ConsumerOrderTrackerSection
+              storeId={selectedStore.id}
+              storeName={selectedStore.name}
+              sessionId={sessionId}
+              whatsappNumber={consumerAccount?.phone || lastSubmittedOrder?.whatsappNumber}
+              focusReceiptNumber={lastSubmittedOrder?.receiptNumber}
+              compact={true}
+            />
           </main>
         )}
 
@@ -1040,7 +1063,7 @@ export default function App() {
             }}
             onPostOrderComplete={() => {
               setIsPostOrderRatingFlow(false);
-              setPostOrderDoneSec(4);
+              setPostOrderDoneSec(8);
               setView('post_order_done');
             }}
             onBackToCatalog={() => {
@@ -1052,15 +1075,15 @@ export default function App() {
         )}
 
         {view === 'post_order_done' && selectedStore && (
-          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
-            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-11 shadow-xl text-center space-y-6">
+          <main className="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-14 space-y-5">
+            <section className="animate-pastel-enter rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-10 shadow-xl text-center space-y-5">
               <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-b from-[#E0F2FE] to-[#A7F3D0] border border-sky-200 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-9 h-9 text-[#059669]" />
               </div>
 
-              <div className="space-y-3">
-                <h1 className="font-display text-xl sm:text-3xl font-extrabold text-[#1E293B] leading-snug max-w-lg mx-auto">
-                  Jika orderan sudah siap, nanti akan diinfokan oleh kasir.
+              <div className="space-y-2.5">
+                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#1E293B] leading-snug max-w-lg mx-auto">
+                  Pesanan Anda sedang dipantau real-time dan notifikasi siap diambil akan muncul otomatis.
                 </h1>
                 <p className="text-xs sm:text-sm text-[#475569] tabular-nums">
                   Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
@@ -1076,6 +1099,15 @@ export default function App() {
                 <span>Kembali ke Beranda</span>
               </button>
             </section>
+
+            <ConsumerOrderTrackerSection
+              storeId={selectedStore.id}
+              storeName={selectedStore.name}
+              sessionId={sessionId}
+              whatsappNumber={consumerAccount?.phone || lastSubmittedOrder?.whatsappNumber}
+              focusReceiptNumber={lastSubmittedOrder?.receiptNumber}
+              compact={true}
+            />
           </main>
         )}
 

@@ -22,6 +22,7 @@ import {
   type ExcelProductRow,
   type HomeAdsPayload,
   type OrderHistoryPeriod,
+  type OrderItemPrepStatus,
   type OrderPaymentStatus,
   type OrderStatus,
   type PaymentMethodId,
@@ -31,6 +32,7 @@ import {
   type SalesOrderItemRecord,
   type SalesOrderRecord,
   type ServiceFeeConfig,
+  type StaffAccountRole,
   type StoreAdminRecord,
   type StoreCategoryRecord,
   type StorePaymentSettings,
@@ -276,6 +278,7 @@ export function initDatabase(): void {
       parent_store_id INTEGER,
       user_id TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'staff',
       password_hash TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -333,6 +336,9 @@ export function initDatabase(): void {
     if (!hasColumn('stores', col)) {
       db.exec(`ALTER TABLE stores ADD COLUMN ${col} ${def};`);
     }
+  }
+  if (!hasColumn('store_staff_accounts', 'role')) {
+    db.exec(`ALTER TABLE store_staff_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'staff';`);
   }
 
   db.exec(`DROP INDEX IF EXISTS idx_stores_owner_user_id;`);
@@ -783,12 +789,22 @@ function ensureInventoryAndOrderColumns(): void {
       ['service_fee', `INTEGER NOT NULL DEFAULT ${DEFAULT_SERVICE_FEE_TOTAL}`],
       ['developer_fee_share', `INTEGER NOT NULL DEFAULT ${DEFAULT_DEVELOPER_FEE_SHARE}`],
       ['store_fee_share', `INTEGER NOT NULL DEFAULT ${DEFAULT_STORE_FEE_SHARE}`],
+      ['original_subtotal_amount', `INTEGER NOT NULL DEFAULT 0`],
+      ['assigned_sprinter_id', `TEXT NOT NULL DEFAULT ''`],
+      ['assigned_sprinter_user_id', `TEXT NOT NULL DEFAULT ''`],
+      ['assigned_sprinter_name', `TEXT NOT NULL DEFAULT ''`],
+      ['claimed_at', `TEXT`],
+      ['preparing_started_at', `TEXT`],
+      ['ready_at', `TEXT`],
+      ['cancelled_at', `TEXT`],
+      ['cancel_reason', `TEXT NOT NULL DEFAULT ''`],
     ];
     for (const [col, def] of orderCols) {
       if (!hasColumn('sales_orders', col)) {
         db.exec(`ALTER TABLE sales_orders ADD COLUMN ${col} ${def};`);
       }
     }
+    db.exec(`UPDATE sales_orders SET original_subtotal_amount = subtotal_amount WHERE original_subtotal_amount = 0 AND subtotal_amount > 0;`);
     db.exec(
       `CREATE INDEX IF NOT EXISTS idx_sales_orders_store_status ON sales_orders(store_id, status, created_at);`
     );
@@ -796,8 +812,17 @@ function ensureInventoryAndOrderColumns(): void {
       `CREATE INDEX IF NOT EXISTS idx_sales_orders_payment_ref ON sales_orders(payment_reference);`
     );
   }
-  if (tableExists('sales_order_items') && !hasColumn('sales_order_items', 'variant')) {
-    db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
+  if (tableExists('sales_order_items')) {
+    if (!hasColumn('sales_order_items', 'variant')) {
+      db.exec(`ALTER TABLE sales_order_items ADD COLUMN variant TEXT NOT NULL DEFAULT '';`);
+    }
+    if (!hasColumn('sales_order_items', 'prep_status')) {
+      db.exec(`ALTER TABLE sales_order_items ADD COLUMN prep_status TEXT NOT NULL DEFAULT 'pending';`);
+    }
+    if (!hasColumn('sales_order_items', 'original_line_total')) {
+      db.exec(`ALTER TABLE sales_order_items ADD COLUMN original_line_total INTEGER NOT NULL DEFAULT 0;`);
+      db.exec(`UPDATE sales_order_items SET original_line_total = line_total WHERE original_line_total = 0 AND line_total > 0;`);
+    }
   }
 }
 
@@ -1277,6 +1302,10 @@ export function createBranchStore(
 
 // --- OWNER STAFF ACCOUNT MANAGEMENT ---
 
+function normalizeStaffAccountRole(raw: unknown): StaffAccountRole {
+  return String(raw || '').trim().toLowerCase() === 'sprinter' ? 'sprinter' : 'staff';
+}
+
 function mapStaffAccountRow(row: any): StoreStaffAccount {
   return {
     id: String(row.id),
@@ -1284,6 +1313,7 @@ function mapStaffAccountRow(row: any): StoreStaffAccount {
     parentStoreId: row.parent_store_id ? Number(row.parent_store_id) : null,
     userId: String(row.user_id),
     name: String(row.name || ''),
+    role: normalizeStaffAccountRole(row.role),
     isActive: Boolean(row.is_active),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -1312,6 +1342,7 @@ export function createStoreStaffAccount(
     userId: string;
     password: string;
     name: string;
+    role?: StaffAccountRole;
   }
 ): StoreStaffAccount {
   const branches = listOwnerBranches(ownerStoreId);
@@ -1325,12 +1356,13 @@ export function createStoreStaffAccount(
   const userId = String(input.userId || '').trim();
   const password = String(input.password || '').trim();
   const name = String(input.name || '').trim().slice(0, 120);
+  const role = normalizeStaffAccountRole(input.role);
 
   if (!userId || !password || !name) {
-    throw new Error('Nama pegawai, User ID, dan password wajib diisi.');
+    throw new Error('Nama akun, User ID, dan password wajib diisi.');
   }
   if (password.length < 4) {
-    throw new Error('Password pegawai minimal 4 karakter.');
+    throw new Error('Password akun minimal 4 karakter.');
   }
 
   assertUserIdAvailableAcrossSystem(userId);
@@ -1341,12 +1373,35 @@ export function createStoreStaffAccount(
 
   db.prepare(
     `INSERT INTO store_staff_accounts (
-       id, store_id, parent_store_id, user_id, name, password_hash, is_active, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-  ).run(id, targetStoreId, rootParentId, userId, name, passwordHash, nowIso, nowIso);
+       id, store_id, parent_store_id, user_id, name, role, password_hash, is_active, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+  ).run(id, targetStoreId, rootParentId, userId, name, role, passwordHash, nowIso, nowIso);
 
   const row = db.prepare(`SELECT * FROM store_staff_accounts WHERE id = ?`).get(id);
   return mapStaffAccountRow(row);
+}
+
+export function toggleStoreStaffAccountActive(
+  ownerStoreId: number,
+  staffAccountId: string,
+  isActive: boolean
+): StoreStaffAccount | null {
+  const branches = listOwnerBranches(ownerStoreId);
+  const branchIds = new Set(branches.map((b) => b.id));
+  const row = db
+    .prepare(`SELECT store_id FROM store_staff_accounts WHERE id = ?`)
+    .get(staffAccountId) as { store_id: number } | undefined;
+  if (!row || !branchIds.has(Number(row.store_id))) {
+    return null;
+  }
+  const nowIso = new Date().toISOString();
+  db.prepare(`UPDATE store_staff_accounts SET is_active = ?, updated_at = ? WHERE id = ?`).run(
+    isActive ? 1 : 0,
+    nowIso,
+    staffAccountId
+  );
+  const updated = db.prepare(`SELECT * FROM store_staff_accounts WHERE id = ?`).get(staffAccountId);
+  return updated ? mapStaffAccountRow(updated) : null;
 }
 
 export function deleteStoreStaffAccount(ownerStoreId: number, staffAccountId: string): boolean {
@@ -1379,16 +1434,23 @@ export function verifyStoreStaffLogin(
     return { ok: false, notFound: true, error: 'User ID wajib diisi.' };
   }
 
-  // 1. Check dedicated store_staff_accounts created by Owner
+  // 1. Check dedicated store_staff_accounts created by Owner (Kasir & Sprinter)
   const staffRow = db
     .prepare(`SELECT * FROM store_staff_accounts WHERE LOWER(TRIM(user_id)) = ?`)
     .get(normalizedUser) as any;
   if (staffRow) {
+    const mappedStaff = mapStaffAccountRow(staffRow);
     if (!staffRow.is_active) {
-      return { ok: false, error: 'Akun pegawai ini sedang dinonaktifkan oleh Owner.' };
+      return {
+        ok: false,
+        error:
+          mappedStaff.role === 'sprinter'
+            ? 'Akun Sprinter ini sedang dinonaktifkan oleh Owner.'
+            : 'Akun pegawai ini sedang dinonaktifkan oleh Owner.',
+      };
     }
     if (!verifyPasswordHash(password, staffRow.password_hash)) {
-      return { ok: false, error: 'Password pegawai salah.' };
+      return { ok: false, error: 'Password salah.' };
     }
     const storeRow = db.prepare(`SELECT * FROM stores WHERE id = ?`).get(staffRow.store_id) as any;
     const check = isStoreUsable(storeRow);
@@ -1398,7 +1460,7 @@ export function verifyStoreStaffLogin(
     return {
       ok: true,
       store: mapStorePublic(storeRow),
-      staffAccount: mapStaffAccountRow(staffRow),
+      staffAccount: mappedStaff,
     };
   }
 
@@ -1487,19 +1549,20 @@ export function verifyUniversalLogin(
   contextHint?: 'consumer' | 'store'
 ): {
   ok: boolean;
-  role?: 'staff' | 'owner' | 'consumer';
+  role?: 'staff' | 'sprinter' | 'owner' | 'consumer';
   store?: StorePublicInfo;
   consumer?: ConsumerAccount;
   staffAccount?: StoreStaffAccount;
   notFound?: boolean;
   error?: string;
 } {
-  // Always detect Staff first so Pegawai logging in via either Consumer or Toko routes directly to Pegawai Toko
+  // Always detect Staff / Sprinter first so store workers route directly to their portal
   const staffRes = verifyStoreStaffLogin(userId, password);
   if (staffRes.ok && staffRes.store) {
+    const resolvedRole = staffRes.staffAccount?.role === 'sprinter' ? 'sprinter' : 'staff';
     return {
       ok: true,
-      role: 'staff',
+      role: resolvedRole,
       store: staffRes.store,
       staffAccount: staffRes.staffAccount,
     };
@@ -3207,15 +3270,19 @@ function aggregateBrandSalesServer(orders: SalesOrderRecord[]): {
     }
   >();
 
+  let activeOrdersCount = 0;
   for (const order of orders) {
+    if (order.status === 'cancelled') continue;
+    activeOrdersCount += 1;
     if (order.isPriorityOrder) {
       totalPriorityOrders += 1;
     }
     for (const item of order.items) {
+      if (item.prepStatus === 'empty') continue;
       const brandLabel = (item.brand || '').trim() || 'Tanpa Merek';
       const brandKey = brandLabel.toLowerCase();
       const qty = Math.max(0, Number(item.quantity) || 0);
-      const lineRev = Math.max(0, Number(item.lineTotal) || qty * (Number(item.unitPrice) || 0));
+      const lineRev = Math.max(0, Number(item.lineTotal) ?? qty * (Number(item.unitPrice) || 0));
 
       totalUnitsSold += qty;
       totalRevenue += lineRev;
@@ -3269,7 +3336,7 @@ function aggregateBrandSalesServer(orders: SalesOrderRecord[]): {
   const topBrand = brandSalesReport[0];
   return {
     brandSalesSummary: {
-      totalTransactions: orders.length,
+      totalTransactions: activeOrdersCount,
       totalUnitsSold,
       totalRevenue,
       totalPriorityOrders,
@@ -3289,6 +3356,7 @@ interface RawSalesOrderRow {
   whatsapp_number: string;
   note: string;
   subtotal_amount: number;
+  original_subtotal_amount?: number;
   priority_fee: number;
   service_fee?: number;
   developer_fee_share?: number;
@@ -3298,6 +3366,14 @@ interface RawSalesOrderRow {
   status: string;
   printed_at: string | null;
   printer_name: string;
+  assigned_sprinter_id?: string | null;
+  assigned_sprinter_user_id?: string | null;
+  assigned_sprinter_name?: string | null;
+  claimed_at?: string | null;
+  preparing_started_at?: string | null;
+  ready_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
   payment_method?: string;
   payment_status?: string;
   payment_channel?: string;
@@ -3314,8 +3390,10 @@ interface RawSalesOrderRow {
 }
 
 const SALES_ORDER_SELECT_COLS = `id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-  subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share, total_amount, is_priority_order, status, printed_at,
-  printer_name, payment_method, payment_status, payment_channel, payment_reference,
+  subtotal_amount, original_subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share, total_amount, is_priority_order, status, printed_at,
+  printer_name, assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name,
+  claimed_at, preparing_started_at, ready_at, cancelled_at, cancel_reason,
+  payment_method, payment_status, payment_channel, payment_reference,
   payment_target_summary, qris_payload, payment_verified_source, payment_commit_hash,
   payment_verification_proof, paid_at, payment_updated_at, payment_expires_at, created_at`;
 
@@ -3337,11 +3415,29 @@ function normalizePaymentStatus(raw: unknown, method: PaymentMethodId): OrderPay
   return method === 'cash' ? 'waiting_cash' : 'pending_online';
 }
 
+function normalizeOrderStatus(raw: unknown): OrderStatus {
+  if (
+    raw === 'preparing' ||
+    raw === 'ready_for_pickup' ||
+    raw === 'printed' ||
+    raw === 'cancelled'
+  ) {
+    return raw;
+  }
+  return 'incoming';
+}
+
+function normalizeItemPrepStatus(raw: unknown): OrderItemPrepStatus {
+  if (raw === 'ready' || raw === 'empty') return raw;
+  return 'pending';
+}
+
 function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
   if (orderRows.length === 0) return [];
 
   const itemStmt = db.prepare(
-    `SELECT product_id, product_name, brand, variant, category_slug, quantity, unit_price, line_total
+    `SELECT product_id, product_name, brand, variant, category_slug, quantity, unit_price, line_total,
+            prep_status, original_line_total
      FROM sales_order_items
      WHERE order_id = ?
      ORDER BY id ASC`
@@ -3358,17 +3454,28 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
         quantity: number;
         unit_price: number;
         line_total: number;
+        prep_status?: string;
+        original_line_total?: number;
       }>
-    ).map((it) => ({
-      productId: it.product_id,
-      productName: it.product_name,
-      brand: it.brand,
-      variant: it.variant || '',
-      categorySlug: it.category_slug,
-      quantity: it.quantity,
-      unitPrice: it.unit_price,
-      lineTotal: it.line_total,
-    }));
+    ).map((it) => {
+      const prepStatus = normalizeItemPrepStatus(it.prep_status);
+      const origLine =
+        typeof it.original_line_total === 'number' && it.original_line_total > 0
+          ? it.original_line_total
+          : Math.max(0, it.unit_price * it.quantity);
+      return {
+        productId: it.product_id,
+        productName: it.product_name,
+        brand: it.brand,
+        variant: it.variant || '',
+        categorySlug: it.category_slug,
+        quantity: it.quantity,
+        unitPrice: it.unit_price,
+        lineTotal: prepStatus === 'empty' ? 0 : it.line_total,
+        prepStatus,
+        originalLineTotal: origLine,
+      };
+    });
 
     const isoCreated = row.created_at.includes('T')
       ? row.created_at
@@ -3376,6 +3483,10 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
 
     const paymentMethod = normalizePaymentMethod(row.payment_method);
     const paymentStatus = normalizePaymentStatus(row.payment_status, paymentMethod);
+    const originalSubtotal =
+      typeof row.original_subtotal_amount === 'number' && row.original_subtotal_amount > 0
+        ? row.original_subtotal_amount
+        : row.subtotal_amount;
 
     return {
       id: row.id,
@@ -3387,6 +3498,7 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
       whatsappNumber: row.whatsapp_number,
       note: row.note || '',
       subtotalAmount: row.subtotal_amount,
+      originalSubtotalAmount: originalSubtotal,
       priorityFee: row.priority_fee,
       serviceFee:
         typeof row.service_fee === 'number'
@@ -3404,9 +3516,17 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
           : DEFAULT_STORE_FEE_SHARE,
       totalAmount: row.total_amount,
       isPriorityOrder: Boolean(row.is_priority_order),
-      status: row.status === 'printed' ? 'printed' : 'incoming',
+      status: normalizeOrderStatus(row.status),
       printedAt: row.printed_at || null,
       printerName: row.printer_name || '',
+      assignedSprinterId: row.assigned_sprinter_id || undefined,
+      assignedSprinterUserId: row.assigned_sprinter_user_id || undefined,
+      assignedSprinterName: row.assigned_sprinter_name || undefined,
+      claimedAt: row.claimed_at || null,
+      preparingStartedAt: row.preparing_started_at || null,
+      readyAt: row.ready_at || null,
+      cancelledAt: row.cancelled_at || null,
+      cancelReason: row.cancel_reason || undefined,
       paymentMethod,
       paymentStatus,
       paymentChannel: row.payment_channel || '',
@@ -3433,6 +3553,7 @@ export function recordStoreSale(input: {
   whatsappNumber?: string;
   note?: string;
   subtotalAmount: number;
+  originalSubtotalAmount?: number;
   priorityFee: number;
   serviceFee?: number;
   developerFeeShare?: number;
@@ -3442,6 +3563,14 @@ export function recordStoreSale(input: {
   status?: OrderStatus;
   printedAt?: string | null;
   printerName?: string;
+  assignedSprinterId?: string;
+  assignedSprinterUserId?: string;
+  assignedSprinterName?: string;
+  claimedAt?: string | null;
+  preparingStartedAt?: string | null;
+  readyAt?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string;
   paymentMethod?: PaymentMethodId;
   paymentStatus?: OrderPaymentStatus;
   paymentChannel?: string;
@@ -3482,7 +3611,7 @@ export function recordStoreSale(input: {
     return new Date().toISOString();
   })();
 
-  const status: OrderStatus = input.status === 'printed' ? 'printed' : 'incoming';
+  const status: OrderStatus = normalizeOrderStatus(input.status);
   const printedAt =
     status === 'printed'
       ? typeof input.printedAt === 'string' && input.printedAt.trim()
@@ -3560,20 +3689,28 @@ export function recordStoreSale(input: {
     activeFeeCfg
   );
 
+  const cleanSubtotal = Math.max(0, Math.round(Number(input.subtotalAmount) || 0));
+  const cleanOriginalSubtotal = Math.max(
+    cleanSubtotal,
+    Math.round(Number(input.originalSubtotalAmount) || cleanSubtotal)
+  );
+
   let createdOrderId = 0;
   const tx = db.transaction(() => {
     const info = db
       .prepare(
         `INSERT INTO sales_orders (
            store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
-           subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share,
+           subtotal_amount, original_subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share,
            total_amount, is_priority_order,
            status, printed_at, printer_name,
+           assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name,
+           claimed_at, preparing_started_at, ready_at, cancelled_at, cancel_reason,
            payment_method, payment_status, payment_channel, payment_reference,
            payment_target_summary, qris_payload, payment_verified_source,
            payment_commit_hash, payment_verification_proof, paid_at, payment_updated_at,
            payment_expires_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.storeId,
@@ -3582,7 +3719,8 @@ export function recordStoreSale(input: {
         (input.customerName || '').trim(),
         (input.whatsappNumber || '').trim(),
         (input.note || '').trim().slice(0, 300),
-        Math.max(0, Math.round(Number(input.subtotalAmount) || 0)),
+        cleanSubtotal,
+        cleanOriginalSubtotal,
         feeBreakdown.serviceFee,
         feeBreakdown.serviceFee,
         feeBreakdown.developerShare,
@@ -3592,6 +3730,14 @@ export function recordStoreSale(input: {
         status,
         printedAt,
         printerName,
+        (input.assignedSprinterId || '').trim(),
+        (input.assignedSprinterUserId || '').trim(),
+        (input.assignedSprinterName || '').trim(),
+        input.claimedAt || null,
+        input.preparingStartedAt || null,
+        input.readyAt || null,
+        input.cancelledAt || null,
+        (input.cancelReason || '').trim().slice(0, 300),
         paymentMethod,
         paymentStatus,
         paymentChannel,
@@ -3611,15 +3757,21 @@ export function recordStoreSale(input: {
     const insertItem = db.prepare(
       `INSERT INTO sales_order_items (
          order_id, store_id, product_id, product_name, brand, variant, category_slug,
-         quantity, unit_price, line_total, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         quantity, unit_price, line_total, prep_status, original_line_total, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     let totalUnits = 0;
     for (const item of input.items) {
       const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
       const unitPrice = Math.max(0, Math.round(Number(item.unitPrice) || 0));
-      const lineTotal = Math.max(0, Math.round(Number(item.lineTotal) || qty * unitPrice));
+      const prepStatus = normalizeItemPrepStatus(item.prepStatus);
+      const rawLineTotal = Math.max(0, Math.round(Number(item.lineTotal) ?? qty * unitPrice));
+      const origLineTotal = Math.max(
+        rawLineTotal,
+        Math.round(Number(item.originalLineTotal) || qty * unitPrice)
+      );
+      const effectiveLineTotal = prepStatus === 'empty' ? 0 : rawLineTotal;
       totalUnits += qty;
       insertItem.run(
         createdOrderId,
@@ -3631,7 +3783,9 @@ export function recordStoreSale(input: {
         String(item.categorySlug || '').trim(),
         qty,
         unitPrice,
-        lineTotal,
+        effectiveLineTotal,
+        prepStatus,
+        origLineTotal,
         normalizedCreatedAt
       );
     }
@@ -3671,7 +3825,7 @@ export function getStoreSalesOrdersForPeriod(
     .prepare(
       `SELECT ${SALES_ORDER_SELECT_COLS}
        FROM sales_orders
-       WHERE store_id = ? AND ${clause}
+       WHERE store_id = ? AND status != 'cancelled' AND ${clause}
        ORDER BY created_at DESC, id DESC`
     )
     .all(storeId, ...params) as RawSalesOrderRow[];
@@ -3679,10 +3833,489 @@ export function getStoreSalesOrdersForPeriod(
   return hydrateSalesOrders(orderRows);
 }
 
+export function getStoreOrderByReceipt(
+  storeId: number,
+  receiptNumber: string
+): SalesOrderRecord | null {
+  const clean = receiptNumber.trim();
+  if (!clean) return null;
+  const row = db
+    .prepare(
+      `SELECT ${SALES_ORDER_SELECT_COLS}
+       FROM sales_orders
+       WHERE store_id = ? AND receipt_number = ?`
+    )
+    .get(storeId, clean) as RawSalesOrderRow | undefined;
+  return row ? hydrateSalesOrders([row])[0] || null : null;
+}
+
+export function listConsumerOrders(
+  storeId: number | undefined,
+  filters: { sessionId?: string; whatsappNumber?: string; receiptNumbers?: string[] }
+): SalesOrderRecord[] {
+  const cleanSession = String(filters.sessionId || '').trim();
+  const cleanPhone = String(filters.whatsappNumber || '').replace(/[^\d+]/g, '').trim();
+  const receiptList = Array.isArray(filters.receiptNumbers)
+    ? filters.receiptNumbers.map((r) => String(r || '').trim()).filter(Boolean).slice(0, 25)
+    : [];
+
+  if (!cleanSession && !cleanPhone && receiptList.length === 0) {
+    return [];
+  }
+
+  const conditions: string[] = [];
+  const params: SQLInputValue[] = [];
+  if (storeId && Number.isInteger(storeId) && storeId > 0) {
+    conditions.push(`store_id = ?`);
+    params.push(storeId);
+  }
+
+  const matchOrs: string[] = [];
+  if (cleanSession) {
+    matchOrs.push(`session_id = ?`);
+    params.push(cleanSession);
+  }
+  if (cleanPhone) {
+    matchOrs.push(`REPLACE(REPLACE(whatsapp_number, ' ', ''), '-', '') LIKE ?`);
+    params.push(`%${cleanPhone.slice(-8)}%`);
+  }
+  if (receiptList.length > 0) {
+    matchOrs.push(`receipt_number IN (${receiptList.map(() => '?').join(',')})`);
+    params.push(...receiptList);
+  }
+
+  conditions.push(`(${matchOrs.join(' OR ')})`);
+  const rows = db
+    .prepare(
+      `SELECT ${SALES_ORDER_SELECT_COLS}
+       FROM sales_orders
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY created_at DESC, id DESC
+       LIMIT 30`
+    )
+    .all(...params) as RawSalesOrderRow[];
+  return hydrateSalesOrders(rows);
+}
+
+export function claimStoreOrderForSprinter(
+  storeId: number,
+  receiptNumber: string,
+  sprinter: { id: string; userId: string; name: string }
+): { ok: boolean; conflict?: boolean; holderName?: string; order?: SalesOrderRecord; error?: string } {
+  const cleanReceipt = receiptNumber.trim();
+  if (!cleanReceipt) {
+    return { ok: false, error: 'Nomor order wajib diisi.' };
+  }
+
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name
+         FROM sales_orders
+         WHERE store_id = ? AND receipt_number = ?`
+      )
+      .get(storeId, cleanReceipt) as
+      | {
+          id: number;
+          status: string;
+          assigned_sprinter_id?: string | null;
+          assigned_sprinter_user_id?: string | null;
+          assigned_sprinter_name?: string | null;
+        }
+      | undefined;
+
+    if (!row) {
+      return { ok: false as const, error: 'Order tidak ditemukan.' };
+    }
+    const status = normalizeOrderStatus(row.status);
+    if (status === 'cancelled') {
+      return { ok: false as const, error: 'Orderan ini sudah dibatalkan oleh konsumen.' };
+    }
+    if (status === 'printed') {
+      return { ok: false as const, error: 'Orderan ini sudah selesai diproses oleh kasir.' };
+    }
+
+    const existingHolderId = String(row.assigned_sprinter_id || '').trim();
+    if (existingHolderId && existingHolderId !== sprinter.id) {
+      return {
+        ok: false as const,
+        conflict: true,
+        holderName: String(row.assigned_sprinter_name || row.assigned_sprinter_user_id || 'Sprinter lain'),
+        error: `Orderan ini sedang ditangani oleh ${String(row.assigned_sprinter_name || row.assigned_sprinter_user_id || 'Sprinter lain')}.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextStatus: OrderStatus = status === 'ready_for_pickup' ? 'ready_for_pickup' : 'preparing';
+    db.prepare(
+      `UPDATE sales_orders
+       SET status = ?,
+           assigned_sprinter_id = ?,
+           assigned_sprinter_user_id = ?,
+           assigned_sprinter_name = ?,
+           claimed_at = COALESCE(claimed_at, ?),
+           preparing_started_at = COALESCE(preparing_started_at, ?)
+       WHERE id = ? AND store_id = ?`
+    ).run(
+      nextStatus,
+      sprinter.id,
+      sprinter.userId,
+      sprinter.name,
+      nowIso,
+      nowIso,
+      row.id,
+      storeId
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT ${SALES_ORDER_SELECT_COLS}
+         FROM sales_orders
+         WHERE id = ? AND store_id = ?`
+      )
+      .get(row.id, storeId) as RawSalesOrderRow | undefined;
+
+    return {
+      ok: true as const,
+      order: updated ? hydrateSalesOrders([updated])[0] : undefined,
+    };
+  });
+
+  return tx();
+}
+
+function recalculateOrderTotalsFromDbItems(orderId: number, storeId: number): void {
+  const orderRow = db
+    .prepare(
+      `SELECT service_fee, priority_fee, developer_fee_share, store_fee_share, original_subtotal_amount, subtotal_amount
+       FROM sales_orders
+       WHERE id = ? AND store_id = ?`
+    )
+    .get(orderId, storeId) as
+    | {
+        service_fee: number;
+        priority_fee: number;
+        developer_fee_share: number;
+        store_fee_share: number;
+        original_subtotal_amount: number;
+        subtotal_amount: number;
+      }
+    | undefined;
+  if (!orderRow) return;
+
+  const dbItems = db
+    .prepare(
+      `SELECT id, quantity, unit_price, line_total, prep_status, original_line_total
+       FROM sales_order_items
+       WHERE order_id = ?
+       ORDER BY id ASC`
+    )
+    .all(orderId) as Array<{
+    id: number;
+    quantity: number;
+    unit_price: number;
+    line_total: number;
+    prep_status: string;
+    original_line_total: number;
+  }>;
+
+  let newSubtotal = 0;
+  let originalSubtotal = 0;
+  let activeCount = 0;
+
+  for (const it of dbItems) {
+    const prep = normalizeItemPrepStatus(it.prep_status);
+    const origLine =
+      it.original_line_total > 0 ? it.original_line_total : Math.max(0, it.quantity * it.unit_price);
+    originalSubtotal += origLine;
+    if (prep === 'empty') {
+      if (it.line_total !== 0 || it.original_line_total !== origLine) {
+        db.prepare(`UPDATE sales_order_items SET line_total = 0, original_line_total = ? WHERE id = ?`).run(
+          origLine,
+          it.id
+        );
+      }
+    } else {
+      activeCount += 1;
+      newSubtotal += origLine;
+      if (it.line_total !== origLine || it.original_line_total !== origLine) {
+        db.prepare(`UPDATE sales_order_items SET line_total = ?, original_line_total = ? WHERE id = ?`).run(
+          origLine,
+          origLine,
+          it.id
+        );
+      }
+    }
+  }
+
+  const feeCfg = getServiceFeeConfig();
+  const baseFee =
+    orderRow.service_fee > 0
+      ? resolveOrderServiceFeeBreakdown(
+          {
+            serviceFee: orderRow.service_fee,
+            developerFeeShare: orderRow.developer_fee_share,
+            storeFeeShare: orderRow.store_fee_share,
+            priorityFee: orderRow.priority_fee,
+          },
+          feeCfg
+        )
+      : { serviceFee: feeCfg.totalFee, developerShare: feeCfg.developerShare, storeShare: feeCfg.storeShare };
+
+  const effectiveServiceFee = activeCount > 0 ? baseFee.serviceFee : 0;
+  const effectiveDevShare = activeCount > 0 ? baseFee.developerShare : 0;
+  const effectiveStoreShare = activeCount > 0 ? baseFee.storeShare : 0;
+  const newTotal = activeCount > 0 ? newSubtotal + effectiveServiceFee : 0;
+
+  db.prepare(
+    `UPDATE sales_orders
+     SET subtotal_amount = ?,
+         original_subtotal_amount = ?,
+         service_fee = ?,
+         priority_fee = ?,
+         developer_fee_share = ?,
+         store_fee_share = ?,
+         total_amount = ?
+     WHERE id = ? AND store_id = ?`
+  ).run(
+    newSubtotal,
+    Math.max(originalSubtotal, orderRow.original_subtotal_amount || 0),
+    effectiveServiceFee,
+    effectiveServiceFee,
+    effectiveDevShare,
+    effectiveStoreShare,
+    newTotal,
+    orderId,
+    storeId
+  );
+}
+
+export function updateStoreOrderItemPrepStatus(
+  storeId: number,
+  receiptNumber: string,
+  input: { itemIndex?: number; productId?: number; prepStatus: OrderItemPrepStatus; callerId?: string }
+): { ok: boolean; conflict?: boolean; order?: SalesOrderRecord; error?: string } {
+  const cleanReceipt = receiptNumber.trim();
+  const prepStatus = normalizeItemPrepStatus(input.prepStatus);
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_name
+         FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
+      )
+      .get(storeId, cleanReceipt) as any;
+    if (!row) return { ok: false as const, error: 'Order tidak ditemukan.' };
+    const status = normalizeOrderStatus(row.status);
+    if (status === 'cancelled' || status === 'printed') {
+      return { ok: false as const, error: 'Order ini sudah tidak bisa diubah.' };
+    }
+    const holderId = String(row.assigned_sprinter_id || '').trim();
+    if (holderId && input.callerId && holderId !== input.callerId) {
+      return {
+        ok: false as const,
+        conflict: true,
+        error: `Order ini sedang ditangani oleh ${row.assigned_sprinter_name || 'Sprinter lain'}.`,
+      };
+    }
+
+    const items = db
+      .prepare(`SELECT id, product_id FROM sales_order_items WHERE order_id = ? ORDER BY id ASC`)
+      .all(row.id) as Array<{ id: number; product_id: number }>;
+
+    const targetItem =
+      typeof input.itemIndex === 'number' && input.itemIndex >= 0 && input.itemIndex < items.length
+        ? items[input.itemIndex]
+        : items.find((i) => Number(i.product_id) === Number(input.productId));
+
+    if (!targetItem) {
+      return { ok: false as const, error: 'Item barang tidak ditemukan dalam order ini.' };
+    }
+
+    db.prepare(`UPDATE sales_order_items SET prep_status = ? WHERE id = ?`).run(
+      prepStatus,
+      targetItem.id
+    );
+    recalculateOrderTotalsFromDbItems(row.id, storeId);
+
+    const updated = db
+      .prepare(`SELECT ${SALES_ORDER_SELECT_COLS} FROM sales_orders WHERE id = ? AND store_id = ?`)
+      .get(row.id, storeId) as RawSalesOrderRow | undefined;
+    return { ok: true as const, order: updated ? hydrateSalesOrders([updated])[0] : undefined };
+  });
+  return tx();
+}
+
+export function completeSprinterOrderReady(
+  storeId: number,
+  receiptNumber: string,
+  itemsPrep: Array<{ index?: number; productId?: number; prepStatus: OrderItemPrepStatus }>,
+  sprinter: { id: string; userId: string; name: string }
+): { ok: boolean; conflict?: boolean; order?: SalesOrderRecord; error?: string } {
+  const cleanReceipt = receiptNumber.trim();
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_name
+         FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
+      )
+      .get(storeId, cleanReceipt) as any;
+    if (!row) return { ok: false as const, error: 'Order tidak ditemukan.' };
+    const status = normalizeOrderStatus(row.status);
+    if (status === 'cancelled') {
+      return { ok: false as const, error: 'Orderan ini sudah dibatalkan oleh konsumen.' };
+    }
+    if (status === 'printed') {
+      return { ok: false as const, error: 'Orderan ini sudah selesai dicetak kasir.' };
+    }
+
+    const holderId = String(row.assigned_sprinter_id || '').trim();
+    if (holderId && holderId !== sprinter.id) {
+      return {
+        ok: false as const,
+        conflict: true,
+        error: `Orderan ini sedang ditangani oleh ${row.assigned_sprinter_name || 'Sprinter lain'}.`,
+      };
+    }
+
+    const dbItems = db
+      .prepare(`SELECT id, product_id, prep_status FROM sales_order_items WHERE order_id = ? ORDER BY id ASC`)
+      .all(row.id) as Array<{ id: number; product_id: number; prep_status: string }>;
+
+    if (Array.isArray(itemsPrep) && itemsPrep.length > 0) {
+      for (let idx = 0; idx < dbItems.length; idx += 1) {
+        const dbIt = dbItems[idx];
+        const match =
+          itemsPrep.find((p) => typeof p.index === 'number' && p.index === idx) ||
+          itemsPrep.find((p) => Number(p.productId) === Number(dbIt.product_id));
+        if (match) {
+          const nextPrep = normalizeItemPrepStatus(match.prepStatus);
+          db.prepare(`UPDATE sales_order_items SET prep_status = ? WHERE id = ?`).run(
+            nextPrep === 'pending' ? 'ready' : nextPrep,
+            dbIt.id
+          );
+        } else if (normalizeItemPrepStatus(dbIt.prep_status) === 'pending') {
+          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready' WHERE id = ?`).run(dbIt.id);
+        }
+      }
+    } else {
+      for (const dbIt of dbItems) {
+        if (normalizeItemPrepStatus(dbIt.prep_status) === 'pending') {
+          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready' WHERE id = ?`).run(dbIt.id);
+        }
+      }
+    }
+
+    recalculateOrderTotalsFromDbItems(row.id, storeId);
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE sales_orders
+       SET status = 'ready_for_pickup',
+           assigned_sprinter_id = CASE WHEN assigned_sprinter_id = '' THEN ? ELSE assigned_sprinter_id END,
+           assigned_sprinter_user_id = CASE WHEN assigned_sprinter_user_id = '' THEN ? ELSE assigned_sprinter_user_id END,
+           assigned_sprinter_name = CASE WHEN assigned_sprinter_name = '' THEN ? ELSE assigned_sprinter_name END,
+           claimed_at = COALESCE(claimed_at, ?),
+           preparing_started_at = COALESCE(preparing_started_at, ?),
+           ready_at = COALESCE(ready_at, ?)
+       WHERE id = ? AND store_id = ?`
+    ).run(sprinter.id, sprinter.userId, sprinter.name, nowIso, nowIso, nowIso, row.id, storeId);
+
+    const updated = db
+      .prepare(`SELECT ${SALES_ORDER_SELECT_COLS} FROM sales_orders WHERE id = ? AND store_id = ?`)
+      .get(row.id, storeId) as RawSalesOrderRow | undefined;
+    return { ok: true as const, order: updated ? hydrateSalesOrders([updated])[0] : undefined };
+  });
+  return tx();
+}
+
+export const CONSUMER_CANCEL_WINDOW_MS = 120 * 1000;
+
+export function cancelConsumerOrder(
+  storeId: number,
+  receiptNumber: string,
+  input: { sessionId?: string; whatsappNumber?: string; reason?: string; nowMs?: number } = {}
+): { ok: boolean; code?: 'NOT_FOUND' | 'WINDOW_EXPIRED' | 'INVALID_STATUS' | 'FORBIDDEN'; order?: SalesOrderRecord; error?: string } {
+  const cleanReceipt = receiptNumber.trim();
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare(
+        `SELECT ${SALES_ORDER_SELECT_COLS}
+         FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
+      )
+      .get(storeId, cleanReceipt) as RawSalesOrderRow | undefined;
+    if (!row) {
+      return { ok: false as const, code: 'NOT_FOUND' as const, error: 'Order tidak ditemukan.' };
+    }
+
+    // Optional caller ownership verification if caller provides sessionId or whatsappNumber
+    const reqSession = String(input.sessionId || '').trim();
+    const reqPhone = String(input.whatsappNumber || '').replace(/\D/g, '');
+    const rowPhone = String(row.whatsapp_number || '').replace(/\D/g, '');
+    if (reqSession || reqPhone) {
+      const sessionMatch = Boolean(reqSession && row.session_id && reqSession === row.session_id);
+      const phoneMatch = Boolean(reqPhone && rowPhone && reqPhone.slice(-8) === rowPhone.slice(-8));
+      if (!sessionMatch && !phoneMatch) {
+        return {
+          ok: false as const,
+          code: 'FORBIDDEN' as const,
+          error: 'Anda tidak memiliki izin membatalkan order ini.',
+        };
+      }
+    }
+
+    const status = normalizeOrderStatus(row.status);
+    if (status === 'cancelled') {
+      return {
+        ok: false as const,
+        code: 'INVALID_STATUS' as const,
+        error: 'Orderan ini sudah dibatalkan sebelumnya.',
+      };
+    }
+    if (status === 'ready_for_pickup' || status === 'printed') {
+      return {
+        ok: false as const,
+        code: 'INVALID_STATUS' as const,
+        error: 'Orderan sudah selesai disiapkan / dicetak kasir dan tidak dapat dibatalkan.',
+      };
+    }
+
+    const createdMs = Date.parse(
+      row.created_at.includes('T') ? row.created_at : row.created_at.replace(' ', 'T')
+    );
+    const nowMs = input.nowMs ?? Date.now();
+    if (Number.isNaN(createdMs) || nowMs - createdMs > CONSUMER_CANCEL_WINDOW_MS) {
+      return {
+        ok: false as const,
+        code: 'WINDOW_EXPIRED' as const,
+        error: 'Batas waktu pembatalan (2 menit) telah berakhir.',
+      };
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const reason = String(input.reason || 'Dibatalkan oleh konsumen').trim().slice(0, 200);
+    db.prepare(
+      `UPDATE sales_orders
+       SET status = 'cancelled',
+           cancelled_at = ?,
+           cancel_reason = ?
+       WHERE id = ? AND store_id = ?`
+    ).run(nowIso, reason, row.id, storeId);
+
+    const updated = db
+      .prepare(`SELECT ${SALES_ORDER_SELECT_COLS} FROM sales_orders WHERE id = ? AND store_id = ?`)
+      .get(row.id, storeId) as RawSalesOrderRow | undefined;
+    return {
+      ok: true as const,
+      order: updated ? hydrateSalesOrders([updated])[0] : undefined,
+    };
+  });
+  return tx();
+}
+
 export function listStoreOrdersByStatus(
   storeId: number,
   options: {
-    status?: OrderStatus | 'all';
+    status?: OrderStatus | 'active' | 'all';
     period?: OrderHistoryPeriod | 'all';
     startIso?: string;
     endIso?: string;
@@ -3690,23 +4323,36 @@ export function listStoreOrdersByStatus(
 ): SalesOrderRecord[] {
   const statusFilter = options.status;
   const rows = (
-    statusFilter === 'incoming' || statusFilter === 'printed'
+    statusFilter === 'active'
       ? db
           .prepare(
             `SELECT ${SALES_ORDER_SELECT_COLS}
              FROM sales_orders
-             WHERE store_id = ? AND status = ?
-             ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
-          )
-          .all(storeId, statusFilter)
-      : db
-          .prepare(
-            `SELECT ${SALES_ORDER_SELECT_COLS}
-             FROM sales_orders
-             WHERE store_id = ?
-             ORDER BY COALESCE(printed_at, created_at) DESC, id DESC`
+             WHERE store_id = ? AND status IN ('incoming', 'preparing', 'ready_for_pickup')
+             ORDER BY created_at DESC, id DESC`
           )
           .all(storeId)
+      : statusFilter === 'incoming' ||
+          statusFilter === 'preparing' ||
+          statusFilter === 'ready_for_pickup' ||
+          statusFilter === 'printed' ||
+          statusFilter === 'cancelled'
+        ? db
+            .prepare(
+              `SELECT ${SALES_ORDER_SELECT_COLS}
+               FROM sales_orders
+               WHERE store_id = ? AND status = ?
+               ORDER BY COALESCE(printed_at, ready_at, cancelled_at, created_at) DESC, id DESC`
+            )
+            .all(storeId, statusFilter)
+        : db
+            .prepare(
+              `SELECT ${SALES_ORDER_SELECT_COLS}
+               FROM sales_orders
+               WHERE store_id = ?
+               ORDER BY COALESCE(printed_at, ready_at, created_at) DESC, id DESC`
+            )
+            .all(storeId)
   ) as RawSalesOrderRow[];
 
   const hydrated = hydrateSalesOrders(rows);
@@ -3774,6 +4420,10 @@ export function markStoreOrderPrinted(
     | undefined;
 
   if (!existing) return null;
+
+  if (existing.status === 'cancelled') {
+    throw new Error('Orderan ini sudah dibatalkan oleh konsumen dan tidak dapat dicetak.');
+  }
 
   const paymentMethod = normalizePaymentMethod(existing.payment_method);
   const paymentStatus = normalizePaymentStatus(existing.payment_status, paymentMethod);
@@ -4674,6 +5324,7 @@ export function buildBillingRecapGroups(options?: {
       let bLatest: string | null = null;
 
       for (const ord of storeOrders) {
+        if (ord.status === 'cancelled') continue;
         const createdMs = Date.parse(
           ord.createdAt.includes('T') ? ord.createdAt : ord.createdAt.replace(' ', 'T')
         );

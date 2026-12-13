@@ -723,6 +723,53 @@ function getOrderPaymentMeta(
   };
 }
 
+function getOrderPrepMeta(order: SalesOrderRecord): {
+  label: string;
+  textClass: string;
+  badgeClass: string;
+  emptyCount: number;
+  sprinterLabel: string;
+} {
+  const emptyCount = order.items.filter((it) => it.prepStatus === 'empty').length;
+  const sprinterName = (order.assignedSprinterName || '').trim();
+  if (order.status === 'ready_for_pickup') {
+    return {
+      label: sprinterName
+        ? `Siap Diambil Kasir · ${sprinterName}`
+        : 'Siap Diambil Kasir (Jalur Prioritas)',
+      textClass: 'text-emerald-700',
+      badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      emptyCount,
+      sprinterLabel: sprinterName || 'Sprinter Toko',
+    };
+  }
+  if (order.status === 'preparing') {
+    return {
+      label: `Sedang disiapkan oleh ${sprinterName || 'Sprinter Toko'}`,
+      textClass: 'text-[#0369A1]',
+      badgeClass: 'bg-sky-50 text-[#0369A1] border-sky-200',
+      emptyCount,
+      sprinterLabel: sprinterName || 'Sprinter Toko',
+    };
+  }
+  if (order.status === 'printed') {
+    return {
+      label: sprinterName ? `Selesai · Disiapkan ${sprinterName}` : 'Selesai Dicetak Kasir',
+      textClass: 'text-slate-600',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+      emptyCount,
+      sprinterLabel: sprinterName || '-',
+    };
+  }
+  return {
+    label: 'Menunggu Sprinter mengambil pesanan',
+    textClass: 'text-amber-700',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    emptyCount,
+    sprinterLabel: 'Belum diambil',
+  };
+}
+
 interface ConnectPrinterBarProps {
   onNotice?: (notice: NoticePayload) => void;
 }
@@ -1031,6 +1078,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const payMeta = getOrderPaymentMeta(order, copy);
+  const prepMeta = getOrderPrepMeta(order);
 
   return (
     <div
@@ -1107,6 +1155,16 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 {payMeta.statusText}
               </span>
             </div>
+
+            <div className="sm:col-span-2 pt-2 border-t border-sky-200/70 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#475569]">
+                Status Penyiapan Sprinter
+              </span>
+              <span className={`text-xs font-extrabold ${prepMeta.textClass}`}>
+                {prepMeta.label}
+                {prepMeta.emptyCount > 0 ? ` · ${prepMeta.emptyCount} barang kosong` : ''}
+              </span>
+            </div>
           </div>
 
           {/* Rincian Item */}
@@ -1117,26 +1175,60 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </h4>
 
             <div className="rounded-2xl border border-sky-100 divide-y divide-sky-100 overflow-hidden">
-              {order.items.map((item, idx) => (
-                <div
-                  key={`${item.productId}-${idx}`}
-                  className="p-3.5 flex items-center justify-between gap-3 bg-white"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#0284C7]">{item.brand}</p>
-                    <p className="text-sm font-bold text-[#1E293B] leading-snug break-words">
-                      {item.productName}
-                      {item.variant ? ` (${item.variant})` : ''}
-                    </p>
-                    <p className="text-xs text-[#475569] font-mono tabular-nums mt-0.5">
-                      {item.quantity} x {formatRupiah(item.unitPrice)}
-                    </p>
+              {order.items.map((item, idx) => {
+                const isEmpty = item.prepStatus === 'empty';
+                const isReady = item.prepStatus === 'ready';
+                const origTotal = item.originalLineTotal ?? item.unitPrice * item.quantity;
+                return (
+                  <div
+                    key={`${item.productId}-${idx}`}
+                    className={`p-3.5 flex items-center justify-between gap-3 ${
+                      isEmpty ? 'bg-rose-50/90' : isReady ? 'bg-emerald-50/45' : 'bg-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-semibold text-[#0284C7]">{item.brand}</p>
+                        {isEmpty && (
+                          <span className="text-[11px] font-black text-rose-700">
+                            · Barang Kosong
+                          </span>
+                        )}
+                        {isReady && (
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            · Tersedia
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`text-sm font-bold leading-snug break-words ${
+                          isEmpty ? 'text-rose-800 line-through' : 'text-[#1E293B]'
+                        }`}
+                      >
+                        {item.productName}
+                        {item.variant ? ` (${item.variant})` : ''}
+                      </p>
+                      <p className="text-xs text-[#475569] font-mono tabular-nums mt-0.5">
+                        {item.quantity} x {formatRupiah(item.unitPrice)}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      {isEmpty && origTotal > 0 && (
+                        <p className="font-mono text-[11px] text-rose-400 line-through tabular-nums">
+                          {formatRupiah(origTotal)}
+                        </p>
+                      )}
+                      <p
+                        className={`font-mono text-sm font-extrabold tabular-nums ${
+                          isEmpty ? 'text-rose-700' : 'text-[#0369A1]'
+                        }`}
+                      >
+                        {formatRupiah(isEmpty ? 0 : item.lineTotal)}
+                      </p>
+                    </div>
                   </div>
-                  <p className="font-mono text-sm font-extrabold text-[#0369A1] tabular-nums shrink-0">
-                    {formatRupiah(item.lineTotal)}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -1595,18 +1687,25 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const isPrintingThis = printingReceipt === order.receiptNumber;
             const payMeta = getOrderPaymentMeta(order, copy);
+            const prepMeta = getOrderPrepMeta(order);
             const feeAmount = Number(order.serviceFee ?? order.priorityFee ?? 0);
             const itemPreviewText =
               order.items.length > 0
                 ? `${order.items
                     .slice(0, 3)
-                    .map((it) => `${it.productName}${it.quantity > 1 ? ` (${it.quantity}x)` : ''}`)
+                    .map((it) =>
+                      it.prepStatus === 'empty'
+                        ? `${it.productName} (KOSONG)`
+                        : `${it.productName}${it.quantity > 1 ? ` (${it.quantity}x)` : ''}`
+                    )
                     .join(', ')}${order.items.length > 3 ? `, +${order.items.length - 3} item` : ''}`
                 : `${itemCount} ${copy.itemsUnit}`;
             return (
               <article
                 key={order.receiptNumber}
-                className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3"
+                className={`rounded-2xl border bg-white p-4 sm:p-5 shadow-xs space-y-3 ${
+                  order.status === 'ready_for_pickup' ? 'border-emerald-300' : 'border-slate-200'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
@@ -1628,13 +1727,19 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   </span>
                 </div>
 
-                {/* Privacy: Show ONLY Nama Konsumen, No. HP, item summary, and simple Payment Status */}
+                {/* Privacy: Show ONLY Nama Konsumen, No. HP, Sprinter status, item summary, and Payment Status */}
                 <div className="space-y-1.5 text-xs sm:text-sm text-[#334155]">
                   <p className="flex items-center gap-2 font-semibold text-[#1E293B]">
                     <User className="w-4 h-4 text-slate-500 shrink-0" />
                     <span className="break-words">
                       {order.customerName || copy.defaultCustomer} ({order.whatsappNumber || '-'})
                     </span>
+                  </p>
+                  <p className={`text-xs font-extrabold ${prepMeta.textClass}`}>
+                    {prepMeta.label}
+                    {prepMeta.emptyCount > 0
+                      ? ` · ${prepMeta.emptyCount} barang kosong (Rp 0)`
+                      : ''}
                   </p>
                   <p className="flex items-start gap-2 text-slate-600">
                     <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />

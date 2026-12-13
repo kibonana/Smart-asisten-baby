@@ -65,11 +65,14 @@ import type {
   HomeAdsPayload,
   OnlinePaymentIntentResult,
   OrderHistoryPeriod,
+  OrderItemPrepStatus,
+  OrderStatus,
   PaymentMethodId,
   ProductRecord,
   ProductReviewRecord,
   SalesOrderRecord,
   ServiceFeeConfig,
+  StaffAccountRole,
   StoreCategoryRecord,
   StorePaymentSettings,
   StorePublicInfo,
@@ -77,6 +80,9 @@ import type {
 } from '../types';
 import { isFirebaseConfigured } from './firebase';
 import {
+  cancelOrderInFirestore,
+  claimOrderInFirestore,
+  completeOrderReadyInFirestore,
   createBranchInFirestore,
   createOrderInFirestore,
   createStoreStaffAccountInFirestore,
@@ -89,6 +95,7 @@ import {
   fetchBillingSettlementFromFirestore,
   fetchBusinessCategoriesFromFirestore,
   fetchServiceFeeConfigFromFirestore,
+  fetchSingleOrderFromFirestore,
   fetchStoreCategoriesFromFirestore,
   fetchStoreFromFirestore,
   fetchStoreOrdersFromFirestore,
@@ -109,6 +116,8 @@ import {
   saveProductReviewInFirestore,
   syncProductsBatchToFirestore,
   syncStoreCredentialVerifierToFirestore,
+  toggleStoreStaffAccountActiveInFirestore,
+  updateOrderItemPrepInFirestore,
   updateProductInventoryInFirestore,
   updateStoreBackgroundInFirestore,
   upsertProductInFirestore,
@@ -1746,6 +1755,7 @@ export const dataRepository = {
       userId: string;
       password: string;
       name: string;
+      role?: StaffAccountRole;
     },
     ownerToken?: string
   ): Promise<StoreStaffAccount> => {
@@ -1778,6 +1788,36 @@ export const dataRepository = {
     }
 
     return createStoreStaffAccountInFirestore(input);
+  },
+
+  toggleStoreStaffAccountActive: async (
+    staffId: string,
+    isActive: boolean,
+    ownerToken?: string
+  ): Promise<void> => {
+    if (!ownerToken || ownerToken === 'offline-staff') {
+      throw new Error('Perubahan status akun pegawai / Sprinter membutuhkan akses Menu Owner.');
+    }
+
+    if (ownerToken !== 'offline-owner' && isOnlineBrowser()) {
+      const res = await fetch(`/api/owner/staff-accounts/${encodeURIComponent(staffId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ isActive }),
+      });
+      if (!res.ok) {
+        const parsed = await safeParseJsonResponse<{ error?: string }>(res);
+        if (parsed.isJson && parsed.data?.error) {
+          throw new Error(parsed.data.error);
+        }
+      }
+    }
+    if (isFirebaseConfigured && isOnlineBrowser()) {
+      await toggleStoreStaffAccountActiveInFirestore(staffId, isActive).catch(() => {});
+    }
   },
 
   deleteStoreStaffAccount: async (
@@ -1981,16 +2021,67 @@ export const dataRepository = {
       const orderSid = Number(raw.store_id ?? raw.storeId);
       if (orderSid !== sid || !raw.receiptNumber) return;
       const existing = mergedMap.get(raw.receiptNumber);
-      const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      const statusRank = (s: OrderStatus | undefined) => {
+        if (s === 'cancelled') return 5;
+        if (s === 'printed') return 4;
+        if (s === 'ready_for_pickup') return 3;
+        if (s === 'preparing') return 2;
+        return 1;
+      };
+      const rawStatus: OrderStatus =
+        raw.status === 'cancelled' ||
+        raw.status === 'printed' ||
+        raw.status === 'ready_for_pickup' ||
+        raw.status === 'preparing'
+          ? raw.status
+          : 'incoming';
+      const exStatus: OrderStatus =
+        existing?.status === 'cancelled' ||
+        existing?.status === 'printed' ||
+        existing?.status === 'ready_for_pickup' ||
+        existing?.status === 'preparing'
+          ? existing.status
+          : 'incoming';
+      const resolvedStatus: OrderStatus =
+        rawStatus === 'cancelled' || exStatus === 'cancelled'
+          ? 'cancelled'
+          : rawStatus === 'printed' || exStatus === 'printed'
+            ? 'printed'
+            : statusRank(rawStatus) >= statusRank(exStatus)
+              ? rawStatus
+              : exStatus;
+      const useRawDetails = !existing || statusRank(rawStatus) >= statusRank(exStatus);
       const isPaid = raw.paymentStatus === 'paid' || existing?.paymentStatus === 'paid';
       mergedMap.set(raw.receiptNumber, {
         ...existing,
         ...raw,
         storeId: sid,
         store_id: sid,
-        status: isPrinted ? 'printed' : 'incoming',
-        printedAt: existing?.printedAt || raw.printedAt || null,
-        printerName: existing?.printerName || raw.printerName || '',
+        status: resolvedStatus,
+        items: useRawDetails && raw.items?.length ? raw.items : existing?.items || raw.items || [],
+        subtotalAmount: useRawDetails ? raw.subtotalAmount : existing!.subtotalAmount,
+        originalSubtotalAmount:
+          raw.originalSubtotalAmount ?? existing?.originalSubtotalAmount ?? raw.subtotalAmount,
+        serviceFee: useRawDetails
+          ? raw.serviceFee ?? existing?.serviceFee
+          : existing?.serviceFee ?? raw.serviceFee,
+        developerFeeShare: useRawDetails
+          ? raw.developerFeeShare ?? existing?.developerFeeShare
+          : existing?.developerFeeShare ?? raw.developerFeeShare,
+        storeFeeShare: useRawDetails
+          ? raw.storeFeeShare ?? existing?.storeFeeShare
+          : existing?.storeFeeShare ?? raw.storeFeeShare,
+        totalAmount: useRawDetails ? raw.totalAmount : existing!.totalAmount,
+        assignedSprinterId: raw.assignedSprinterId || existing?.assignedSprinterId || '',
+        assignedSprinterUserId: raw.assignedSprinterUserId || existing?.assignedSprinterUserId || '',
+        assignedSprinterName: raw.assignedSprinterName || existing?.assignedSprinterName || '',
+        claimedAt: raw.claimedAt || existing?.claimedAt || null,
+        preparingStartedAt: raw.preparingStartedAt || existing?.preparingStartedAt || null,
+        readyAt: raw.readyAt || existing?.readyAt || null,
+        cancelledAt: raw.cancelledAt || existing?.cancelledAt || null,
+        cancelReason: raw.cancelReason || existing?.cancelReason || '',
+        printedAt: resolvedStatus === 'printed' ? existing?.printedAt || raw.printedAt || null : null,
+        printerName: resolvedStatus === 'printed' ? existing?.printerName || raw.printerName || '' : '',
         paymentStatus: isPaid ? 'paid' : raw.paymentStatus || existing?.paymentStatus,
         paidAt: raw.paidAt || existing?.paidAt || null,
         paymentVerifiedSource: raw.paymentVerifiedSource || existing?.paymentVerifiedSource || '',
@@ -2041,7 +2132,7 @@ export const dataRepository = {
     safeWriteLocalStorageJson(getOrdersStorageKey(sid), allOrders.slice(0, 500));
 
     return allOrders
-      .filter((o) => o.status !== 'printed')
+      .filter((o) => o.status !== 'printed' && o.status !== 'cancelled')
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   },
   syncOrdersSnapshot: async (storeId: number, orders: SalesOrderRecord[]): Promise<void> => {
@@ -2051,6 +2142,534 @@ export const dataRepository = {
       .map((o) => ({ ...o, storeId: sid, store_id: sid }));
     await syncDeviceOrdersSnapshot(sid, normalized).catch(() => {});
     safeWriteLocalStorageJson(getOrdersStorageKey(sid), normalized.slice(0, 500));
+  },
+  claimOrderForSprinter: async (
+    storeId: number,
+    receiptNumber: string,
+    sprinter: { id: string; userId: string; name: string },
+    staffToken?: string
+  ): Promise<SalesOrderRecord> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanReceipt = receiptNumber.trim();
+    if (!cleanReceipt) {
+      throw new Error('Nomor order tidak valid.');
+    }
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const localMatch = lsOrders.find((o) => o.receiptNumber === cleanReceipt) || null;
+    const nowIso = new Date().toISOString();
+    let updated: SalesOrderRecord | null = null;
+
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch(
+          `/api/staff/orders/${encodeURIComponent(cleanReceipt)}/claim`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+          }
+        );
+        const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok) {
+            throw new Error(parsed.data?.error || 'Orderan sudah ditangani oleh Sprinter lain.');
+          }
+          if (parsed.data?.order) {
+            updated = parsed.data.order;
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      const fsOrder = await claimOrderInFirestore(
+        sid,
+        cleanReceipt,
+        sprinter,
+        updated || localMatch,
+        activeStore
+      );
+      if (fsOrder && !updated) updated = fsOrder;
+    }
+
+    if (!updated) {
+      if (!localMatch) {
+        throw new Error('Data orderan tidak ditemukan.');
+      }
+      if (localMatch.status === 'cancelled') {
+        throw new Error('Orderan ini telah dibatalkan oleh konsumen.');
+      }
+      if (
+        localMatch.assignedSprinterId &&
+        localMatch.assignedSprinterId !== sprinter.id
+      ) {
+        throw new Error(
+          `Orderan ini sedang ditangani oleh ${localMatch.assignedSprinterName || 'Sprinter lain'}.`
+        );
+      }
+      updated = {
+        ...localMatch,
+        status: 'preparing',
+        assignedSprinterId: sprinter.id,
+        assignedSprinterUserId: sprinter.userId,
+        assignedSprinterName: sprinter.name,
+        claimedAt: localMatch.claimedAt || nowIso,
+        preparingStartedAt: localMatch.preparingStartedAt || nowIso,
+      };
+    }
+
+    const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
+    safeWriteLocalStorageJson(
+      getOrdersStorageKey(sid),
+      [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
+    );
+    return persisted;
+  },
+  updateOrderItemPrepStatus: async (
+    storeId: number,
+    receiptNumber: string,
+    input: {
+      itemIndex?: number;
+      productId?: number;
+      prepStatus: OrderItemPrepStatus;
+    },
+    staffToken?: string
+  ): Promise<SalesOrderRecord> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanReceipt = receiptNumber.trim();
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const idbOrders = await getDeviceSaleOrdersByStore(sid).catch(() => []);
+    let current =
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      null;
+
+    if (!current && isOnlineBrowser() && isFirebaseConfigured) {
+      current = await fetchSingleOrderFromFirestore(sid, cleanReceipt).catch(() => null);
+    }
+
+    let updated: SalesOrderRecord | null = null;
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch(
+          `/api/staff/orders/${encodeURIComponent(cleanReceipt)}/prep-item`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify(input),
+          }
+        );
+        const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok) {
+            throw new Error(parsed.data?.error || 'Gagal memperbarui status barang.');
+          }
+          if (parsed.data?.order) updated = parsed.data.order;
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    if (!updated) {
+      if (!current) throw new Error('Data orderan tidak ditemukan.');
+      const feeCfg = await dataRepository.getServiceFeeConfig().catch(() => undefined);
+      const nextItems = (current.items || []).map((it, idx) => {
+        const match =
+          typeof input.itemIndex === 'number'
+            ? idx === input.itemIndex
+            : typeof input.productId === 'number' && it.productId === input.productId;
+        if (!match) return it;
+        const base =
+          Number(it.originalLineTotal) ||
+          Math.max(0, Math.round((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0)));
+        return {
+          ...it,
+          originalLineTotal: base,
+          prepStatus: input.prepStatus,
+          lineTotal: input.prepStatus === 'empty' ? 0 : base,
+        };
+      });
+      const activeItems = nextItems.filter((it) => it.prepStatus !== 'empty');
+      const subtotalAmount = activeItems.reduce(
+        (sum, it) => sum + (Number(it.lineTotal) || 0),
+        0
+      );
+      const originalSubtotalAmount = nextItems.reduce(
+        (sum, it) => sum + (Number(it.originalLineTotal) || Number(it.lineTotal) || 0),
+        0
+      );
+      const feeParts =
+        activeItems.length === 0
+          ? { serviceFee: 0, developerShare: 0, storeShare: 0 }
+          : resolveOrderServiceFeeBreakdown(current, feeCfg);
+      updated = {
+        ...current,
+        items: nextItems,
+        subtotalAmount,
+        originalSubtotalAmount,
+        serviceFee: feeParts.serviceFee,
+        priorityFee: feeParts.serviceFee,
+        developerFeeShare: feeParts.developerShare,
+        storeFeeShare: feeParts.storeShare,
+        totalAmount: subtotalAmount + feeParts.serviceFee,
+      };
+    }
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      await updateOrderItemPrepInFirestore(sid, cleanReceipt, updated, activeStore);
+    }
+
+    const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
+    safeWriteLocalStorageJson(
+      getOrdersStorageKey(sid),
+      [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
+    );
+    return persisted;
+  },
+  completeSprinterOrderReady: async (
+    storeId: number,
+    receiptNumber: string,
+    itemsPrep: Array<{ index?: number; productId?: number; prepStatus: OrderItemPrepStatus }>,
+    sprinter: { id: string; userId: string; name: string },
+    staffToken?: string
+  ): Promise<SalesOrderRecord> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanReceipt = receiptNumber.trim();
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const idbOrders = await getDeviceSaleOrdersByStore(sid).catch(() => []);
+    let current =
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      null;
+
+    if (!current && isOnlineBrowser() && isFirebaseConfigured) {
+      current = await fetchSingleOrderFromFirestore(sid, cleanReceipt).catch(() => null);
+    }
+
+    let updated: SalesOrderRecord | null = null;
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch(
+          `/api/staff/orders/${encodeURIComponent(cleanReceipt)}/ready`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify({ items: itemsPrep }),
+          }
+        );
+        const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok) {
+            throw new Error(parsed.data?.error || 'Gagal menyelesaikan penyiapan orderan.');
+          }
+          if (parsed.data?.order) updated = parsed.data.order;
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    if (!updated) {
+      if (!current) throw new Error('Data orderan tidak ditemukan.');
+      if (current.status === 'cancelled') {
+        throw new Error('Orderan ini telah dibatalkan oleh konsumen.');
+      }
+      const feeCfg = await dataRepository.getServiceFeeConfig().catch(() => undefined);
+      const nextItems = (current.items || []).map((it, idx) => {
+        const override = itemsPrep.find(
+          (ov) =>
+            (typeof ov.index === 'number' && ov.index === idx) ||
+            (typeof ov.productId === 'number' && ov.productId === it.productId)
+        );
+        const resolvedPrep: OrderItemPrepStatus = override
+          ? override.prepStatus
+          : it.prepStatus === 'empty'
+            ? 'empty'
+            : 'ready';
+        const base =
+          Number(it.originalLineTotal) ||
+          Math.max(0, Math.round((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0)));
+        return {
+          ...it,
+          originalLineTotal: base,
+          prepStatus: resolvedPrep,
+          lineTotal: resolvedPrep === 'empty' ? 0 : base,
+        };
+      });
+      const activeItems = nextItems.filter((it) => it.prepStatus !== 'empty');
+      const subtotalAmount = activeItems.reduce(
+        (sum, it) => sum + (Number(it.lineTotal) || 0),
+        0
+      );
+      const originalSubtotalAmount = nextItems.reduce(
+        (sum, it) => sum + (Number(it.originalLineTotal) || Number(it.lineTotal) || 0),
+        0
+      );
+      const feeParts =
+        activeItems.length === 0
+          ? { serviceFee: 0, developerShare: 0, storeShare: 0 }
+          : resolveOrderServiceFeeBreakdown(current, feeCfg);
+      updated = {
+        ...current,
+        status: 'ready_for_pickup',
+        readyAt: current.readyAt || nowIso,
+        claimedAt: current.claimedAt || nowIso,
+        preparingStartedAt: current.preparingStartedAt || current.claimedAt || nowIso,
+        assignedSprinterId: current.assignedSprinterId || sprinter.id,
+        assignedSprinterUserId: current.assignedSprinterUserId || sprinter.userId,
+        assignedSprinterName: current.assignedSprinterName || sprinter.name,
+        items: nextItems,
+        subtotalAmount,
+        originalSubtotalAmount,
+        serviceFee: feeParts.serviceFee,
+        priorityFee: feeParts.serviceFee,
+        developerFeeShare: feeParts.developerShare,
+        storeFeeShare: feeParts.storeShare,
+        totalAmount: subtotalAmount + feeParts.serviceFee,
+      };
+    }
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      await completeOrderReadyInFirestore(sid, cleanReceipt, updated, activeStore);
+    }
+
+    const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
+    safeWriteLocalStorageJson(
+      getOrdersStorageKey(sid),
+      [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
+    );
+    return persisted;
+  },
+  cancelConsumerOrder: async (
+    storeId: number,
+    receiptNumber: string,
+    options?: { sessionId?: string; whatsappNumber?: string; reason?: string }
+  ): Promise<SalesOrderRecord> => {
+    const sid = assertValidStoreId(storeId);
+    const cleanReceipt = receiptNumber.trim();
+    if (!cleanReceipt) {
+      throw new Error('Nomor order wajib diisi.');
+    }
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid
+    );
+    const idbOrders = await getDeviceSaleOrdersByStore(sid).catch(() => []);
+    let targetOrder =
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      null;
+
+    if (isOnlineBrowser()) {
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(cleanReceipt)}/cancel`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              storeId: sid,
+              sessionId: options?.sessionId || '',
+              whatsappNumber: options?.whatsappNumber || '',
+              reason: options?.reason || 'Dibatalkan oleh konsumen',
+            }),
+          }
+        );
+        const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok) {
+            throw new Error(parsed.data?.error || 'Orderan tidak dapat dibatalkan.');
+          }
+          if (parsed.data?.order) {
+            targetOrder = parsed.data.order;
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    if (targetOrder && targetOrder.status !== 'cancelled') {
+      if (targetOrder.status === 'ready_for_pickup' || targetOrder.status === 'printed') {
+        throw new Error('Orderan sudah siap diambil atau diproses kasir dan tidak dapat dibatalkan.');
+      }
+      const createdMs = Date.parse(targetOrder.createdAt);
+      if (!Number.isNaN(createdMs) && Date.now() - createdMs > 120_000) {
+        throw new Error('Batas waktu pembatalan (2 menit) telah berakhir.');
+      }
+    }
+
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      await cancelOrderInFirestore(
+        sid,
+        cleanReceipt,
+        options?.reason || 'Dibatalkan oleh konsumen'
+      );
+    }
+
+    const cancelledOrder: SalesOrderRecord = {
+      ...(targetOrder || {
+        storeId: sid,
+        store_id: sid,
+        receiptNumber: cleanReceipt,
+        sessionId: options?.sessionId || '',
+        customerName: 'Konsumen',
+        whatsappNumber: options?.whatsappNumber || '',
+        subtotalAmount: 0,
+        priorityFee: 0,
+        totalAmount: 0,
+        isPriorityOrder: false,
+        items: [],
+        createdAt: new Date().toISOString(),
+      }),
+      storeId: sid,
+      store_id: sid,
+      status: 'cancelled',
+      cancelledAt: targetOrder?.cancelledAt || new Date().toISOString(),
+      cancelReason:
+        options?.reason || targetOrder?.cancelReason || 'Dibatalkan oleh konsumen',
+    };
+
+    const persisted = await upsertDeviceSaleOrder(cancelledOrder);
+    safeWriteLocalStorageJson(
+      getOrdersStorageKey(sid),
+      [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
+    );
+    return persisted;
+  },
+  listConsumerTrackedOrders: async (options: {
+    storeId?: number;
+    sessionId?: string;
+    whatsappNumber?: string;
+    receiptNumbers?: string[];
+  }): Promise<SalesOrderRecord[]> => {
+    const mergedMap = new Map<string, SalesOrderRecord>();
+    const keyOf = (o: SalesOrderRecord) => `${Number(o.store_id ?? o.storeId)}:${o.receiptNumber}`;
+    const rankOf = (s: OrderStatus | undefined) => {
+      if (s === 'cancelled') return 5;
+      if (s === 'printed') return 4;
+      if (s === 'ready_for_pickup') return 3;
+      if (s === 'preparing') return 2;
+      return 1;
+    };
+    const absorb = (o: SalesOrderRecord) => {
+      if (!o.receiptNumber) return;
+      const k = keyOf(o);
+      const ex = mergedMap.get(k);
+      if (!ex || rankOf(o.status) >= rankOf(ex.status)) {
+        mergedMap.set(k, ex ? { ...ex, ...o } : o);
+      }
+    };
+
+    const targetStoreId =
+      typeof options.storeId === 'number' && options.storeId > 0 ? options.storeId : undefined;
+    const cleanSession = (options.sessionId || '').trim();
+    const cleanPhone = (options.whatsappNumber || '').trim();
+    const receipts = Array.from(new Set((options.receiptNumbers || []).map((r) => r.trim()).filter(Boolean)));
+    const receiptSet = new Set(receipts);
+
+    const matchesLocal = (o: SalesOrderRecord) => {
+      if (targetStoreId && Number(o.store_id ?? o.storeId) !== targetStoreId) return false;
+      if (receiptSet.size > 0 && receiptSet.has(o.receiptNumber)) return true;
+      if (cleanSession && o.sessionId === cleanSession) return true;
+      if (cleanPhone && o.whatsappNumber && o.whatsappNumber === cleanPhone) return true;
+      return false;
+    };
+
+    if (targetStoreId) {
+      const ls = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(targetStoreId), []);
+      for (const o of ls) if (matchesLocal(o)) absorb(o);
+      const idb = await getDeviceSaleOrdersByStore(targetStoreId).catch(() => []);
+      for (const o of idb) if (matchesLocal(o)) absorb(o);
+    }
+
+    if (isOnlineBrowser()) {
+      try {
+        const qs = new URLSearchParams();
+        if (targetStoreId) qs.set('storeId', String(targetStoreId));
+        if (cleanSession) qs.set('sessionId', cleanSession);
+        if (cleanPhone) qs.set('phone', cleanPhone);
+        if (receipts.length > 0) qs.set('receipts', receipts.slice(0, 25).join(','));
+        const res = await fetch(`/api/orders/track?${qs.toString()}`);
+        if (res.ok) {
+          const parsed = await safeParseJsonResponse<{ orders?: SalesOrderRecord[] }>(res);
+          if (parsed.isJson && Array.isArray(parsed.data?.orders)) {
+            for (const o of parsed.data.orders) {
+              absorb(o);
+              if (Number(o.storeId) > 0) {
+                await upsertDeviceSaleOrder({ ...o, storeId: o.storeId, store_id: o.storeId }).catch(
+                  () => {}
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Offline safe
+      }
+
+      if (isFirebaseConfigured && targetStoreId) {
+        const fsOrders = await fetchStoreOrdersFromFirestore(targetStoreId).catch(() => []);
+        for (const o of fsOrders) {
+          if (matchesLocal(o)) {
+            absorb(o);
+            await upsertDeviceSaleOrder({ ...o, storeId: targetStoreId, store_id: targetStoreId }).catch(
+              () => {}
+            );
+          }
+        }
+      }
+    }
+
+    return Array.from(mergedMap.values()).sort((a, b) =>
+      String(b.createdAt).localeCompare(String(a.createdAt))
+    );
   },
   markOrderAsPrinted: async (
     storeId: number,
@@ -2070,6 +2689,9 @@ export const dataRepository = {
     );
     const localSnapshot =
       lsOrders.find((o) => o.receiptNumber === cleanReceipt) || options.orderFallback || null;
+    if (localSnapshot?.status === 'cancelled') {
+      throw new Error('Orderan ini telah dibatalkan oleh konsumen dan tidak dapat dicetak.');
+    }
     if (
       localSnapshot &&
       localSnapshot.paymentMethod &&
@@ -2202,16 +2824,35 @@ export const dataRepository = {
       const orderSid = Number(raw.store_id ?? raw.storeId);
       if (orderSid !== sid || !raw.receiptNumber) return;
       const existing = mergedMap.get(raw.receiptNumber);
-      const isPrinted = raw.status === 'printed' || existing?.status === 'printed';
+      const rawStatus: OrderStatus =
+        raw.status === 'cancelled' ||
+        raw.status === 'printed' ||
+        raw.status === 'ready_for_pickup' ||
+        raw.status === 'preparing'
+          ? raw.status
+          : 'incoming';
+      const exStatus: OrderStatus =
+        existing?.status === 'cancelled' ||
+        existing?.status === 'printed' ||
+        existing?.status === 'ready_for_pickup' ||
+        existing?.status === 'preparing'
+          ? existing.status
+          : 'incoming';
+      const resolvedStatus: OrderStatus =
+        rawStatus === 'cancelled' || exStatus === 'cancelled'
+          ? 'cancelled'
+          : rawStatus === 'printed' || exStatus === 'printed'
+            ? 'printed'
+            : rawStatus;
       const isPaid = raw.paymentStatus === 'paid' || existing?.paymentStatus === 'paid';
       mergedMap.set(raw.receiptNumber, {
         ...existing,
         ...raw,
         storeId: sid,
         store_id: sid,
-        status: isPrinted ? 'printed' : 'incoming',
-        printedAt: existing?.printedAt || raw.printedAt || null,
-        printerName: existing?.printerName || raw.printerName || '',
+        status: resolvedStatus,
+        printedAt: resolvedStatus === 'printed' ? existing?.printedAt || raw.printedAt || null : null,
+        printerName: resolvedStatus === 'printed' ? existing?.printerName || raw.printerName || '' : '',
         paymentStatus: isPaid ? 'paid' : raw.paymentStatus || existing?.paymentStatus,
         paidAt: raw.paidAt || existing?.paidAt || null,
         paymentVerifiedSource: raw.paymentVerifiedSource || existing?.paymentVerifiedSource || '',
@@ -2818,6 +3459,9 @@ export const dataRepository = {
         let bLatest: string | null = null;
 
         for (const ord of orders) {
+          if (ord.status === 'cancelled') {
+            continue;
+          }
           const normalizedTs = ord.createdAt.includes('T')
             ? ord.createdAt
             : ord.createdAt.replace(' ', 'T');
@@ -2826,6 +3470,9 @@ export const dataRepository = {
             continue;
           }
           const split = resolveOrderServiceFeeBreakdown(ord, cfg);
+          if (split.serviceFee <= 0 && (Number(ord.totalAmount) || 0) <= 0) {
+            continue;
+          }
           if (ord.paymentMethod === 'bank_transfer') bankCount += 1;
           else if (ord.paymentMethod === 'ewallet_qris') ewalletCount += 1;
           else cashCount += 1;

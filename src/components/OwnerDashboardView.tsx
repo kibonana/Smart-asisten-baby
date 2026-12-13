@@ -18,6 +18,7 @@ import {
   Loader2,
   PackageCheck,
   Plus,
+  Power,
   Receipt,
   RefreshCw,
   Search,
@@ -58,6 +59,7 @@ import type {
   DashboardReport,
   ReportDateFilter,
   ServiceFeeConfig,
+  StaffAccountRole,
   StoreCategoryRecord,
   StorePublicInfo,
   StoreStaffAccount,
@@ -540,15 +542,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [creatingBranch, setCreatingBranch] = useState(false);
   const [branchMsg, setBranchMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Staff accounts management state
+  // Staff & Sprinter accounts management state (unlimited per store)
   const [staffAccounts, setStaffAccounts] = useState<StoreStaffAccount[]>([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [showStaffForm, setShowStaffForm] = useState(false);
   const [staffName, setStaffName] = useState('');
   const [staffUserId, setStaffUserId] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
+  const [staffRole, setStaffRole] = useState<StaffAccountRole>('sprinter');
+  const [staffFilter, setStaffFilter] = useState<'all' | StaffAccountRole>('all');
   const [staffTargetStoreId, setStaffTargetStoreId] = useState<number>(storeId);
   const [savingStaff, setSavingStaff] = useState(false);
+  const [togglingStaffId, setTogglingStaffId] = useState<string | null>(null);
   const [deletingStaffId, setDeletingStaffId] = useState<string | null>(null);
   const [staffMsg, setStaffMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -847,10 +852,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     e.preventDefault();
     if (!staffToken) return;
     setStaffMsg(null);
-    if (staffName.trim().length < 2 || staffUserId.trim().length < 3 || staffPassword.length < 4) {
+    if (staffName.trim().length < 2 || staffUserId.trim().length < 2 || staffPassword.length < 4) {
       setStaffMsg({
         type: 'err',
-        text: 'Nama pegawai (min 2 karakter), User ID (min 3 karakter), dan Password (min 4 karakter) wajib diisi.',
+        text: 'Nama (min 2 karakter), User ID (min 2 karakter), dan Password (min 4 karakter) wajib diisi.',
       });
       return;
     }
@@ -863,6 +868,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           name: staffName.trim(),
           userId: staffUserId.trim(),
           password: staffPassword,
+          role: staffRole,
         },
         staffToken
       );
@@ -871,11 +877,36 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setStaffUserId('');
       setStaffPassword('');
       setShowStaffForm(false);
-      setStaffMsg({ type: 'ok', text: `Akun pegawai "${created.name}" (${created.userId}) berhasil dibuat.` });
+      const roleLabel = created.role === 'sprinter' ? 'Sprinter' : 'Pegawai / Kasir';
+      setStaffMsg({
+        type: 'ok',
+        text: `Akun ${roleLabel} "${created.name}" (${created.userId}) berhasil dibuat.`,
+      });
     } catch (err: any) {
-      setStaffMsg({ type: 'err', text: err?.message || 'Gagal membuat akun pegawai toko.' });
+      setStaffMsg({ type: 'err', text: err?.message || 'Gagal membuat akun pegawai / Sprinter.' });
     } finally {
       setSavingStaff(false);
+    }
+  };
+
+  const handleToggleStaffAccountActive = async (acc: StoreStaffAccount) => {
+    if (!staffToken) return;
+    const nextActive = !acc.isActive;
+    setTogglingStaffId(acc.id);
+    setStaffMsg(null);
+    try {
+      await dataRepository.toggleStoreStaffAccountActive(acc.id, nextActive, staffToken);
+      setStaffAccounts((prev) =>
+        prev.map((s) => (s.id === acc.id ? { ...s, isActive: nextActive } : s))
+      );
+      setStaffMsg({
+        type: 'ok',
+        text: `Akun "${acc.name}" ${nextActive ? 'diaktifkan kembali' : 'dinonaktifkan'}.`,
+      });
+    } catch (err: any) {
+      setStaffMsg({ type: 'err', text: err?.message || 'Gagal mengubah status akun.' });
+    } finally {
+      setTogglingStaffId(null);
     }
   };
 
@@ -886,7 +917,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       await dataRepository.deleteStoreStaffAccount(acc.id, staffToken);
       setStaffAccounts((prev) => prev.filter((s) => s.id !== acc.id));
-      setStaffMsg({ type: 'ok', text: `Akun pegawai "${acc.name}" dihapus.` });
+      setStaffMsg({ type: 'ok', text: `Akun "${acc.name}" dihapus.` });
     } catch (err: any) {
       setStaffMsg({ type: 'err', text: err?.message || 'Gagal menghapus akun pegawai.' });
     } finally {
@@ -1173,7 +1204,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           </section>
 
-          {/* Panel Akun Pegawai Toko */}
+          {/* Panel Akun Sprinter & Pegawai Toko (Tanpa Batas Jumlah) */}
           <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)]">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -1182,10 +1213,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </span>
                 <div>
                   <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                    Akun Pegawai Toko ({staffAccounts.length})
+                    Akun Sprinter & Pegawai ({staffAccounts.length})
                   </h3>
                   <p className="text-xs text-[#475569]">
-                    Pegawai login melalui portal Konsumen / Toko dan langsung masuk kasir toko
+                    Jumlah akun Sprinter dan Kasir tidak dibatasi dalam 1 toko. Sprinter bertugas menyiapkan barang ke kasir.
                   </p>
                 </div>
               </div>
@@ -1195,9 +1226,38 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Pegawai'}</span>
+                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Akun'}</span>
               </button>
             </div>
+
+            {staffAccounts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {([
+                  { id: 'all', label: `Semua (${staffAccounts.length})` },
+                  {
+                    id: 'sprinter',
+                    label: `Sprinter (${staffAccounts.filter((a) => a.role === 'sprinter').length})`,
+                  },
+                  {
+                    id: 'staff',
+                    label: `Kasir / Pegawai (${staffAccounts.filter((a) => a.role !== 'sprinter').length})`,
+                  },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStaffFilter(tab.id)}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      staffFilter === tab.id
+                        ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-sky-200 hover:bg-sky-50'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {staffMsg && (
               <div
@@ -1216,17 +1276,63 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 onSubmit={handleCreateStaffAccount}
                 className="rounded-2xl bg-[#ECFDF5]/70 border border-emerald-200 p-4 space-y-3"
               >
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                    Pilih Peran Akun
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStaffRole('sprinter')}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        staffRole === 'sprinter'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">Sprinter (Penyiap Barang)</span>
+                      <span
+                        className={`block text-[11px] ${
+                          staffRole === 'sprinter' ? 'text-emerald-100' : 'text-[#64748B]'
+                        }`}
+                      >
+                        Hanya akses Orderan Masuk & checklist kategori
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStaffRole('staff')}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        staffRole === 'staff'
+                          ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                          : 'bg-white text-[#1E293B] border-sky-200 hover:bg-sky-50'
+                      }`}
+                    >
+                      <span className="block text-xs font-extrabold">Kasir / Pegawai Toko</span>
+                      <span
+                        className={`block text-[11px] ${
+                          staffRole === 'staff' ? 'text-sky-100' : 'text-[#64748B]'
+                        }`}
+                      >
+                        Akses portal kasir, katalog, stok & cetak struk
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Nama Pegawai
+                      {staffRole === 'sprinter' ? 'Nama Sprinter' : 'Nama Pegawai / Kasir'}
                     </label>
                     <input
                       type="text"
                       required
                       value={staffName}
                       onChange={(e) => setStaffName(e.target.value)}
-                      placeholder="Contoh: Budi Kasir"
+                      placeholder={
+                        staffRole === 'sprinter' ? 'Contoh: Andi Sprinter' : 'Contoh: Budi Kasir'
+                      }
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
                     />
                   </div>
@@ -1248,20 +1354,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      User ID Login Pegawai
+                      User ID Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
                     </label>
                     <input
                       type="text"
                       required
                       value={staffUserId}
                       onChange={(e) => setStaffUserId(e.target.value)}
-                      placeholder="Contoh: kasir_budi"
+                      placeholder={
+                        staffRole === 'sprinter' ? 'Contoh: sprinter_andi' : 'Contoh: kasir_budi'
+                      }
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Password Login Pegawai
+                      Password Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
                     </label>
                     <input
                       type="text"
@@ -1281,7 +1389,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {savingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Simpan Akun Pegawai
+                    {staffRole === 'sprinter' ? 'Simpan Akun Sprinter' : 'Simpan Akun Pegawai'}
                   </button>
                 </div>
               </form>
@@ -1289,42 +1397,90 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="space-y-2">
               {loadingStaff && staffAccounts.length === 0 ? (
-                <p className="text-xs text-[#475569] py-2">Memuat daftar pegawai...</p>
+                <p className="text-xs text-[#475569] py-2">Memuat daftar akun...</p>
               ) : staffAccounts.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-sky-200 bg-[#F8FAFC] p-4 text-xs text-[#475569]">
-                  Belum ada akun pegawai tambahan. Anda bisa menambahkan kasir/pegawai toko dengan
-                  tombol <strong>Tambah Pegawai</strong> di atas.
+                  Belum ada akun Sprinter atau pegawai tambahan. Klik <strong>Tambah Akun</strong> di atas
+                  untuk membuat akun Sprinter sebanyak yang dibutuhkan.
                 </div>
               ) : (
-                staffAccounts.map((acc) => {
-                  const targetBranch =
-                    branches.find((b) => b.id === acc.storeId)?.name || store.name;
-                  return (
-                    <div
-                      key={acc.id}
-                      className="rounded-2xl border border-sky-100 bg-[#F8FAFC] p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-display font-bold text-sm text-[#1E293B]">
-                          {acc.name}
-                        </p>
-                        <p className="text-xs text-[#475569]">
-                          User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
-                          {targetBranch}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={deletingStaffId === acc.id}
-                        onClick={() => handleDeleteStaffAccount(acc)}
-                        className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
+                staffAccounts
+                  .filter((acc) =>
+                    staffFilter === 'all'
+                      ? true
+                      : staffFilter === 'sprinter'
+                        ? acc.role === 'sprinter'
+                        : acc.role !== 'sprinter'
+                  )
+                  .map((acc) => {
+                    const targetBranch =
+                      branches.find((b) => b.id === acc.storeId)?.name || store.name;
+                    const isSprinter = acc.role === 'sprinter';
+                    return (
+                      <div
+                        key={acc.id}
+                        className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                          acc.isActive
+                            ? 'border-sky-100 bg-[#F8FAFC]'
+                            : 'border-slate-200 bg-slate-100/80 opacity-85'
+                        }`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Hapus
-                      </button>
-                    </div>
-                  );
-                })
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-display font-bold text-sm text-[#1E293B]">
+                              {acc.name}
+                            </p>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                                isSprinter
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : 'bg-sky-50 border-sky-200 text-sky-700'
+                              }`}
+                            >
+                              {isSprinter ? 'Sprinter' : 'Kasir / Pegawai'}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                                acc.isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#475569] mt-0.5">
+                            User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
+                            {targetBranch}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={togglingStaffId === acc.id}
+                            onClick={() => handleToggleStaffAccountActive(acc)}
+                            className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              acc.isActive
+                                ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                                : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            {acc.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingStaffId === acc.id}
+                            onClick={() => handleDeleteStaffAccount(acc)}
+                            className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
               )}
             </div>
           </section>

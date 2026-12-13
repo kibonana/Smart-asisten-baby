@@ -16,12 +16,16 @@ import type {
   DashboardReport,
   DiscountType,
   HomeAdsPayload,
+  OrderItemPrepStatus,
+  OrderStatus,
   PriceTier,
   ProductRecord,
   ReportDateFilter,
   SalesOrderRecord,
+  StaffAccountRole,
   StoreCategoryRecord,
   StorePublicInfo,
+  StoreStaffAccount,
 } from '../types';
 import {
   doesDeveloperAdMatchStore,
@@ -47,6 +51,8 @@ interface OfflineAuthVerifier {
   salt: string;
   hash: string;
   algo: 'pbkdf2' | 'iter-fnv';
+  staffRole?: StaffAccountRole;
+  staffAccount?: StoreStaffAccount;
 }
 
 interface DeviceMetaRecord {
@@ -340,7 +346,11 @@ async function computeSaltedVerifier(
 export async function saveOfflineStoreVerifier(
   store: StorePublicInfo,
   plainPassword: string,
-  overrideUserId?: string
+  overrideUserId?: string,
+  options?: {
+    staffRole?: StaffAccountRole;
+    staffAccount?: StoreStaffAccount;
+  }
 ): Promise<void> {
   const randomBytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -364,10 +374,12 @@ export async function saveOfflineStoreVerifier(
     storeInfo: store,
     offlineAuth: {
       storeId: store.id,
-      userId: (overrideUserId || store.userId).trim(),
+      userId: (overrideUserId || options?.staffAccount?.userId || store.userId).trim(),
       salt,
       hash,
       algo,
+      staffRole: options?.staffRole || options?.staffAccount?.role || 'staff',
+      ...(options?.staffAccount ? { staffAccount: options.staffAccount } : {}),
     },
   });
 }
@@ -375,7 +387,13 @@ export async function saveOfflineStoreVerifier(
 export async function verifyOfflineStoreLogin(
   userId: string,
   password: string
-): Promise<{ ok: boolean; store?: StorePublicInfo; error?: string }> {
+): Promise<{
+  ok: boolean;
+  store?: StorePublicInfo;
+  staffRole?: StaffAccountRole;
+  staffAccount?: StoreStaffAccount;
+  error?: string;
+}> {
   const meta = await getDeviceMeta();
   const verifier = meta.offlineAuth;
   const store = meta.storeInfo;
@@ -408,7 +426,12 @@ export async function verifyOfflineStoreLogin(
       error: store.blockReason || 'Toko sedang dinonaktifkan.',
     };
   }
-  return { ok: true, store };
+  return {
+    ok: true,
+    store,
+    staffRole: verifier.staffRole || verifier.staffAccount?.role || 'staff',
+    staffAccount: verifier.staffAccount,
+  };
 }
 
 export async function saveOfflineOwnerVerifier(
@@ -1510,8 +1533,84 @@ function getDateRange(filter: ReportDateFilter, customDate: string): { startIso:
   return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
+function normalizeDeviceOrderStatus(raw: unknown): OrderStatus {
+  if (
+    raw === 'incoming' ||
+    raw === 'preparing' ||
+    raw === 'ready_for_pickup' ||
+    raw === 'printed' ||
+    raw === 'cancelled'
+  ) {
+    return raw;
+  }
+  return 'incoming';
+}
+
+function getOrderStatusRank(status: OrderStatus): number {
+  switch (status) {
+    case 'cancelled':
+      return 5;
+    case 'printed':
+      return 4;
+    case 'ready_for_pickup':
+      return 3;
+    case 'preparing':
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+function mergeDeviceOrderPair(prev: SalesOrderRecord, next: SalesOrderRecord): SalesOrderRecord {
+  const prevStatus = normalizeDeviceOrderStatus(prev.status);
+  const nextStatus = normalizeDeviceOrderStatus(next.status);
+  const resolvedStatus =
+    prevStatus === 'cancelled' || nextStatus === 'cancelled'
+      ? 'cancelled'
+      : prevStatus === 'printed' || nextStatus === 'printed'
+        ? 'printed'
+        : getOrderStatusRank(nextStatus) >= getOrderStatusRank(prevStatus)
+          ? nextStatus
+          : prevStatus;
+  const takeIncomingDetails = getOrderStatusRank(nextStatus) >= getOrderStatusRank(prevStatus);
+  const isPaid = prev.paymentStatus === 'paid' || next.paymentStatus === 'paid';
+
+  return {
+    ...prev,
+    ...next,
+    id: prev.id ?? next.id,
+    status: resolvedStatus,
+    items: takeIncomingDetails && next.items?.length ? next.items : prev.items,
+    subtotalAmount: takeIncomingDetails ? next.subtotalAmount : prev.subtotalAmount,
+    originalSubtotalAmount:
+      next.originalSubtotalAmount ?? prev.originalSubtotalAmount ?? next.subtotalAmount,
+    serviceFee: takeIncomingDetails ? next.serviceFee ?? prev.serviceFee : prev.serviceFee ?? next.serviceFee,
+    developerFeeShare: takeIncomingDetails
+      ? next.developerFeeShare ?? prev.developerFeeShare
+      : prev.developerFeeShare ?? next.developerFeeShare,
+    storeFeeShare: takeIncomingDetails
+      ? next.storeFeeShare ?? prev.storeFeeShare
+      : prev.storeFeeShare ?? next.storeFeeShare,
+    totalAmount: takeIncomingDetails ? next.totalAmount : prev.totalAmount,
+    assignedSprinterId: next.assignedSprinterId || prev.assignedSprinterId || '',
+    assignedSprinterUserId: next.assignedSprinterUserId || prev.assignedSprinterUserId || '',
+    assignedSprinterName: next.assignedSprinterName || prev.assignedSprinterName || '',
+    claimedAt: next.claimedAt || prev.claimedAt || null,
+    preparingStartedAt: next.preparingStartedAt || prev.preparingStartedAt || null,
+    readyAt: next.readyAt || prev.readyAt || null,
+    cancelledAt: next.cancelledAt || prev.cancelledAt || null,
+    cancelReason: next.cancelReason || prev.cancelReason || '',
+    printedAt:
+      resolvedStatus === 'printed' ? next.printedAt || prev.printedAt || new Date().toISOString() : null,
+    printerName: resolvedStatus === 'printed' ? next.printerName || prev.printerName || '' : '',
+    paymentStatus: isPaid ? 'paid' : next.paymentStatus,
+    paidAt: next.paidAt || prev.paidAt || null,
+    paymentVerifiedSource: next.paymentVerifiedSource || prev.paymentVerifiedSource || '',
+  };
+}
+
 function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
-  const status = order.status === 'printed' ? 'printed' : 'incoming';
+  const status = normalizeDeviceOrderStatus(order.status);
   const paymentMethod =
     order.paymentMethod === 'bank_transfer' || order.paymentMethod === 'ewallet_qris'
       ? order.paymentMethod
@@ -1532,12 +1631,45 @@ function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
       : typeof order.priorityFee === 'number' && Number.isFinite(order.priorityFee) && order.priorityFee > 0
         ? Math.max(0, Math.round(order.priorityFee))
         : undefined;
+  const normalizedItems = (order.items || []).map((it) => {
+    const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+    const unitPrice = Math.max(0, Math.round(Number(it.unitPrice) || 0));
+    const prepStatus: OrderItemPrepStatus =
+      it.prepStatus === 'ready' || it.prepStatus === 'empty' ? it.prepStatus : 'pending';
+    const baseLine = qty * unitPrice;
+    const originalLineTotal = Math.max(
+      0,
+      Math.round(Number(it.originalLineTotal) || (prepStatus === 'empty' ? baseLine : Number(it.lineTotal) || baseLine))
+    );
+    const lineTotal =
+      prepStatus === 'empty'
+        ? 0
+        : Math.max(0, Math.round(Number(it.lineTotal) || originalLineTotal || baseLine));
+    return {
+      ...it,
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+      originalLineTotal,
+      prepStatus,
+    };
+  });
 
   return {
     ...order,
     store_id: order.storeId,
     receiptNumber: order.receiptNumber.trim(),
     note: (order.note || '').trim(),
+    items: normalizedItems,
+    originalSubtotalAmount: Math.max(
+      0,
+      Math.round(
+        Number(order.originalSubtotalAmount) ||
+          normalizedItems.reduce((sum, it) => sum + (Number(it.originalLineTotal) || 0), 0) ||
+          Number(order.subtotalAmount) ||
+          0
+      )
+    ),
     ...(resolvedServiceFee !== undefined ? { serviceFee: resolvedServiceFee } : {}),
     ...(typeof order.developerFeeShare === 'number'
       ? { developerFeeShare: Math.max(0, Math.round(order.developerFeeShare)) }
@@ -1548,6 +1680,14 @@ function normalizeDeviceSaleOrder(order: SalesOrderRecord): SalesOrderRecord {
     status,
     printedAt: status === 'printed' ? order.printedAt || new Date().toISOString() : null,
     printerName: status === 'printed' ? (order.printerName || '').trim() : '',
+    assignedSprinterId: order.assignedSprinterId || '',
+    assignedSprinterUserId: order.assignedSprinterUserId || '',
+    assignedSprinterName: order.assignedSprinterName || '',
+    claimedAt: order.claimedAt || null,
+    preparingStartedAt: order.preparingStartedAt || null,
+    readyAt: order.readyAt || null,
+    cancelledAt: order.cancelledAt || null,
+    cancelReason: order.cancelReason || '',
     paymentMethod,
     paymentStatus,
     paymentChannel: order.paymentChannel || (paymentMethod === 'cash' ? 'Tunai Kasir' : ''),
@@ -1617,21 +1757,7 @@ export async function upsertDeviceSaleOrder(order: SalesOrderRecord): Promise<Sa
   const store = tx.objectStore(STORE_SALES);
   if (existing && typeof existing.id === 'number') {
     const prevNorm = normalizeDeviceSaleOrder(existing);
-    const isPaid =
-      prevNorm.paymentStatus === 'paid' || normalized.paymentStatus === 'paid';
-    const merged: SalesOrderRecord = {
-      ...prevNorm,
-      ...normalized,
-      id: existing.id,
-      status:
-        prevNorm.status === 'printed' || normalized.status === 'printed' ? 'printed' : 'incoming',
-      printedAt: prevNorm.printedAt || normalized.printedAt || null,
-      printerName: prevNorm.printerName || normalized.printerName || '',
-      paymentStatus: isPaid ? 'paid' : normalized.paymentStatus,
-      paidAt: normalized.paidAt || prevNorm.paidAt || null,
-      paymentVerifiedSource:
-        normalized.paymentVerifiedSource || prevNorm.paymentVerifiedSource || '',
-    };
+    const merged = mergeDeviceOrderPair(prevNorm, normalized);
     store.put(merged);
     await txDone(tx);
     return merged;
@@ -1666,6 +1792,9 @@ export async function markDeviceOrderPrinted(
   }
 
   const prevNorm = normalizeDeviceSaleOrder(existing);
+  if (prevNorm.status === 'cancelled') {
+    throw new Error('Orderan ini telah dibatalkan oleh konsumen dan tidak dapat dicetak.');
+  }
   if (prevNorm.paymentMethod !== 'cash' && prevNorm.paymentStatus !== 'paid') {
     throw new Error('Pembayaran online untuk order ini belum terverifikasi LUNAS.');
   }
@@ -1733,20 +1862,7 @@ export async function syncDeviceOrdersSnapshot(
     const prev = existingByReceipt.get(normalized.receiptNumber);
     if (prev && typeof prev.id === 'number') {
       const prevNorm = normalizeDeviceSaleOrder(prev);
-      const isPrinted = prevNorm.status === 'printed' || normalized.status === 'printed';
-      const isPaid = prevNorm.paymentStatus === 'paid' || normalized.paymentStatus === 'paid';
-      store.put({
-        ...prevNorm,
-        ...normalized,
-        id: prev.id,
-        status: isPrinted ? 'printed' : 'incoming',
-        printedAt: normalized.printedAt || prevNorm.printedAt || null,
-        printerName: normalized.printerName || prevNorm.printerName || '',
-        paymentStatus: isPaid ? 'paid' : normalized.paymentStatus,
-        paidAt: normalized.paidAt || prevNorm.paidAt || null,
-        paymentVerifiedSource:
-          normalized.paymentVerifiedSource || prevNorm.paymentVerifiedSource || '',
-      });
+      store.put(mergeDeviceOrderPair(prevNorm, normalized));
     } else {
       store.add(normalized);
     }
@@ -1762,6 +1878,7 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
   let totalUnitsSold = 0;
   let totalRevenue = 0;
   let totalPriorityOrders = 0;
+  let activeTransactionCount = 0;
 
   const brandMap = new Map<
     string,
@@ -1784,14 +1901,17 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
   >();
 
   for (const order of orders) {
+    if (order.status === 'cancelled') continue;
+    activeTransactionCount += 1;
     if (order.isPriorityOrder) {
       totalPriorityOrders += 1;
     }
     for (const item of order.items || []) {
+      if (item.prepStatus === 'empty') continue;
       const brandLabel = (item.brand || '').trim() || 'Umum';
       const brandKey = brandLabel.toLowerCase();
       const qty = Math.max(0, Number(item.quantity) || 0);
-      const lineRev = Math.max(0, Number(item.lineTotal) || qty * (Number(item.unitPrice) || 0));
+      const lineRev = Math.max(0, Number(item.lineTotal) ?? qty * (Number(item.unitPrice) || 0));
 
       totalUnitsSold += qty;
       totalRevenue += lineRev;
@@ -1845,7 +1965,7 @@ function aggregateBrandSalesClient(orders: SalesOrderRecord[]): {
   const topBrand = brandSalesReport[0];
   return {
     brandSalesSummary: {
-      totalTransactions: orders.length,
+      totalTransactions: activeTransactionCount,
       totalUnitsSold,
       totalRevenue,
       totalPriorityOrders,
@@ -1915,9 +2035,11 @@ export async function getDeviceDashboardReport(
     ]);
     for (const remoteOrder of fsOrders) {
       if (remoteOrder.receiptNumber && inRange(remoteOrder.createdAt)) {
-        if (!mergedOrdersMap.has(remoteOrder.receiptNumber)) {
-          mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
-        }
+        const prev = mergedOrdersMap.get(remoteOrder.receiptNumber);
+        mergedOrdersMap.set(
+          remoteOrder.receiptNumber,
+          prev ? mergeDeviceOrderPair(prev, remoteOrder) : remoteOrder
+        );
       }
     }
     for (const remoteRating of fsReviews.appRatings) {
@@ -1955,8 +2077,12 @@ export async function getDeviceDashboardReport(
         const parsed = await safeParseJsonResponse<{ orders?: SalesOrderRecord[] }>(res);
         if (parsed.isJson && parsed.data) {
           for (const remoteOrder of parsed.data.orders || []) {
-            if (remoteOrder.receiptNumber && !mergedOrdersMap.has(remoteOrder.receiptNumber)) {
-              mergedOrdersMap.set(remoteOrder.receiptNumber, remoteOrder);
+            if (remoteOrder.receiptNumber) {
+              const prev = mergedOrdersMap.get(remoteOrder.receiptNumber);
+              mergedOrdersMap.set(
+                remoteOrder.receiptNumber,
+                prev ? mergeDeviceOrderPair(prev, remoteOrder) : remoteOrder
+              );
             }
           }
         }

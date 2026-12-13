@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { buildStoreQrUrl, PLAY_STORE_URL } from '../config/appUrl';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
+import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { HomeAdBannerBar } from './HomeAdBannerBar';
 import { DuluinLogoMark, PastelBagHeartIcon } from './MockupIcons';
 import { useI18n } from '../i18n/I18nContext';
@@ -23,6 +24,8 @@ interface LandingViewProps {
   selectedStore: StorePublicInfo | null;
   homeAds: HomeAdsPayload;
   isBarcodeConsumerMode?: boolean;
+  sessionId?: string;
+  whatsappNumber?: string;
   onSelectConsumer: () => void;
   onSelectStaff: () => void;
   onBackToStoreSelector?: () => void;
@@ -32,6 +35,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
   selectedStore,
   homeAds,
   isBarcodeConsumerMode = false,
+  sessionId,
+  whatsappNumber,
   onSelectConsumer,
   onSelectStaff,
   onBackToStoreSelector,
@@ -362,6 +367,17 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* ACTIVE CONSUMER ORDER TRACKER FOR THIS STORE */}
+      {selectedStore && (
+        <ConsumerOrderTrackerSection
+          storeId={selectedStore.id}
+          storeName={selectedStore.name}
+          sessionId={sessionId}
+          whatsappNumber={whatsappNumber}
+          title={`Pesanan Aktif Anda di ${selectedStore.name}`}
+        />
+      )}
 
       {/* TARGETED BANNER IMAGE ADS */}
       {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />}

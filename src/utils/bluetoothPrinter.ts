@@ -44,6 +44,8 @@ export interface PrintableReceiptItem {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  prepStatus?: 'pending' | 'ready' | 'empty';
+  originalLineTotal?: number;
 }
 
 export interface ReceiptPrintPayload {
@@ -200,6 +202,8 @@ function normalizeItems(items: Array<CartItem | SalesOrderItemRecord>): Printabl
       quantity: raw.quantity,
       unitPrice: raw.unitPrice,
       lineTotal: raw.lineTotal,
+      prepStatus: raw.prepStatus,
+      originalLineTotal: raw.originalLineTotal,
     };
   });
 }
@@ -270,12 +274,14 @@ export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
   lines.push('--------------------------------');
 
   for (const item of normalizedItems) {
-    const itemName = toAsciiThermal(
-      `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`
-    );
+    const isEmpty = item.prepStatus === 'empty';
+    const rawName = `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`;
+    const itemName = toAsciiThermal(isEmpty ? `[KOSONG] ${rawName}` : rawName);
     const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
-    const qtyPrice = `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
-    const subtotal = formatRupiah(item.lineTotal);
+    const qtyPrice = isEmpty
+      ? `${item.quantity}x KOSONG`
+      : `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
+    const subtotal = formatRupiah(isEmpty ? 0 : item.lineTotal);
     lines.push(line1);
     lines.push(padTwoColumns(qtyPrice, subtotal, 32));
   }
@@ -339,12 +345,14 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   // Left align items
   pushBytes(0x1b, 0x61, 0x00);
   for (const item of normalizedItems) {
-    const itemName = toAsciiThermal(
-      `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`
-    );
+    const isEmpty = item.prepStatus === 'empty';
+    const rawName = `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`;
+    const itemName = toAsciiThermal(isEmpty ? `[KOSONG] ${rawName}` : rawName);
     const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
-    const qtyPrice = `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
-    const subtotal = formatRupiah(item.lineTotal);
+    const qtyPrice = isEmpty
+      ? `${item.quantity}x KOSONG`
+      : `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
+    const subtotal = formatRupiah(isEmpty ? 0 : item.lineTotal);
     pushText([line1, padTwoColumns(qtyPrice, subtotal, 32)]);
   }
 

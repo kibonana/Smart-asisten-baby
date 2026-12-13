@@ -25,16 +25,15 @@ import {
 import {
   DEFAULT_BUSINESS_CATEGORIES,
   formatDistanceLabel,
-  formatRupiah,
   INDONESIA_PROVINCES,
 } from '../constants/categories';
 import { dataRepository } from '../services/dataRepository';
 import type {
   BusinessCategoryRecord,
   ConsumerAccount,
-  SalesOrderRecord,
   StorePublicInfo,
 } from '../types';
+import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DuluinLogoMark } from './MockupIcons';
 
@@ -244,34 +243,6 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   useEffect(() => {
     void loadStoresAndCategories();
   }, [loadStoresAndCategories, isOnline]);
-
-  // Real active orders from this device for the signed-in consumer (never fabricated!)
-  const realActiveOrders = useMemo(() => {
-    if (typeof window === 'undefined' || !window.localStorage || allStores.length === 0) {
-      return [];
-    }
-    const cleanPhone = (consumer.phone || '').replace(/\D+/g, '');
-    if (!cleanPhone) return [];
-    const results: Array<{ order: SalesOrderRecord; store: StorePublicInfo }> = [];
-    for (const store of allStores) {
-      try {
-        const raw = window.localStorage.getItem(`duluin_repo_v1:store:${store.id}:orders`);
-        if (!raw) continue;
-        const parsed = JSON.parse(raw) as SalesOrderRecord[];
-        if (!Array.isArray(parsed)) continue;
-        for (const order of parsed) {
-          const orderPhone = (order.whatsappNumber || '').replace(/\D+/g, '');
-          if (order.status === 'incoming' && orderPhone === cleanPhone) {
-            results.push({ order, store });
-          }
-        }
-      } catch {
-        // ignore storage parse error
-      }
-    }
-    results.sort((a, b) => Date.parse(b.order.createdAt) - Date.parse(a.order.createdAt));
-    return results.slice(0, 2);
-  }, [allStores, consumer.phone]);
 
   const filteredManualStores = useMemo(() => {
     const provTarget = provinceFilter.trim().toLowerCase();
@@ -641,57 +612,16 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           </button>
         </section>
 
-        {/* 4. REAL ACTIVE CONSUMER ORDERS ON THIS DEVICE (ONLY SHOWN IF REAL ORDERS EXIST) */}
-        {realActiveOrders.length > 0 && (
-          <section className="space-y-2.5">
-            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] px-0.5">
-              Pesanan Berjalan
-            </h2>
-            <div className="space-y-2.5">
-              {realActiveOrders.map(({ order, store }) => (
-                <div
-                  key={order.receiptNumber}
-                  className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span className="font-semibold">
-                      Pesanan Sedang Diproses ·{' '}
-                      <strong className="text-[#1E293B]">{store.name}</strong>
-                    </span>
-                    <span className="font-mono font-bold text-[#0369A1]">
-                      {formatRupiah(order.totalAmount)}
-                    </span>
-                  </div>
-
-                  <p className="text-xs sm:text-sm font-bold text-emerald-700 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Diproses di Jalur Prioritas (Duluin)</span>
-                  </p>
-
-                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div className="h-full w-2/3 rounded-full bg-emerald-600" />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div>
-                      <p className="text-[11px] text-slate-500">Nomor Pengambilan:</p>
-                      <p className="font-mono text-sm font-extrabold text-[#1E293B]">
-                        {order.receiptNumber}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onSelectStore(store)}
-                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white hover:bg-sky-50 border border-slate-300 text-xs font-bold text-[#1E293B] cursor-pointer"
-                    >
-                      Buka Toko
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        {/* 4. REAL ACTIVE CONSUMER ORDERS (LIVE STOPWATCH, 2-MIN CANCEL, READY NOTIFICATION) */}
+        <ConsumerOrderTrackerSection
+          storesList={allStores}
+          whatsappNumber={consumer.phone}
+          title="Pesanan Berjalan"
+          onOpenStore={(sid) => {
+            const found = allStores.find((s) => s.id === sid);
+            if (found) onSelectStore(found);
+          }}
+        />
 
         {/* 5. NEARBY OR FILTERED STORE LIST */}
         <section className="space-y-3">

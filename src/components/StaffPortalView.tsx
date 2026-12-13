@@ -80,6 +80,7 @@ import { DuluinLogoMark } from './MockupIcons';
 import { OwnerDashboardView } from './OwnerDashboardView';
 import { OwnerPaymentSettingsCard } from './OwnerPaymentSettingsCard';
 import { ProductVisual } from './ProductVisual';
+import { SprinterPortalView } from './SprinterPortalView';
 import {
   ConnectPrinterBar,
   StaffIncomingOrdersView,
@@ -97,7 +98,7 @@ interface StaffPortalViewProps {
   selectedStore: StorePublicInfo | null;
   initialStaffAuth?: {
     store: StorePublicInfo;
-    role: 'staff' | 'owner';
+    role: 'staff' | 'sprinter' | 'owner';
     token: string;
     staffAccount?: StoreStaffAccount;
   } | null;
@@ -298,6 +299,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [ownerToken, setOwnerToken] = useState<string | null>(() =>
     initialSession?.role === 'owner' ? initialSession.token : null
   );
+  const [staffRole, setStaffRole] = useState<'staff' | 'sprinter' | 'owner'>(() =>
+    initialSession?.role || 'staff'
+  );
   const [loggedInStore, setLoggedInStore] = useState<StorePublicInfo | null>(() =>
     initialSession ? initialSession.store : null
   );
@@ -438,12 +442,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (initialStaffAuth) {
       setStaffToken(initialStaffAuth.token);
       setOwnerToken(initialStaffAuth.role === 'owner' ? initialStaffAuth.token : null);
+      setStaffRole(initialStaffAuth.role);
       setLoggedInStore(initialStaffAuth.store);
       setStaffAccount(initialStaffAuth.staffAccount || null);
       setActiveTab(initialStaffAuth.role === 'owner' ? 'dashboard' : 'products');
     } else if (initialOwnerAuth) {
       setStaffToken(initialOwnerAuth.token);
       setOwnerToken(initialOwnerAuth.token);
+      setStaffRole('owner');
       setLoggedInStore(initialOwnerAuth.store);
       setStaffAccount(null);
       setActiveTab('dashboard');
@@ -453,6 +459,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const handleUnauthorized = useCallback(() => {
     setStaffToken(null);
     setOwnerToken(null);
+    setStaffRole('staff');
     setLoggedInStore(null);
     setStaffAccount(null);
     setIncomingOrders([]);
@@ -885,6 +892,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       });
       setStaffToken(result.staffToken);
       setOwnerToken(result.ownerToken);
+      setStaffRole(result.role);
       setLoggedInStore(result.store);
       setStaffAccount(result.staffAccount || null);
       setActiveTab(result.role === 'owner' ? 'dashboard' : 'products');
@@ -1750,10 +1758,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <DuluinLogoMark className="w-14 h-14 shrink-0" />
             <div>
               <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#1E293B]">
-                Login Pegawai / Owner Toko
+                Login Kasir / Sprinter / Owner
               </h1>
               <p className="text-xs sm:text-sm text-[#475569]">
-                Duluin · Kelola katalog, orderan, cabang & pengaturan toko
+                Duluin · Kelola katalog, penyiapan orderan, kasir & pengaturan toko
               </p>
             </div>
           </div>
@@ -1767,7 +1775,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                User ID Pegawai atau Owner
+                User ID Kasir, Sprinter, atau Owner
               </label>
               <input
                 type="text"
@@ -1824,21 +1832,33 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     );
   }
 
-  const netFormPricePreview = dataRepository.computeDiscountedPricing({
-    originalPrice: Number(form.originalPrice) || 0,
-    discountType: form.discountType,
-    discountValue: Number(form.discountValue) || 0,
-  });
-
   const handleLogoutPortal = () => {
     setStaffToken(null);
     setOwnerToken(null);
+    setStaffRole('staff');
     setLoggedInStore(null);
     setStaffAccount(null);
     setIncomingOrders([]);
     onClearInitialAuth?.();
     onBackHome();
   };
+
+  if (staffRole === 'sprinter' || staffAccount?.role === 'sprinter') {
+    return (
+      <SprinterPortalView
+        store={loggedInStore}
+        sprinterAccount={staffAccount}
+        staffToken={staffToken}
+        onLogout={handleLogoutPortal}
+      />
+    );
+  }
+
+  const netFormPricePreview = dataRepository.computeDiscountedPricing({
+    originalPrice: Number(form.originalPrice) || 0,
+    discountType: form.discountType,
+    discountValue: Number(form.discountValue) || 0,
+  });
 
   const incomingOrdersUnusedAnchor = 1;
   void incomingOrdersUnusedAnchor;
@@ -2179,9 +2199,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     : (order.paymentMethod || 'cash') === 'cash'
                       ? { label: 'Cash / Bayar di Toko', cls: 'bg-amber-100 text-amber-900' }
                       : { label: 'Menunggu Pembayaran', cls: 'bg-orange-100 text-orange-800' };
+                const prepLabel =
+                  order.status === 'ready_for_pickup'
+                    ? `Siap Diambil Kasir${order.assignedSprinterName ? ` · ${order.assignedSprinterName}` : ''}`
+                    : order.status === 'preparing'
+                      ? `Disiapkan oleh ${order.assignedSprinterName || 'Sprinter'}`
+                      : 'Menunggu Sprinter';
+                const prepTextClass =
+                  order.status === 'ready_for_pickup'
+                    ? 'text-emerald-700'
+                    : order.status === 'preparing'
+                      ? 'text-[#0369A1]'
+                      : 'text-amber-700';
+                const emptyCount = order.items.filter((it) => it.prepStatus === 'empty').length;
                 const itemsText = order.items
                   .slice(0, 3)
-                  .map((it) => `${it.productName}${it.quantity > 1 ? ` x${it.quantity}` : ''}`)
+                  .map((it) =>
+                    it.prepStatus === 'empty'
+                      ? `${it.productName} (KOSONG)`
+                      : `${it.productName}${it.quantity > 1 ? ` x${it.quantity}` : ''}`
+                  )
                   .join(', ');
                 return (
                   <div
@@ -2205,6 +2242,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         <span>
                           {order.customerName} ({order.whatsappNumber || '-'})
                         </span>
+                      </p>
+                      <p className={`text-[11px] font-extrabold ${prepTextClass}`}>
+                        {prepLabel}
+                        {emptyCount > 0 ? ` · ${emptyCount} barang kosong (Rp 0)` : ''}
                       </p>
                       <p className="flex items-start gap-1.5">
                         <ShoppingBag className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />

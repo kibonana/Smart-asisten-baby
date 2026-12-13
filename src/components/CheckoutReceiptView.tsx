@@ -41,12 +41,14 @@ import type {
   StorePaymentSettings,
   StorePublicInfo,
 } from '../types';
+import { saveTrackedConsumerReceipt } from '../storage/consumerTracker';
 import {
   dispatchLocalStoreSync,
   STORE_SYNC_WINDOW_EVENT,
   subscribeToStoreEvents,
   type StoreSyncEvent,
 } from '../utils/storeSync';
+import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { ProductVisual } from './ProductVisual';
 
 const CHECKOUT_COPY: Record<
@@ -914,6 +916,13 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           paymentTargetSummary: copy.payCashLabel,
           paymentUpdatedAt: nowIso,
         });
+        saveTrackedConsumerReceipt({
+          storeId: store.id,
+          storeName: store.name,
+          receiptNumber: order.receiptNumber,
+          whatsappNumber: order.whatsappNumber,
+          createdAt: order.createdAt,
+        });
         dispatchLocalStoreSync('orders', store.id, order.receiptNumber);
         setCashSubmittedOrder(order);
         return;
@@ -939,6 +948,13 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         paymentUpdatedAt: nowIso,
       });
 
+      saveTrackedConsumerReceipt({
+        storeId: store.id,
+        storeName: store.name,
+        receiptNumber: order.receiptNumber,
+        whatsappNumber: order.whatsappNumber,
+        createdAt: order.createdAt,
+      });
       dispatchLocalStoreSync('orders', store.id, order.receiptNumber);
       setOnlineWaitingOrder(order);
     } catch (err: any) {
@@ -998,6 +1014,17 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 {formatRupiah(cashSubmittedOrder.totalAmount)}
               </span>
             </div>
+          </div>
+
+          <div className="text-left">
+            <ConsumerOrderTrackerSection
+              storeId={store.id}
+              storeName={store.name}
+              sessionId={sessionId}
+              whatsappNumber={cashSubmittedOrder.whatsappNumber}
+              focusReceiptNumber={cashSubmittedOrder.receiptNumber}
+              compact={true}
+            />
           </div>
 
           <button

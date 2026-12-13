@@ -34,7 +34,7 @@ interface InitialLoginViewProps {
   onClearSessionNotice?: () => void;
   onStoreLoginSuccess: (
     store: StorePublicInfo,
-    role: 'staff' | 'owner',
+    role: 'staff' | 'sprinter' | 'owner',
     token: string,
     staffAccount?: StoreStaffAccount
   ) => void;
@@ -648,7 +648,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                     htmlFor="store-login-uid"
                     className="block text-xs font-bold text-[#0F172A] mb-1.5"
                   >
-                    User ID Owner / Pegawai Toko
+                    User ID Owner / Kasir / Sprinter
                   </label>
                   <div className="relative flex items-center rounded-xl bg-slate-50 border border-slate-200 focus-within:border-[#059669] focus-within:bg-white transition-all">
                     <User className="w-4 h-4 text-[#059669] absolute left-3.5 pointer-events-none" />
@@ -657,7 +657,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                       type="text"
                       value={loginUserId}
                       onChange={(e) => setLoginUserId(e.target.value)}
-                      placeholder="Masukkan User ID Owner atau Pegawai"
+                      placeholder="Masukkan User ID Owner, Kasir, atau Sprinter"
                       autoComplete="off"
                       autoCapitalize="none"
                       required

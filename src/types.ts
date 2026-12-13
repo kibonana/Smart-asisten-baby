@@ -44,12 +44,15 @@ export interface SaltedCredentialVerifierPayload {
   version: number;
 }
 
+export type StaffAccountRole = 'staff' | 'sprinter';
+
 export interface StoreStaffAccount {
   id: string;
   storeId: number;
   parentStoreId?: number | null;
   userId: string;
   name: string;
+  role?: StaffAccountRole;
   isActive: boolean;
   authVerifier?: SaltedCredentialVerifierPayload;
   createdAt: string;
@@ -203,7 +206,14 @@ export interface CustomerOrderInfo {
 
 export type ReportDateFilter = 'today' | 'week' | 'month' | 'custom';
 
-export type OrderStatus = 'incoming' | 'printed';
+export type OrderStatus =
+  | 'incoming'
+  | 'preparing'
+  | 'ready_for_pickup'
+  | 'printed'
+  | 'cancelled';
+
+export type OrderItemPrepStatus = 'pending' | 'ready' | 'empty';
 
 export type PaymentMethodId = 'cash' | 'bank_transfer' | 'ewallet_qris';
 
@@ -293,6 +303,8 @@ export interface SalesOrderItemRecord {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  prepStatus?: OrderItemPrepStatus;
+  originalLineTotal?: number;
 }
 
 export interface ServiceFeeConfig {
@@ -380,6 +392,15 @@ export interface SalesOrderRecord {
   totalAmount: number;
   isPriorityOrder: boolean;
   status?: OrderStatus;
+  assignedSprinterId?: string | null;
+  assignedSprinterUserId?: string | null;
+  assignedSprinterName?: string | null;
+  claimedAt?: string | null;
+  preparingStartedAt?: string | null;
+  readyAt?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string;
+  originalSubtotalAmount?: number;
   printedAt?: string | null;
   printerName?: string;
   paymentMethod?: PaymentMethodId;

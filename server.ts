@@ -8,6 +8,9 @@ import {
   BANNER_UPLOAD_DIR,
   buildBillingRecapGroups,
   bulkUpsertProducts,
+  cancelConsumerOrder,
+  claimStoreOrderForSprinter,
+  completeSprinterOrderReady,
   createBranchStore,
   createBusinessCategory,
   createPaymentIntentRecord,
@@ -41,6 +44,7 @@ import {
   listAdVideos,
   listAllStoresForAdmin,
   listBusinessCategories,
+  listConsumerOrders,
   listOwnerBranches,
   listPublicStores,
   listStoreCategories,
@@ -63,6 +67,7 @@ import {
   setStoreActiveStatus,
   setStoreCustomBackground,
   settleOnlinePaymentRecord,
+  toggleStoreStaffAccountActive,
   updateAdBannerTargeting,
   updateAdVideoTargeting,
   updateDeveloperState,
@@ -70,6 +75,7 @@ import {
   updateProductInventory,
   updateStoreCategory,
   updateStoreDetails,
+  updateStoreOrderItemPrepStatus,
   updateStoreStaffPassword,
   upsertAdBanner,
   upsertAdVideo,
@@ -94,10 +100,12 @@ import type {
   CategorySlug,
   DiscountType,
   OrderHistoryPeriod,
+  OrderItemPrepStatus,
   OrderPaymentStatus,
   OrderStatus,
   PaymentMethodId,
   ReportDateFilter,
+  StaffAccountRole,
   StorePaymentSettings,
 } from './src/types.ts';
 
@@ -123,6 +131,10 @@ function normalizeCategorySlugInput(rawSlug: unknown, rawName?: unknown): Catego
 
 interface StaffRequest extends Request {
   staffStoreId?: number;
+  staffRole?: 'staff' | 'sprinter' | 'owner';
+  staffAccountId?: string;
+  staffUserId?: string;
+  staffName?: string;
 }
 
 interface OwnerRequest extends Request {
@@ -240,7 +252,7 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
   const data = verifyToken(header.slice(7).trim());
   if (
     !data ||
-    (data.role !== 'staff' && data.role !== 'owner') ||
+    (data.role !== 'staff' && data.role !== 'sprinter' && data.role !== 'owner') ||
     !Number.isInteger(data.storeId)
   ) {
     res.status(401).json({ error: 'Sesi pegawai telah berakhir. Silakan masuk kembali.' });
@@ -254,7 +266,21 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
     return;
   }
   req.staffStoreId = store.id;
+  req.staffRole = data.role === 'sprinter' ? 'sprinter' : data.role === 'owner' ? 'owner' : 'staff';
+  req.staffAccountId = typeof data.staffAccountId === 'string' ? data.staffAccountId : '';
+  req.staffUserId = typeof data.userId === 'string' ? data.userId : store.userId;
+  req.staffName = typeof data.staffName === 'string' ? data.staffName : '';
   next();
+}
+
+function requireNonSprinterStaffAuth(req: StaffRequest, res: Response, next: NextFunction): void {
+  requireStaffAuth(req, res, () => {
+    if (req.staffRole === 'sprinter') {
+      res.status(403).json({ error: 'Akun Sprinter hanya memiliki akses ke menu Orderan Masuk.' });
+      return;
+    }
+    next();
+  });
 }
 
 function requireOwnerAuth(req: OwnerRequest, res: Response, next: NextFunction): void {
@@ -1092,6 +1118,67 @@ async function startServer() {
     }
   });
 
+  app.get('/api/orders/track', (req, res) => {
+    try {
+      const storeIdRaw = Number(req.query.storeId);
+      const storeId = Number.isInteger(storeIdRaw) && storeIdRaw > 0 ? storeIdRaw : undefined;
+      const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+      const whatsappNumber = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+      const rawReceipts = typeof req.query.receipts === 'string' ? req.query.receipts : '';
+      const receiptNumbers = rawReceipts
+        .split(',')
+        .map((r) => r.trim())
+        .filter(Boolean);
+
+      const orders = listConsumerOrders(storeId, { sessionId, whatsappNumber, receiptNumbers });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ orders });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal melacak status pesanan.' });
+    }
+  });
+
+  app.post('/api/orders/:receiptNumber/cancel', (req, res) => {
+    try {
+      const storeId = Number(req.body?.storeId);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+
+      const result = cancelConsumerOrder(storeId, receiptNumber, {
+        sessionId: typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined,
+        whatsappNumber:
+          typeof req.body?.whatsappNumber === 'string' ? req.body.whatsappNumber.trim() : undefined,
+        reason: typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined,
+      });
+
+      if (!result.ok || !result.order) {
+        const statusCode =
+          result.code === 'NOT_FOUND'
+            ? 404
+            : result.code === 'FORBIDDEN'
+              ? 403
+              : 409;
+        res.status(statusCode).json({ error: result.error || 'Gagal membatalkan orderan.', code: result.code });
+        return;
+      }
+
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        status: 'cancelled',
+      });
+      res.json({ ok: true, order: result.order });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal membatalkan orderan.' });
+    }
+  });
+
   // --- ONLINE PAYMENT INTENTS, WEBHOOK VERIFICATION & STATUS ---
 
   app.post('/api/payments/create-intent', async (req, res) => {
@@ -1340,7 +1427,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/payments/sandbox-simulate-webhook', requireStaffAuth, async (req: StaffRequest, res) => {
+  app.post('/api/payments/sandbox-simulate-webhook', requireNonSprinterStaffAuth, async (req: StaffRequest, res) => {
     try {
       const allowSandbox =
         process.env.NODE_ENV !== 'production' ||
@@ -1458,7 +1545,12 @@ async function startServer() {
       }
 
       if (unified.store) {
-        const role = unified.role === 'owner' ? 'owner' : 'staff';
+        const role: 'owner' | 'sprinter' | 'staff' =
+          unified.role === 'owner'
+            ? 'owner'
+            : unified.role === 'sprinter' || unified.staffAccount?.role === 'sprinter'
+              ? 'sprinter'
+              : 'staff';
         const token = signToken({
           role,
           storeId: unified.store.id,
@@ -1466,6 +1558,8 @@ async function startServer() {
             role === 'owner'
               ? unified.store.ownerUserId || unified.store.userId
               : unified.staffAccount?.userId || unified.store.userId,
+          staffAccountId: unified.staffAccount?.id || '',
+          staffName: unified.staffAccount?.name || '',
         });
         res.json({
           role,
@@ -1560,11 +1654,14 @@ async function startServer() {
   app.post('/api/owner/staff-accounts', requireOwnerAuth, (req: OwnerRequest, res) => {
     try {
       const body = req.body ?? {};
+      const role: StaffAccountRole =
+        String(body.role || '').trim().toLowerCase() === 'sprinter' ? 'sprinter' : 'staff';
       const created = createStoreStaffAccount(req.ownerStoreId!, {
         storeId: body.storeId ? Number(body.storeId) : req.ownerStoreId!,
         userId: String(body.userId || ''),
         password: String(body.password || ''),
         name: String(body.name || ''),
+        role,
       });
       res.status(201).json({
         staffAccount: created,
@@ -1572,6 +1669,25 @@ async function startServer() {
       });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal membuat akun pegawai toko.' });
+    }
+  });
+
+  app.patch('/api/owner/staff-accounts/:id', requireOwnerAuth, (req: OwnerRequest, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const isActive = Boolean(req.body?.isActive);
+      const updated = toggleStoreStaffAccountActive(req.ownerStoreId!, id, isActive);
+      if (!updated) {
+        res.status(404).json({ error: 'Akun pegawai / Sprinter tidak ditemukan.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        staffAccount: updated,
+        staffAccounts: listStoreStaffAccounts(req.ownerStoreId!),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal memperbarui status akun.' });
     }
   });
 
@@ -1784,18 +1900,26 @@ async function startServer() {
         return;
       }
 
+      const staffRole = authResult.staffAccount?.role === 'sprinter' ? 'sprinter' : 'staff';
       const token = signToken({
-        role: 'staff',
+        role: staffRole,
         storeId: authResult.store.id,
         userId: authResult.staffAccount?.userId || authResult.store.userId,
+        staffAccountId: authResult.staffAccount?.id || '',
+        staffName: authResult.staffAccount?.name || '',
       });
-      res.json({ token, store: authResult.store, staffAccount: authResult.staffAccount });
+      res.json({
+        role: staffRole,
+        token,
+        store: authResult.store,
+        staffAccount: authResult.staffAccount,
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal melakukan verifikasi pegawai.' });
     }
   });
 
-  app.put('/api/staff/background', requireStaffAuth, (req: StaffRequest, res) => {
+  app.put('/api/staff/background', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const rawUrl = typeof req.body?.backgroundUrl === 'string' ? req.body.backgroundUrl.trim() : '';
       const cleanUrl = sanitizePhotoUrl(rawUrl);
@@ -1815,7 +1939,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/staff/background', requireStaffAuth, (req: StaffRequest, res) => {
+  app.delete('/api/staff/background', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       setStoreCustomBackground(req.staffStoreId!, '');
       broadcastStoreEvent(req.staffStoreId!, 'background');
@@ -1836,7 +1960,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/categories', requireStaffAuth, (req: StaffRequest, res) => {
+  app.post('/api/staff/categories', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const body = req.body ?? {};
@@ -1852,7 +1976,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/staff/categories/:slug', requireStaffAuth, (req: StaffRequest, res) => {
+  app.put('/api/staff/categories/:slug', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const currentSlug = String(req.params.slug || '').trim().toLowerCase();
@@ -1868,7 +1992,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/staff/categories/:slug', requireStaffAuth, (req: StaffRequest, res) => {
+  app.delete('/api/staff/categories/:slug', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const slug = String(req.params.slug || '').trim().toLowerCase();
@@ -1900,7 +2024,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/staff/products', requireStaffAuth, (req: StaffRequest, res) => {
+  app.get('/api/staff/products', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       res.json({ products: getAllProducts(req.staffStoreId!, true) });
     } catch (err: any) {
@@ -1908,7 +2032,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/products', requireStaffAuth, (req: StaffRequest, res) => {
+  app.post('/api/staff/products', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const body = req.body ?? {};
@@ -1971,7 +2095,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/products/bulk', requireStaffAuth, (req: StaffRequest, res) => {
+  app.post('/api/staff/products/bulk', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const rawRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
@@ -2010,7 +2134,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/staff/products/:id', requireStaffAuth, (req: StaffRequest, res) => {
+  app.put('/api/staff/products/:id', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const id = Number(req.params.id);
@@ -2080,7 +2204,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/staff/products/:id/inventory', requireStaffAuth, (req: StaffRequest, res) => {
+  app.patch('/api/staff/products/:id/inventory', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const id = Number(req.params.id);
@@ -2115,7 +2239,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/staff/products/:id', requireStaffAuth, (req: StaffRequest, res) => {
+  app.delete('/api/staff/products/:id', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const id = Number(req.params.id);
@@ -2324,7 +2448,7 @@ async function startServer() {
     }
   }
 
-  app.get('/api/dashboard/report', requireStaffAuth, (req: StaffRequest, res) => {
+  app.get('/api/dashboard/report', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const rawFilter = String(req.query.filter || 'today');
@@ -2339,7 +2463,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/staff/sales-orders', requireStaffAuth, (req: StaffRequest, res) => {
+  app.get('/api/staff/sales-orders', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const rawFilter = String(req.query.filter || 'today');
@@ -2358,8 +2482,15 @@ async function startServer() {
     try {
       const storeId = req.staffStoreId!;
       const rawStatus = String(req.query.status || 'all').trim().toLowerCase();
-      const status: OrderStatus | 'all' =
-        rawStatus === 'incoming' || rawStatus === 'printed' ? rawStatus : 'all';
+      const status: OrderStatus | 'active' | 'all' =
+        rawStatus === 'active' ||
+        rawStatus === 'incoming' ||
+        rawStatus === 'preparing' ||
+        rawStatus === 'ready_for_pickup' ||
+        rawStatus === 'printed' ||
+        rawStatus === 'cancelled'
+          ? (rawStatus as OrderStatus | 'active')
+          : 'all';
 
       const rawPeriod = String(req.query.period || 'all').trim().toLowerCase();
       const period: OrderHistoryPeriod | 'all' =
@@ -2371,7 +2502,10 @@ async function startServer() {
       const endIso = typeof req.query.endIso === 'string' ? req.query.endIso.trim() : undefined;
 
       const orders = listStoreOrdersByStatus(storeId, { status, period, startIso, endIso });
-      const totalRevenue = orders.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+      const totalRevenue = orders
+        .filter((o) => o.status !== 'cancelled')
+        .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         orders,
         summary: {
@@ -2384,7 +2518,139 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/orders/:receiptNumber/verify-payment', requireStaffAuth, async (req: StaffRequest, res) => {
+  app.post('/api/staff/orders/:receiptNumber/claim', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+      const sprinterId = req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
+      const sprinterUserId = req.staffUserId || sprinterId;
+      const sprinterName = req.staffName || req.staffUserId || 'Sprinter';
+
+      const result = claimStoreOrderForSprinter(storeId, receiptNumber, {
+        id: sprinterId,
+        userId: sprinterUserId,
+        name: sprinterName,
+      });
+
+      if (!result.ok || !result.order) {
+        res.status(result.conflict ? 409 : 400).json({
+          error: result.error || 'Gagal mengklaim orderan.',
+          conflict: Boolean(result.conflict),
+          holderName: result.holderName,
+        });
+        return;
+      }
+
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        status: result.order.status,
+        assignedSprinterName: result.order.assignedSprinterName,
+      });
+      res.json({ ok: true, order: result.order });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengambil alih penyiapan orderan.' });
+    }
+  });
+
+  app.post('/api/staff/orders/:receiptNumber/prep-item', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+      const rawPrep = String(req.body?.prepStatus || '').trim().toLowerCase();
+      const prepStatus: OrderItemPrepStatus =
+        rawPrep === 'ready' || rawPrep === 'empty' ? rawPrep : 'pending';
+      const itemIndex =
+        typeof req.body?.itemIndex === 'number' && Number.isInteger(req.body.itemIndex)
+          ? req.body.itemIndex
+          : undefined;
+      const productId =
+        typeof req.body?.productId === 'number' && Number.isInteger(req.body.productId)
+          ? req.body.productId
+          : undefined;
+
+      const callerId =
+        req.staffRole === 'owner'
+          ? undefined
+          : req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
+      const result = updateStoreOrderItemPrepStatus(storeId, receiptNumber, {
+        itemIndex,
+        productId,
+        prepStatus,
+        callerId,
+      });
+
+      if (!result.ok || !result.order) {
+        res.status(result.conflict ? 409 : 400).json({
+          error: result.error || 'Gagal memperbarui status item order.',
+          conflict: Boolean(result.conflict),
+        });
+        return;
+      }
+
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        status: result.order.status,
+      });
+      res.json({ ok: true, order: result.order });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui status item barang.' });
+    }
+  });
+
+  app.post('/api/staff/orders/:receiptNumber/ready', requireStaffAuth, (req: StaffRequest, res) => {
+    try {
+      const storeId = req.staffStoreId!;
+      const receiptNumber = String(req.params.receiptNumber || '').trim();
+      if (!receiptNumber) {
+        res.status(400).json({ error: 'Nomor order wajib diisi.' });
+        return;
+      }
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      const itemsPrep = rawItems.slice(0, 150).map((it: any) => ({
+        index: typeof it?.index === 'number' ? it.index : undefined,
+        productId: typeof it?.productId === 'number' ? it.productId : undefined,
+        prepStatus: (it?.prepStatus === 'empty'
+          ? 'empty'
+          : it?.prepStatus === 'ready'
+            ? 'ready'
+            : 'pending') as OrderItemPrepStatus,
+      }));
+
+      const sprinterId = req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
+      const result = completeSprinterOrderReady(storeId, receiptNumber, itemsPrep, {
+        id: sprinterId,
+        userId: req.staffUserId || sprinterId,
+        name: req.staffName || req.staffUserId || 'Sprinter',
+      });
+
+      if (!result.ok || !result.order) {
+        res.status(result.conflict ? 409 : 400).json({
+          error: result.error || 'Gagal menyelesaikan penyiapan orderan.',
+          conflict: Boolean(result.conflict),
+        });
+        return;
+      }
+
+      broadcastStoreEvent(storeId, 'orders', {
+        receiptNumber,
+        status: 'ready_for_pickup',
+        totalAmount: result.order.totalAmount,
+      });
+      res.json({ ok: true, order: result.order });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menandai order siap diambil.' });
+    }
+  });
+
+  app.post('/api/staff/orders/:receiptNumber/verify-payment', requireNonSprinterStaffAuth, async (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const receiptNumber = String(req.params.receiptNumber || '').trim();
@@ -2417,7 +2683,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/staff/orders/:receiptNumber/print', requireStaffAuth, (req: StaffRequest, res) => {
+  app.post('/api/staff/orders/:receiptNumber/print', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const storeId = req.staffStoreId!;
       const receiptNumber = String(req.params.receiptNumber || '').trim();
