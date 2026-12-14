@@ -19,6 +19,7 @@ import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView } from './components/LandingView';
 import { DuluinLogoMark, PastelBagHeartIcon } from './components/MockupIcons';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
 import { StaffPortalView } from './components/StaffPortalView';
@@ -29,6 +30,7 @@ import {
 } from './config/appVersion';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useI18n } from './i18n/I18nContext';
+import type { AppLanguage } from './i18n/types';
 import { safeParseJsonResponse } from './services/apiClient';
 import {
   clearAllSavedSessions,
@@ -135,8 +137,255 @@ const EMPTY_HOME_ADS: HomeAdsPayload = {
   banners: [],
 };
 
+interface AppUiCopy {
+  adCheckoutLabel: string;
+  adCatalogLabel: string;
+  notifConfirmedTitle: (receipt: string) => string;
+  notifConfirmedBody: (store: string, count: number) => string;
+  ratingBtn: string;
+  devShort: string;
+  logoutShort: string;
+  barcodeOpening: string;
+  barcodeFailedTitle: string;
+  postOrderSentBadge: (store: string) => string;
+  postOrderWaitAsk: string;
+  postOrderRedirectIn: (sec: number) => string;
+  postOrderDoneTitle: string;
+  postOrderDoneRedirect: (sec: number) => string;
+  backHomeBtn: string;
+  mainNavAria: string;
+  storeFallback: string;
+  barcodeOfflineErr: string;
+}
+
+const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
+  id: {
+    adCheckoutLabel: 'Iklan Sponsor · Rincian Orderan',
+    adCatalogLabel: 'Iklan Pembuka Katalog Toko',
+    notifConfirmedTitle: (receipt) => `Pesanan Dikonfirmasi #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} menerima pesanan Anda (${count} item).`,
+    ratingBtn: 'Penilaian',
+    devShort: 'Pengembang',
+    logoutShort: 'Keluar',
+    barcodeOpening: 'Membuka halaman toko Duluin...',
+    barcodeFailedTitle: 'Toko Tidak Dapat Dibuka',
+    postOrderSentBadge: (store) => `Orderan Berhasil Dikirim ke ${store}`,
+    postOrderWaitAsk: 'Sambil menunggu orderan kamu disiapkan, bantu rating pengalaman belanja di sini yuk.',
+    postOrderRedirectIn: (sec) => `Menuju halaman penilaian dalam ${sec} detik...`,
+    postOrderDoneTitle: 'Pesanan Anda sedang dipantau real-time dan notifikasi siap diambil akan muncul otomatis.',
+    postOrderDoneRedirect: (sec) => `Terima kasih atas penilaian Anda · Kembali ke Beranda dalam ${sec} detik`,
+    backHomeBtn: 'Kembali ke Beranda',
+    mainNavAria: 'Navigasi Utama',
+    storeFallback: 'Toko',
+    barcodeOfflineErr: 'Gagal memuat toko dari barcode. Periksa koneksi internet Anda.',
+  },
+  en: {
+    adCheckoutLabel: 'Sponsored Ad · Order Summary',
+    adCatalogLabel: 'Store Catalog Welcome Ad',
+    notifConfirmedTitle: (receipt) => `Order Confirmed #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} received your order (${count} items).`,
+    ratingBtn: 'Rating',
+    devShort: 'Developer',
+    logoutShort: 'Sign Out',
+    barcodeOpening: 'Opening Duluin store page...',
+    barcodeFailedTitle: 'Unable to Open Store',
+    postOrderSentBadge: (store) => `Order Sent to ${store}`,
+    postOrderWaitAsk: 'While your order is being prepared, rate your shopping experience here.',
+    postOrderRedirectIn: (sec) => `Opening rating page in ${sec}s...`,
+    postOrderDoneTitle: 'Your order is tracked in real time and a pickup alert will appear automatically when ready.',
+    postOrderDoneRedirect: (sec) => `Thank you for your feedback · Returning Home in ${sec}s`,
+    backHomeBtn: 'Back to Home',
+    mainNavAria: 'Main Navigation',
+    storeFallback: 'Store',
+    barcodeOfflineErr: 'Failed to load store from barcode. Check your internet connection.',
+  },
+  de: {
+    adCheckoutLabel: 'Gesponserte Anzeige · Bestellübersicht',
+    adCatalogLabel: 'Willkommensanzeige · Shop-Katalog',
+    notifConfirmedTitle: (receipt) => `Bestellung bestätigt #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} hat Ihre Bestellung erhalten (${count} Artikel).`,
+    ratingBtn: 'Bewertung',
+    devShort: 'Entwickler',
+    logoutShort: 'Abmelden',
+    barcodeOpening: 'Duluin-Shop wird geöffnet...',
+    barcodeFailedTitle: 'Shop konnte nicht geöffnet werden',
+    postOrderSentBadge: (store) => `Bestellung an ${store} gesendet`,
+    postOrderWaitAsk: 'Während Ihre Bestellung vorbereitet wird, bewerten Sie bitte kurz Ihr Einkaufserlebnis.',
+    postOrderRedirectIn: (sec) => `Weiter zur Bewertung in ${sec} Sek....`,
+    postOrderDoneTitle: 'Ihre Bestellung wird live verfolgt und eine Abholbenachrichtigung erscheint automatisch.',
+    postOrderDoneRedirect: (sec) => `Vielen Dank für Ihre Bewertung · Startseite in ${sec} Sek.`,
+    backHomeBtn: 'Zur Startseite',
+    mainNavAria: 'Hauptnavigation',
+    storeFallback: 'Geschäft',
+    barcodeOfflineErr: 'Shop konnte nicht über den Barcode geladen werden. Internetverbindung prüfen.',
+  },
+  vi: {
+    adCheckoutLabel: 'Quảng cáo · Chi tiết đơn hàng',
+    adCatalogLabel: 'Quảng cáo mở đầu danh mục',
+    notifConfirmedTitle: (receipt) => `Đã xác nhận đơn #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} đã nhận đơn hàng của bạn (${count} món).`,
+    ratingBtn: 'Đánh giá',
+    devShort: 'Nhà phát triển',
+    logoutShort: 'Đăng xuất',
+    barcodeOpening: 'Đang mở trang cửa hàng Duluin...',
+    barcodeFailedTitle: 'Không thể mở cửa hàng',
+    postOrderSentBadge: (store) => `Đã gửi đơn thành công tới ${store}`,
+    postOrderWaitAsk: 'Trong khi chờ cửa hàng chuẩn bị đơn, hãy đánh giá trải nghiệm mua sắm của bạn nhé.',
+    postOrderRedirectIn: (sec) => `Chuyển sang trang đánh giá sau ${sec} giây...`,
+    postOrderDoneTitle: 'Đơn hàng đang được theo dõi trực tiếp và thông báo nhận hàng sẽ tự động hiển thị.',
+    postOrderDoneRedirect: (sec) => `Cảm ơn đánh giá của bạn · Quay về trang chủ sau ${sec} giây`,
+    backHomeBtn: 'Quay về Trang chủ',
+    mainNavAria: 'Điều hướng chính',
+    storeFallback: 'Cửa hàng',
+    barcodeOfflineErr: 'Không thể tải cửa hàng từ mã vạch. Vui lòng kiểm tra kết nối mạng.',
+  },
+  tl: {
+    adCheckoutLabel: 'Sponsored Ad · Buod ng Order',
+    adCatalogLabel: 'Pambungad na Ad ng Katalogo',
+    notifConfirmedTitle: (receipt) => `Nakumpirma ang Order #${receipt}`,
+    notifConfirmedBody: (store, count) => `Natanggap ng ${store} ang iyong order (${count} item).`,
+    ratingBtn: 'Rating',
+    devShort: 'Developer',
+    logoutShort: 'Mag-logout',
+    barcodeOpening: 'Binubuksan ang pahina ng tindahan sa Duluin...',
+    barcodeFailedTitle: 'Hindi Mabuksan ang Tindahan',
+    postOrderSentBadge: (store) => `Matagumpay na Naipadala ang Order sa ${store}`,
+    postOrderWaitAsk: 'Habang inihahanda ang iyong order, i-rate ang karanasan mo sa pamimili rito.',
+    postOrderRedirectIn: (sec) => `Pupunta sa pahina ng rating sa loob ng ${sec} segundo...`,
+    postOrderDoneTitle: 'Sinusubaybayan nang real-time ang iyong order at awtomatikong lalabas ang abiso kapag handa na.',
+    postOrderDoneRedirect: (sec) => `Salamat sa iyong feedback · Babalik sa Home sa ${sec} segundo`,
+    backHomeBtn: 'Bumalik sa Home',
+    mainNavAria: 'Pangunahing Nabigasyon',
+    storeFallback: 'Tindahan',
+    barcodeOfflineErr: 'Nabigong i-load ang tindahan mula sa barcode. Suriin ang iyong internet.',
+  },
+  ko: {
+    adCheckoutLabel: '스폰서 광고 · 주문 내역',
+    adCatalogLabel: '매장 카탈로그 오프닝 광고',
+    notifConfirmedTitle: (receipt) => `주문 접수 완료 #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store}에서 주문을 접수했습니다 (${count}개 품목).`,
+    ratingBtn: '평가하기',
+    devShort: '개발자',
+    logoutShort: '로그아웃',
+    barcodeOpening: 'Duluin 매장 페이지를 여는 중...',
+    barcodeFailedTitle: '매장을 열 수 없습니다',
+    postOrderSentBadge: (store) => `${store}(으)로 주문이 전송되었습니다`,
+    postOrderWaitAsk: '주문이 준비되는 동안 이곳에서의 쇼핑 경험을 평가해 주세요.',
+    postOrderRedirectIn: (sec) => `${sec}초 후 평가 페이지로 이동합니다...`,
+    postOrderDoneTitle: '주문이 실시간으로 추적되고 있으며 준비 완료 시 픽업 알림이 자동으로 표시됩니다.',
+    postOrderDoneRedirect: (sec) => `평가해 주셔서 감사합니다 · ${sec}초 후 홈으로 이동`,
+    backHomeBtn: '홈으로 돌아가기',
+    mainNavAria: '주요 탐색',
+    storeFallback: '매장',
+    barcodeOfflineErr: '바코드에서 매장을 불러오지 못했습니다. 인터넷 연결을 확인하세요.',
+  },
+  ja: {
+    adCheckoutLabel: 'スポンサー広告 · ご注文明細',
+    adCatalogLabel: '店舗カタログ開始広告',
+    notifConfirmedTitle: (receipt) => `ご注文受付完了 #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store}がご注文を受け付けました（${count}点）。`,
+    ratingBtn: '評価する',
+    devShort: '開発者',
+    logoutShort: 'ログアウト',
+    barcodeOpening: 'Duluin店舗ページを開いています...',
+    barcodeFailedTitle: '店舗を開けません',
+    postOrderSentBadge: (store) => `${store}へ注文を送信しました`,
+    postOrderWaitAsk: '商品の準備中に、こちらでのお買い物体験をぜひご評価ください。',
+    postOrderRedirectIn: (sec) => `あと${sec}秒で評価ページへ移動します...`,
+    postOrderDoneTitle: 'ご注文はリアルタイムで追跡されており、準備完了時に受取通知が自動で届きます。',
+    postOrderDoneRedirect: (sec) => `ご評価ありがとうございます · ${sec}秒後にホームへ戻ります`,
+    backHomeBtn: 'ホームに戻る',
+    mainNavAria: 'メインナビゲーション',
+    storeFallback: '店舗',
+    barcodeOfflineErr: 'バーコードから店舗を読み込めませんでした。通信接続をご確認ください。',
+  },
+  ar: {
+    adCheckoutLabel: 'إعلان ممول · تفاصيل الطلب',
+    adCatalogLabel: 'إعلان افتتاح كتالوج المتجر',
+    notifConfirmedTitle: (receipt) => `تم تأكيد الطلب #${receipt}`,
+    notifConfirmedBody: (store, count) => `استلم ${store} طلبك (${count} منتجات).`,
+    ratingBtn: 'التقييم',
+    devShort: 'المطوّر',
+    logoutShort: 'تسجيل الخروج',
+    barcodeOpening: 'جارٍ فتح صفحة متجر Duluin...',
+    barcodeFailedTitle: 'تعذر فتح المتجر',
+    postOrderSentBadge: (store) => `تم إرسال الطلب بنجاح إلى ${store}`,
+    postOrderWaitAsk: 'أثناء تجهيز طلبك، شاركنا تقييمك لتجربة التسوق هنا.',
+    postOrderRedirectIn: (sec) => `الانتقال إلى صفحة التقييم خلال ${sec} ثوانٍ...`,
+    postOrderDoneTitle: 'يتم متابعة طلبك لحظيًا وسيظهر إشعار الجاهزية للاستلام تلقائيًا.',
+    postOrderDoneRedirect: (sec) => `شكرًا لتقييمك · العودة إلى الرئيسية خلال ${sec} ثوانٍ`,
+    backHomeBtn: 'العودة إلى الرئيسية',
+    mainNavAria: 'التنقل الرئيسي',
+    storeFallback: 'المتجر',
+    barcodeOfflineErr: 'تعذر تحميل المتجر من الباركود. تحقق من اتصالك بالإنترنت.',
+  },
+  zh: {
+    adCheckoutLabel: '赞助广告 · 订单详情',
+    adCatalogLabel: '门店目录开屏广告',
+    notifConfirmedTitle: (receipt) => `订单已确认 #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} 已收到您的订单（共 ${count} 件商品）。`,
+    ratingBtn: '评价服务',
+    devShort: '开发者',
+    logoutShort: '退出',
+    barcodeOpening: '正在打开 Duluin 门店页面...',
+    barcodeFailedTitle: '无法打开门店',
+    postOrderSentBadge: (store) => `订单已成功发送至 ${store}`,
+    postOrderWaitAsk: '门店正在为您备货中，欢迎在此为本次购物体验打分评价。',
+    postOrderRedirectIn: (sec) => `${sec} 秒后跳转至评价页面...`,
+    postOrderDoneTitle: '您的订单正在实时跟踪中，备货完成后系统将自动发送取货通知。',
+    postOrderDoneRedirect: (sec) => `感谢您的宝贵评价 · ${sec} 秒后返回首页`,
+    backHomeBtn: '返回首页',
+    mainNavAria: '主导航',
+    storeFallback: '门店',
+    barcodeOfflineErr: '无法通过二维码加载门店，请检查您的网络连接。',
+  },
+  pt: {
+    adCheckoutLabel: 'Anúncio Patrocinado · Resumo do Pedido',
+    adCatalogLabel: 'Anúncio de Abertura do Catálogo',
+    notifConfirmedTitle: (receipt) => `Pedido Confirmado #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} recebeu o seu pedido (${count} itens).`,
+    ratingBtn: 'Avaliar',
+    devShort: 'Programador',
+    logoutShort: 'Sair',
+    barcodeOpening: 'A abrir página da loja Duluin...',
+    barcodeFailedTitle: 'Não Foi Possível Abrir a Loja',
+    postOrderSentBadge: (store) => `Pedido Enviado para ${store}`,
+    postOrderWaitAsk: 'Enquanto preparamos o seu pedido, avalie a sua experiência de compra.',
+    postOrderRedirectIn: (sec) => `A abrir página de avaliação em ${sec}s...`,
+    postOrderDoneTitle: 'O seu pedido está a ser monitorizado em tempo real e receberá alerta automático quando estiver pronto.',
+    postOrderDoneRedirect: (sec) => `Obrigado pela avaliação · A voltar ao Início em ${sec}s`,
+    backHomeBtn: 'Voltar ao Início',
+    mainNavAria: 'Navegação Principal',
+    storeFallback: 'Loja',
+    barcodeOfflineErr: 'Falha ao carregar loja pelo código QR. Verifique a sua ligação à internet.',
+  },
+  ms: {
+    adCheckoutLabel: 'Iklan Tajaan · Butiran Pesanan',
+    adCatalogLabel: 'Iklan Pembuka Katalog Kedai',
+    notifConfirmedTitle: (receipt) => `Pesanan Disahkan #${receipt}`,
+    notifConfirmedBody: (store, count) => `${store} telah menerima pesanan anda (${count} item).`,
+    ratingBtn: 'Penilaian',
+    devShort: 'Pembangun',
+    logoutShort: 'Log Keluar',
+    barcodeOpening: 'Membuka halaman kedai Duluin...',
+    barcodeFailedTitle: 'Kedai Tidak Dapat Dibuka',
+    postOrderSentBadge: (store) => `Pesanan Berjaya Dihantar ke ${store}`,
+    postOrderWaitAsk: 'Sementara pesanan anda disediakan, kongsikan penilaian pengalaman belanja di sini.',
+    postOrderRedirectIn: (sec) => `Menuju ke halaman penilaian dalam ${sec} saat...`,
+    postOrderDoneTitle: 'Pesanan anda dipantau secara masa nyata dan notifikasi sedia diambil akan muncul secara automatik.',
+    postOrderDoneRedirect: (sec) => `Terima kasih atas penilaian anda · Kembali ke Laman Utama dalam ${sec} saat`,
+    backHomeBtn: 'Kembali ke Laman Utama',
+    mainNavAria: 'Navigasi Utama',
+    storeFallback: 'Kedai',
+    barcodeOfflineErr: 'Gagal memuatkan kedai daripada kod bar. Sila semak sambungan internet anda.',
+  },
+};
+
 export default function App() {
-  const { tr } = useI18n();
+  const { language, t, tr } = useI18n();
+  const appCopy = APP_UI_COPY[language] || APP_UI_COPY.en;
+  const appCopyRef = useRef(appCopy);
+  appCopyRef.current = appCopy;
   const trRef = useRef(tr);
   trRef.current = tr;
 
@@ -362,7 +611,7 @@ export default function App() {
               setBarcodeBootError(
                 err instanceof Error
                   ? trRef.current(err.message)
-                  : 'Gagal memuat toko dari barcode. Periksa koneksi internet Anda.'
+                  : appCopyRef.current.barcodeOfflineErr
               );
             }
           }
@@ -461,9 +710,9 @@ export default function App() {
     if (isBarcodeConsumerMode && selectedStore?.name) {
       document.title = `${selectedStore.name} — Duluin`;
     } else {
-      document.title = 'Duluin — Jalur prioritas belanja harian mu';
+      document.title = `Duluin — ${t('app.subtitleTag')}`;
     }
-  }, [isBarcodeConsumerMode, selectedStore?.name]);
+  }, [isBarcodeConsumerMode, selectedStore?.name, t]);
 
   const refreshActiveStoreFromServer = useCallback(async () => {
     if (!selectedStore?.id) return;
@@ -636,11 +885,11 @@ export default function App() {
         open: true,
         videos: fairVideos,
         skipDelaySeconds: 5,
-        contextLabel: 'Iklan Sponsor · Rincian Orderan',
+        contextLabel: appCopy.adCheckoutLabel,
         mode: 'checkout_entry',
       });
     }
-  }, [activeVideoAds, selectedStore, view]);
+  }, [activeVideoAds, appCopy.adCheckoutLabel, selectedStore, view]);
 
   const handleBuyProduct = (product: ProductRecord) => {
     setCartItems((prev) => {
@@ -719,8 +968,11 @@ export default function App() {
       });
       void triggerSystemNotification({
         dedupeKey: `consumer-${order.receiptNumber}-incoming`,
-        title: `Pesanan Dikonfirmasi #${order.receiptNumber}`,
-        body: `${selectedStore?.name || 'Toko'} menerima pesanan Anda (${order.items.length} item).`,
+        title: appCopyRef.current.notifConfirmedTitle(order.receiptNumber),
+        body: appCopyRef.current.notifConfirmedBody(
+          selectedStore?.name || appCopyRef.current.storeFallback,
+          order.items.length
+        ),
         tag: `duluin-confirmed-${order.receiptNumber}`,
         data: {
           targetRole: 'consumer',
@@ -756,13 +1008,13 @@ export default function App() {
         open: true,
         videos: fairVideos,
         skipDelaySeconds: 5,
-        contextLabel: 'Iklan Pembuka Katalog Toko',
+        contextLabel: appCopy.adCatalogLabel,
         mode: 'consumer_entry',
       });
       return;
     }
     setView('catalog');
-  }, [activeVideoAds, selectedStore, view]);
+  }, [activeVideoAds, appCopy.adCatalogLabel, selectedStore, view]);
 
   const handleAdInterstitialComplete = useCallback(() => {
     const current = adInterstitialRef.current;
@@ -1031,12 +1283,13 @@ export default function App() {
                   {isBarcodeConsumerMode && selectedStore?.name ? selectedStore.name : 'Duluin'}
                 </span>
                 <span className="block text-[10px] sm:text-xs font-semibold text-[#475569] leading-snug">
-                  Jalur prioritas belanja harian mu
+                  {t('app.subtitleTag')}
                 </span>
               </div>
             </button>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              <LanguageSwitcher />
               <div className="hidden sm:block">
                 <PWAInstallButton />
               </div>
@@ -1055,7 +1308,7 @@ export default function App() {
                   className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] border border-amber-300/80 shadow-xs text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <PastelBagHeartIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span>{view === 'catalog' ? 'Penilaian' : 'Belanja'}</span>
+                  <span>{view === 'catalog' ? appCopy.ratingBtn : t('app.headerShopBtn')}</span>
                 </button>
               )}
 
@@ -1069,22 +1322,22 @@ export default function App() {
                         ? 'text-[#0369A1] bg-[#E0F2FE] border-sky-300'
                         : 'text-[#475569] bg-sky-50/70 border-sky-200/70 hover:text-[#1E293B] hover:bg-sky-100/80'
                     }`}
-                    title="Portal Pengembang"
-                    aria-label="Portal Pengembang"
+                    title={t('app.headerAdminTooltip')}
+                    aria-label={t('app.headerAdminTooltip')}
                   >
                     <Lock className="w-3.5 h-3.5" />
-                    <span className="hidden lg:inline">Pengembang</span>
+                    <span className="hidden lg:inline">{appCopy.devShort}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleLogoutToLogin()}
                     className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs sm:text-sm font-bold text-[#475569] bg-rose-50/70 border border-rose-200/70 hover:text-rose-700 hover:bg-rose-100/80 transition-colors whitespace-nowrap cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-full"
-                    title="Keluar ke Menu Awal"
-                    aria-label="Keluar"
+                    title={t('app.headerLogoutTooltip')}
+                    aria-label={appCopy.logoutShort}
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span className="hidden lg:inline">Keluar</span>
+                    <span className="hidden lg:inline">{appCopy.logoutShort}</span>
                   </button>
                 </>
               )}
@@ -1099,7 +1352,7 @@ export default function App() {
           className="relative z-20 bg-[#FEF3C7] border-b border-amber-300 px-4 py-2 text-center text-xs font-bold text-[#1E293B] flex items-center justify-center gap-2"
         >
           <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-          <span>Mode Offline: Data katalog lokal perangkat tetap dapat dibuka.</span>
+          <span>{t('app.offlineBanner')}</span>
         </div>
       )}
 
@@ -1185,7 +1438,7 @@ export default function App() {
           <main className="max-w-md mx-auto px-4 py-16 text-center space-y-3">
             <div className="bg-white/90 rounded-3xl border border-sky-200 p-6 shadow-md space-y-3">
               <Loader2 className="w-8 h-8 text-[#0284C7] animate-spin mx-auto" />
-              <p className="text-sm font-bold text-[#1E293B]">Membuka halaman toko Duluin...</p>
+              <p className="text-sm font-bold text-[#1E293B]">{appCopy.barcodeOpening}</p>
             </div>
           </main>
         )}
@@ -1195,7 +1448,7 @@ export default function App() {
             <div className="bg-white rounded-3xl border border-rose-200 p-6 text-center space-y-3 shadow-md">
               <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
               <h1 className="font-display text-lg font-bold text-[#1E293B]">
-                Toko Tidak Dapat Dibuka
+                {appCopy.barcodeFailedTitle}
               </h1>
               <p className="text-sm text-[#475569]">{tr(barcodeBootError)}</p>
             </div>
@@ -1261,10 +1514,10 @@ export default function App() {
               <div className="space-y-2.5">
                 <p className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Orderan Berhasil Dikirim ke {selectedStore.name}</span>
+                  <span>{appCopy.postOrderSentBadge(selectedStore.name)}</span>
                 </p>
                 <h1 className="font-display text-lg sm:text-2xl font-extrabold text-[#1E293B] leading-snug max-w-lg mx-auto">
-                  Sambil menunggu orderan kamu disiapkan, bantu rating pengalaman belanja di sini yuk.
+                  {appCopy.postOrderWaitAsk}
                 </h1>
               </div>
 
@@ -1279,7 +1532,7 @@ export default function App() {
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-[#475569] font-semibold">
-                  Menuju halaman penilaian dalam {postOrderWaitSec} detik...
+                  {appCopy.postOrderRedirectIn(postOrderWaitSec)}
                 </p>
               </div>
             </section>
@@ -1328,10 +1581,10 @@ export default function App() {
 
               <div className="space-y-2.5">
                 <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#1E293B] leading-snug max-w-lg mx-auto">
-                  Pesanan Anda sedang dipantau real-time dan notifikasi siap diambil akan muncul otomatis.
+                  {appCopy.postOrderDoneTitle}
                 </h1>
                 <p className="text-xs sm:text-sm text-[#475569] tabular-nums">
-                  Terima kasih atas penilaian Anda · Kembali ke Beranda dalam {postOrderDoneSec} detik
+                  {appCopy.postOrderDoneRedirect(postOrderDoneSec)}
                 </p>
               </div>
 
@@ -1341,7 +1594,7 @@ export default function App() {
                 className="btn-pastel-spring min-h-[48px] px-7 py-3 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Home className="w-4 h-4 shrink-0" />
-                <span>Kembali ke Beranda</span>
+                <span>{appCopy.backHomeBtn}</span>
               </button>
             </section>
 
@@ -1472,7 +1725,7 @@ export default function App() {
 
       {showBottomNav && (
         <nav
-          aria-label="Navigasi Utama"
+          aria-label={appCopy.mainNavAria}
           className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-sky-200/80 shadow-[0_-8px_28px_rgba(148,163,184,0.16)] pb-[env(safe-area-inset-bottom)]"
         >
           <div className="max-w-md mx-auto px-4 min-h-[60px] sm:min-h-[64px] py-1.5 flex items-center justify-center">
@@ -1492,7 +1745,7 @@ export default function App() {
               }`}
             >
               <Home className="w-5 h-5 shrink-0" />
-              <span className="text-xs sm:text-sm leading-tight text-center">Beranda</span>
+              <span className="text-xs sm:text-sm leading-tight text-center">{t('app.navHome')}</span>
             </button>
           </div>
         </nav>

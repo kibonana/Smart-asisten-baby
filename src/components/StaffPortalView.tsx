@@ -63,7 +63,7 @@ import {
   unsubscribeCurrentPushDevice,
 } from '../services/notificationService';
 import { isFirebaseConfigured } from '../services/firebase';
-import { safeParseJsonResponse } from '../services/apiClient';
+import { safeParseJsonResponse, toFriendlyErrorMessage } from '../services/apiClient';
 import {
   fetchStoreFromFirestore,
   subscribeStoreCategoriesInFirestore,
@@ -84,6 +84,7 @@ import type {
   StoreStaffAccount,
 } from '../types';
 import { DuluinLogoMark } from './MockupIcons';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { OwnerAccordionCard } from './OwnerAccordionCard';
 import { OwnerDashboardView } from './OwnerDashboardView';
@@ -384,6 +385,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [ownerBillingRecap, setOwnerBillingRecap] = useState<BillingGroupSummary | null>(null);
   const [ownerFeeConfig, setOwnerFeeConfig] = useState<ServiceFeeConfig | null>(null);
   const [ordersSubTab, setOrdersSubTab] = useState<'incoming' | 'history'>('incoming');
+  const [localFocusReceipt, setLocalFocusReceipt] = useState<string | null>(null);
   const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
   const [orderAlertToast, setOrderAlertToast] = useState<{
     id: string;
@@ -561,7 +563,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       } catch (err: unknown) {
         setBannerMessage({
           type: 'err',
-          text: err instanceof Error ? tr(err.message) : copy.errLoadProducts,
+          text: tr(toFriendlyErrorMessage(err, copy.errLoadProducts)),
         });
       } finally {
         setLoadingProducts(false);
@@ -629,9 +631,9 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-${isPaidOnlineNow ? 'paid' : 'new-cash'}`,
               title: isPaidOnlineNow
-                ? `Pembayaran Lunas #${order.receiptNumber}`
-                : `Orderan Cash Baru #${order.receiptNumber}`,
-              body: `${order.customerName || 'Konsumen'} · ${formatRupiah(Number(order.totalAmount) || 0)}`,
+                ? copy.notifPaidTitle(order.receiptNumber)
+                : copy.notifCashTitle(order.receiptNumber),
+              body: `${order.customerName || copy.notifConsumerFallback} · ${formatRupiah(Number(order.totalAmount) || 0)}`,
               tag: `duluin-store-${storeId}-${order.receiptNumber}`,
               data: {
                 targetRole,
@@ -643,8 +645,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (isReadyForCashierNow) {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-ready`,
-              title: `Siap Kasir #${order.receiptNumber}`,
-              body: `Sprinter selesai menyiapkan orderan ${order.customerName || 'Konsumen'}.`,
+              title: copy.notifReadyTitle(order.receiptNumber),
+              body: copy.notifReadyBody(order.customerName || copy.notifConsumerFallback),
               tag: `duluin-cashier-ready-${storeId}-${order.receiptNumber}`,
               data: {
                 targetRole,
@@ -656,8 +658,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (orderStatus === 'preparing' && prevOrderPart !== 'preparing') {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-preparing`,
-              title: `Sedang Disiapkan #${order.receiptNumber}`,
-              body: `${order.assignedSprinterName || 'Sprinter'} mulai menyiapkan pesanan ${order.customerName || 'Konsumen'}.`,
+              title: copy.notifPreparingTitle(order.receiptNumber),
+              body: copy.notifPreparingBody(
+                order.assignedSprinterName || copy.sprinterFallback,
+                order.customerName || copy.notifConsumerFallback
+              ),
               tag: `duluin-cashier-prep-${storeId}-${order.receiptNumber}`,
               data: {
                 targetRole,
@@ -669,8 +674,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (orderStatus === 'cancelled' && prevOrderPart !== 'cancelled') {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-cancelled`,
-              title: `Orderan Dibatalkan #${order.receiptNumber}`,
-              body: `${order.customerName || 'Konsumen'} membatalkan pesanan.`,
+              title: copy.notifCancelledTitle(order.receiptNumber),
+              body: copy.notifCancelledBody(order.customerName || copy.notifConsumerFallback),
               tag: `duluin-cancel-${storeId}-${order.receiptNumber}`,
               data: {
                 targetRole,
@@ -688,7 +693,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         playStaffOrderNotificationChime(latestAlert.kind);
       }
     },
-    [loggedInStore?.id, staffRole]
+    [loggedInStore?.id, staffRole, copy]
   );
 
   const loadIncomingOrders = useCallback(
@@ -921,8 +926,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         });
       }
     }
-    return Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
-  }, [products, staffCategories]);
+    return Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name, language));
+  }, [products, staffCategories, language]);
 
   const resolveStaffCatName = useCallback(
     (slug: string | null | undefined): string => {
@@ -936,14 +941,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const allBrands = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
     for (const p of products) {
-      const cleanBrand = (p.brand || '').trim() || 'Umum';
+      const cleanBrand = (p.brand || '').trim() || copy.otherBrand;
       const key = cleanBrand.toLowerCase();
       const entry = map.get(key);
       if (entry) entry.count += 1;
       else map.set(key, { key, label: cleanBrand, count: 1 });
     }
-    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'id'));
-  }, [products]);
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, language));
+  }, [products, copy.otherBrand, language]);
 
   const brandsInSelectedCategory = useMemo(() => {
     if (!catalogCategory) return [];
@@ -953,14 +958,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         ? products
         : products.filter((p) => String(p.categorySlug || '').trim().toLowerCase() === catalogCategory);
     for (const p of scoped) {
-      const cleanBrand = (p.brand || '').trim() || 'Umum';
+      const cleanBrand = (p.brand || '').trim() || copy.otherBrand;
       const key = cleanBrand.toLowerCase();
       const entry = map.get(key);
       if (entry) entry.count += 1;
       else map.set(key, { key, label: cleanBrand, count: 1 });
     }
-    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'id'));
-  }, [products, catalogCategory]);
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, language));
+  }, [products, catalogCategory, copy.otherBrand, language]);
 
   const displayedCatalogProducts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -981,10 +986,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         String(p.categorySlug || '').trim().toLowerCase() === catalogCategory;
       if (!matchesCat) return false;
       if (catalogBrand === 'ALL') return true;
-      const bName = ((p.brand || '').trim() || 'Umum').toLowerCase();
+      const bName = ((p.brand || '').trim() || copy.otherBrand).toLowerCase();
       return bName === catalogBrand.toLowerCase();
     });
-  }, [products, searchFilter, catalogCategory, catalogBrand, resolveStaffCatName]);
+  }, [products, searchFilter, catalogCategory, catalogBrand, resolveStaffCatName, copy.otherBrand]);
 
   const inventoryProducts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -1083,7 +1088,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     await loadIncomingOrders(bound.id, staffToken);
     setBannerMessage({
       type: 'ok',
-      text: `Beralih mengelola toko/cabang: ${bound.name}`,
+      text: copy.okSwitchedBranch(bound.name),
     });
   };
 
@@ -1168,7 +1173,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const dataUrl = await compressImageFileToDataUrl(file);
       setForm((prev) => ({ ...prev, [field]: dataUrl }));
     } catch (err: unknown) {
-      setModalNotice({ type: 'err', text: err instanceof Error ? tr(err.message) : copy.errUploadImg });
+      setModalNotice({ type: 'err', text: tr(toFriendlyErrorMessage(err, copy.errUploadImg)) });
     }
   };
 
@@ -1190,7 +1195,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       if (!typedName || !slug) {
         setModalNotice({
           type: 'err',
-          text: 'Nama kategori produk wajib diisi dengan huruf atau angka.',
+          text: copy.errNeedCatNameOrAlnum,
         });
         return;
       }
@@ -1202,7 +1207,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       if (!selectedSlug) {
         setModalNotice({
           type: 'err',
-          text: 'Pilih kategori yang tersedia atau buat kategori baru.',
+          text: copy.errChooseOrCreateCat,
         });
         return;
       }
@@ -1320,7 +1325,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       });
       await loadProducts(loggedInStore.id);
     } catch (err: unknown) {
-      setModalNotice({ type: 'err', text: err instanceof Error ? tr(err.message) : copy.errSaveProduct });
+      setModalNotice({ type: 'err', text: tr(toFriendlyErrorMessage(err, copy.errSaveProduct)) });
     } finally {
       setSavingProduct(false);
     }
@@ -1329,7 +1334,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   // --- EXCEL BULK IMPORT HANDLERS ---
   const handleDownloadExcelTemplate = () => {
     const sampleData = [
-      ['Nama Barang', 'Kode Barang', 'Harga'],
+      [copy.excelColName, copy.excelColBarcode, copy.excelColPrice],
       ['Minyak Goreng Bimoli 1L', '8992696101122', 18500],
       ['Air Mineral Aqua 600ml', '8886008101053', 3500],
       ['Indomie Goreng Original', '089686010947', 3100],
@@ -1337,7 +1342,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     const ws = XLSX.utils.aoa_to_sheet(sampleData);
     ws['!cols'] = [{ wch: 30 }, { wch: 18 }, { wch: 12 }];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Daftar Produk');
+    XLSX.utils.book_append_sheet(wb, ws, copy.excelSheetName);
     XLSX.writeFile(wb, 'template-produk-duluin.xlsx');
   };
 
@@ -1352,12 +1357,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       const workbook = XLSX.read(buffer, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
-        throw new Error('File Excel kosong atau tidak memiliki lembar data.');
+        throw new Error(copy.errExcelEmpty);
       }
       const sheet = workbook.Sheets[firstSheetName];
       const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
       if (!matrix || matrix.length === 0) {
-        throw new Error('Tidak ada baris data pada file Excel ini.');
+        throw new Error(copy.errExcelNoRows);
       }
 
       // Auto-detect header row among first 5 rows
@@ -1405,15 +1410,15 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         let reason = '';
         if (!name || name.length < 2) {
           valid = false;
-          reason = 'Nama Barang kosong';
+          reason = copy.excelReasonEmptyName;
         } else if (!Number.isFinite(price) || price < 0) {
           valid = false;
-          reason = 'Harga tidak valid';
+          reason = copy.excelReasonBadPrice;
         }
 
         parsedRows.push({
           rowNumber: r + 1,
-          name: name || '(Kosong)',
+          name: name || copy.excelEmptyNameCell,
           barcode,
           price: Number.isFinite(price) && price >= 0 ? price : 0,
           valid,
@@ -1422,13 +1427,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       }
 
       if (parsedRows.length === 0) {
-        throw new Error('Tidak ditemukan baris produk. Pastikan kolom: Nama Barang, Kode Barang, Harga.');
+        throw new Error(copy.errExcelNoProductRows);
       }
       setExcelRows(parsedRows);
     } catch (err: unknown) {
       setModalNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal membaca file Excel.',
+        text: tr(toFriendlyErrorMessage(err, copy.errExcelRead)),
       });
     } finally {
       setExcelParsing(false);
@@ -1450,7 +1455,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       if (!typedName || !slug) {
         setModalNotice({
           type: 'err',
-          text: 'Nama kategori produk wajib diisi sebelum mengimpor file Excel.',
+          text: copy.errExcelNeedCategoryName,
         });
         return;
       }
@@ -1462,7 +1467,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       if (!selectedSlug) {
         setModalNotice({
           type: 'err',
-          text: 'Pilih kategori tujuan atau tulis nama kategori baru.',
+          text: copy.errExcelChooseCategory,
         });
         return;
       }
@@ -1490,13 +1495,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setExcelFileName('');
       setBannerMessage({
         type: 'ok',
-        text: `Berhasil mengimpor ${result.importedCount} produk ke kategori "${resolvedCategoryName}" (${loggedInStore.name}).`,
+        text: copy.okExcelImported(result.importedCount, resolvedCategoryName, loggedInStore.name),
       });
       await loadProducts(loggedInStore.id);
     } catch (err: unknown) {
       setModalNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal mengimpor data produk dari Excel.',
+        text: tr(toFriendlyErrorMessage(err, copy.errExcelImport)),
       });
     } finally {
       setExcelImporting(false);
@@ -1531,7 +1536,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     const cleanName = categoryNameInput.trim();
     const derivedSlug = slugifyStoreCategoryName(cleanName);
     if (!cleanName || !derivedSlug) {
-      setCategoryModalNotice('Nama kategori wajib diisi dengan huruf atau angka.');
+      setCategoryModalNotice(copy.errCatNameInvalid);
       return;
     }
 
@@ -1550,7 +1555,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
         setBannerMessage({
           type: 'ok',
-          text: `Kategori "${res.category.name}" berhasil diperbarui.`,
+          text: copy.okCatUpdated(res.category.name),
         });
       } else {
         const created = await dataRepository.createStoreCategory(
@@ -1560,16 +1565,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         );
         setBannerMessage({
           type: 'ok',
-          text: `Kategori "${created.name}" berhasil dibuat dan siap digunakan.`,
+          text: copy.okCatCreated(created.name),
         });
       }
       setCategoryModalMode(null);
       setEditingCategoryTarget(null);
       await loadProducts(loggedInStore.id);
     } catch (err: unknown) {
-      setCategoryModalNotice(
-        err instanceof Error ? tr(err.message) : 'Gagal menyimpan kategori toko.'
-      );
+      setCategoryModalNotice(tr(toFriendlyErrorMessage(err, copy.errCatSave)));
     } finally {
       setSavingCategory(false);
     }
@@ -1605,7 +1608,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (deleteCategoryTarget.count > 0) {
       if (deleteReassignMode === 'existing') {
         if (!deleteReassignSlug) {
-          setDeleteCategoryNotice('Pilih kategori tujuan pemindahan produk terlebih dahulu.');
+          setDeleteCategoryNotice(copy.errCatDeleteChooseDest);
           return;
         }
         options = { reassignToSlug: deleteReassignSlug };
@@ -1613,11 +1616,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         const cleanDestName = deleteReassignNewName.trim();
         const destSlug = slugifyStoreCategoryName(cleanDestName);
         if (!cleanDestName || !destSlug) {
-          setDeleteCategoryNotice('Nama kategori tujuan wajib diisi dengan huruf atau angka.');
+          setDeleteCategoryNotice(copy.errCatDeleteDestName);
           return;
         }
         if (destSlug === deleteCategoryTarget.slug) {
-          setDeleteCategoryNotice('Kategori tujuan harus berbeda dari kategori yang dihapus.');
+          setDeleteCategoryNotice(copy.errCatDeleteSameDest);
           return;
         }
         options = {
@@ -1642,14 +1645,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       }
       setBannerMessage({
         type: 'ok',
-        text: `Kategori "${deleteCategoryTarget.name}" berhasil dihapus.`,
+        text: copy.okCatDeleted(deleteCategoryTarget.name),
       });
       setDeleteCategoryTarget(null);
       await loadProducts(loggedInStore.id);
     } catch (err: unknown) {
-      setDeleteCategoryNotice(
-        err instanceof Error ? tr(err.message) : 'Gagal menghapus kategori.'
-      );
+      setDeleteCategoryNotice(tr(toFriendlyErrorMessage(err, copy.errCatDelete)));
     } finally {
       setDeletingCategory(false);
     }
@@ -1716,7 +1717,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     } catch (err: unknown) {
       setBannerMessage({
         type: 'err',
-        text: err instanceof Error ? tr(err.message) : copy.errInventoryFailed,
+        text: tr(toFriendlyErrorMessage(err, copy.errInventoryFailed)),
       });
     } finally {
       setInventoryEdits((prev) => {
@@ -1750,7 +1751,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     } catch (err: unknown) {
       setBannerMessage({
         type: 'err',
-        text: err instanceof Error ? tr(err.message) : copy.errDeleteProduct,
+        text: tr(toFriendlyErrorMessage(err, copy.errDeleteProduct)),
       });
     } finally {
       setDeleting(false);
@@ -1768,12 +1769,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       onBackgroundChanged?.(dataUrl);
       setBannerMessage({
         type: 'ok',
-        text: 'Latar belakang toko berhasil diperbarui.',
+        text: copy.okBgSaved,
       });
     } catch (err: unknown) {
       setBannerMessage({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal memperbarui latar belakang.',
+        text: tr(toFriendlyErrorMessage(err, copy.errBgSave)),
       });
     } finally {
       setSavingBackground(false);
@@ -1789,7 +1790,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       onBackgroundChanged?.('');
       setBannerMessage({
         type: 'ok',
-        text: 'Latar belakang dikembalikan ke tema standar Duluin.',
+        text: copy.okBgReset,
       });
     } finally {
       setSavingBackground(false);
@@ -1814,7 +1815,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     } catch (err: unknown) {
       setBannerMessage({
         type: 'err',
-        text: err instanceof Error ? tr(err.message) : copy.errBackupExport,
+        text: tr(toFriendlyErrorMessage(err, copy.errBackupExport)),
       });
     } finally {
       setBackupBusy(false);
@@ -1835,7 +1836,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     } catch (err: unknown) {
       setBannerMessage({
         type: 'err',
-        text: err instanceof Error ? tr(err.message) : copy.errBackupImport,
+        text: tr(toFriendlyErrorMessage(err, copy.errBackupImport)),
       });
     } finally {
       setBackupBusy(false);
@@ -1847,11 +1848,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     if (!ownerToken || !loggedInStore) return;
     setStaffPasswordMsg(null);
     if (newStaffPasswordInput.trim().length < 4) {
-      setStaffPasswordMsg({ type: 'err', text: 'Password baru minimal 4 karakter.' });
+      setStaffPasswordMsg({ type: 'err', text: copy.errStaffPassMin });
       return;
     }
     if (newStaffPasswordInput !== confirmStaffPasswordInput) {
-      setStaffPasswordMsg({ type: 'err', text: 'Konfirmasi password tidak cocok.' });
+      setStaffPasswordMsg({ type: 'err', text: copy.errStaffPassMismatch });
       return;
     }
     setSavingStaffPassword(true);
@@ -1864,11 +1865,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setLoggedInStore(res.store);
       setNewStaffPasswordInput('');
       setConfirmStaffPasswordInput('');
-      setStaffPasswordMsg({ type: 'ok', text: res.message });
+      setStaffPasswordMsg({ type: 'ok', text: tr(res.message) || copy.okStaffPassUpdated });
     } catch (err: unknown) {
       setStaffPasswordMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal mengubah password pegawai.',
+        text: tr(toFriendlyErrorMessage(err, copy.errStaffPassSave)),
       });
     } finally {
       setSavingStaffPassword(false);
@@ -1885,7 +1886,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           className="inline-flex items-center gap-2 text-sm font-bold text-[#0369A1] hover:text-[#1E293B] mb-5 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Kembali ke Beranda</span>
+          <span>{copy.backToHome}</span>
         </button>
 
         <section className="rounded-3xl bg-white/95 border border-sky-200 p-6 sm:p-8 shadow-[0_20px_50px_rgba(148,163,184,0.22)] space-y-5">
@@ -1893,10 +1894,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <DuluinLogoMark className="w-14 h-14 shrink-0" />
             <div>
               <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#1E293B]">
-                Login Kasir / Sprinter / Owner
+                {copy.loginTitle}
               </h1>
               <p className="text-xs sm:text-sm text-[#475569]">
-                Duluin · Kelola katalog, penyiapan orderan, kasir & pengaturan toko
+                {copy.loginSubtitle}
               </p>
             </div>
           </div>
@@ -1910,34 +1911,34 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                User ID Kasir, Sprinter, atau Owner
+                {copy.loginUidLabel}
               </label>
               <input
                 type="text"
                 required
                 value={userIdInput}
                 onChange={(e) => setUserIdInput(e.target.value)}
-                placeholder="Masukkan User ID"
+                placeholder={copy.loginUidPlaceholder}
                 className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-sky-200 bg-white text-sm text-[#1E293B] focus:outline-none focus:ring-2 focus:ring-sky-300"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#1E293B] mb-1.5">Password</label>
+              <label className="block text-xs font-bold text-[#1E293B] mb-1.5">{copy.loginPassLabel}</label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Masukkan Password"
+                  placeholder={copy.loginPassPlaceholder}
                   className="w-full min-h-[46px] px-4 py-2.5 pr-11 rounded-2xl border border-sky-200 bg-white text-sm text-[#1E293B] focus:outline-none focus:ring-2 focus:ring-sky-300"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#1E293B] cursor-pointer"
-                  aria-label="Lihat Password"
+                  aria-label={copy.togglePassAria}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -1952,12 +1953,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               {authLoading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Memeriksa Akun...</span>
+                  <span>{copy.verifying}</span>
                 </>
               ) : (
                 <>
                   <Lock className="w-4 h-4" />
-                  <span>Masuk Portal Toko</span>
+                  <span>{copy.signInBtn}</span>
                 </>
               )}
             </button>
@@ -2025,7 +2026,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 setActiveTab('products');
                 setOrdersSubTab('incoming');
               }}
-              aria-label="Kembali ke Menu Utama Toko"
+              aria-label={copy.backToStoreMenuAria}
               className="w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -2037,7 +2038,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           <div className="min-w-0 flex-1 text-center px-1">
             <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
               <span className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B]">
-                Menu Toko —
+                {copy.storeMenuPrefix}
               </span>
               <span className="inline-flex items-center gap-1">
                 <DuluinLogoMark className="w-6 h-6 shrink-0" />
@@ -2048,19 +2049,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             </div>
             <p className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug break-words">
               {loggedInStore.name}
-              {loggedInStore.isBranch ? ` (${loggedInStore.branchLabel || 'Cabang'})` : ''} ·{' '}
+              {loggedInStore.isBranch ? ` (${loggedInStore.branchLabel || copy.branchFallback})` : ''} ·{' '}
               {staffAccount?.name || loggedInStore.userId}
             </p>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <LanguageSwitcher />
             <button
               type="button"
               onClick={() => {
                 setActiveTab('incoming');
                 setOrdersSubTab('incoming');
               }}
-              aria-label="Notifikasi Pesanan Masuk"
+              aria-label={copy.bellOrdersAria}
               className="relative w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer"
             >
               <Bell className="w-5 h-5" />
@@ -2097,8 +2099,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <div className="min-w-0">
                 <p className="font-display text-sm font-extrabold">
                   {orderAlertToast.kind === 'paid_online'
-                    ? 'Pembayaran Online Sudah Dibayar · Orderan Baru!'
-                    : 'Orderan Cash Baru Masuk'}
+                    ? copy.toastPaidOnline
+                    : copy.toastNewCash}
                 </p>
                 <p className="text-xs font-semibold">
                   {orderAlertToast.customerName} · {formatRupiah(orderAlertToast.totalAmount)}
@@ -2115,12 +2117,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }}
                 className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-emerald-300 text-[#1E293B] text-xs font-extrabold cursor-pointer"
               >
-                Buka Orderan
+                {copy.openOrdersBtn}
               </button>
               <button
                 type="button"
                 onClick={() => setOrderAlertToast(null)}
-                aria-label="Tutup"
+                aria-label={copy.closeLabel}
                 className="w-8 h-8 rounded-full bg-white/80 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2133,22 +2135,22 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         <section className="rounded-2xl bg-gradient-to-br from-[#FFFDF7] to-[#FEF9EE] border border-amber-200/80 p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 items-start">
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-slate-600">Pendapatan Hari Ini</p>
+              <p className="text-xs font-semibold text-slate-600">{copy.todayRevenueLabel}</p>
               <p className="font-display text-2xl sm:text-3xl font-black text-[#1E293B] tabular-nums">
                 {formatRupiah(todayTotalRevenue)}
               </p>
               <span className="inline-block px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                100% Gratis Tanpa Biaya Langganan
+                {copy.freeNoSubBadge}
               </span>
             </div>
 
             <div className="sm:border-l sm:border-amber-200/70 sm:pl-4 space-y-1">
-              <p className="text-xs font-semibold text-slate-600">Total Transaksi Hari Ini</p>
+              <p className="text-xs font-semibold text-slate-600">{copy.todayTxLabel}</p>
               <p className="font-display text-xl sm:text-2xl font-black text-[#1E293B] tabular-nums">
-                {todayTotalTx} Pesanan
+                {copy.ordersCount(todayTotalTx)}
               </p>
               <p className="text-xs text-slate-600 font-medium tabular-nums">
-                {todayHistorySummary.count} Selesai · {incomingOrders.length} Diproses
+                {copy.txBreakdown(todayHistorySummary.count, incomingOrders.length)}
               </p>
             </div>
           </div>
@@ -2157,24 +2159,27 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           {ownerToken && (
             <div className="pt-3 border-t border-amber-200/80 space-y-2">
               <p className="text-xs font-semibold text-slate-600">
-                Biaya Layanan Aplikasi ({formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL)}/Trx)
+                {copy.appFeeTitle(formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL))}
               </p>
               <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] tabular-nums">
-                Total Tagihan: {formatRupiah(ownerBillingRecap?.totalServiceFee || 0)}
+                {copy.totalFeeDue(formatRupiah(ownerBillingRecap?.totalServiceFee || 0))}
               </p>
               <p className="text-xs text-slate-600 tabular-nums">
-                Bagian Pengembang:{' '}
+                {copy.devShareLabel}{' '}
                 <strong className="text-[#1E293B]">
                   {formatRupiah(ownerBillingRecap?.totalDeveloperShare || 0)}
                 </strong>{' '}
-                | Insentif Toko:{' '}
+                | {copy.storeIncentiveLabel}{' '}
                 <strong className="text-emerald-700">
                   {formatRupiah(ownerBillingRecap?.totalStoreShare || 0)}
                 </strong>
               </p>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Biaya layanan aplikasi Rp5.000/transaksi dibebankan ke konsumen .Rp1.500 insentive
-                Toko, Rp3.500 untuk pemeliharaan sistem aplikasi/bln.
+                {copy.appFeeFormulaNote(
+                  formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL),
+                  formatRupiah(ownerFeeConfig?.storeShare ?? 1500),
+                  formatRupiah(ownerFeeConfig?.developerShare ?? 3500)
+                )}
               </p>
               {ownerBillingRecap && (
                 <div
@@ -2189,10 +2194,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   <Clock className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {ownerBillingRecap.dueStatus === 'settled'
-                      ? 'Tagihan Lunas'
+                      ? copy.feeSettled
                       : ownerBillingRecap.dueStatus === 'overdue'
-                        ? `Lewat Jatuh Tempo (${ownerBillingRecap.maxLateDays} Hari)`
-                        : `Batas Pembayaran: ${ownerBillingRecap.daysRemaining} Hari Lagi (Jatuh Tempo ${ownerBillingRecap.maxLateDays} Hari)`}
+                        ? copy.feeOverdue(ownerBillingRecap.maxLateDays)
+                        : copy.feeDueRemaining(
+                            ownerBillingRecap.daysRemaining,
+                            ownerBillingRecap.maxLateDays
+                          )}
                   </span>
                 </div>
               )}
@@ -2224,7 +2232,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 )}
               </span>
               <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                Pesanan Baru
+                {copy.tileNewOrders}
               </span>
             </button>
 
@@ -2246,7 +2254,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 <Package className="w-5 h-5" />
               </span>
               <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                Katalog Produk
+                {copy.tileCatalog}
               </span>
             </button>
 
@@ -2263,7 +2271,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 <Coins className="w-5 h-5" />
               </span>
               <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                Harga &amp; Diskon
+                {copy.tilePricesDiscounts}
               </span>
             </button>
 
@@ -2280,7 +2288,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 <Store className="w-5 h-5" />
               </span>
               <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                Menu Owner
+                {copy.tileOwnerMenu}
               </span>
             </button>
           </div>
@@ -2301,7 +2309,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }`}
               >
                 <History className="w-3.5 h-3.5" />
-                <span>Riwayat Orderan</span>
+                <span>{copy.btnOrderHistory}</span>
               </button>
 
               <button
@@ -2314,7 +2322,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }`}
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Printer &amp; Backup</span>
+                <span>{copy.btnPrinterBackup}</span>
               </button>
             </div>
 
@@ -2324,7 +2332,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar</span>
+              <span>{copy.logoutToHome}</span>
             </button>
           </div>
         </section>
@@ -2334,7 +2342,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                Pesanan Aktif (Jalur Prioritas)
+                {copy.activePriorityOrdersTitle}
               </h2>
               <button
                 type="button"
@@ -2344,7 +2352,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }}
                 className="text-xs sm:text-sm font-extrabold text-[#0369A1] hover:underline cursor-pointer"
               >
-                Lihat Semua ({incomingOrders.length})
+                {copy.viewAllCount(incomingOrders.length)}
               </button>
             </div>
 
@@ -2352,16 +2360,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               {incomingOrders.slice(0, 2).map((order) => {
                 const statusBadge =
                   order.paymentStatus === 'paid'
-                    ? { label: 'Sudah Dibayar', cls: 'bg-emerald-100 text-emerald-800' }
+                    ? { label: copy.badgePaid, cls: 'bg-emerald-100 text-emerald-800' }
                     : (order.paymentMethod || 'cash') === 'cash'
-                      ? { label: 'Cash / Bayar di Toko', cls: 'bg-amber-100 text-amber-900' }
-                      : { label: 'Menunggu Pembayaran', cls: 'bg-orange-100 text-orange-800' };
+                      ? { label: copy.badgeCashAtStore, cls: 'bg-amber-100 text-amber-900' }
+                      : { label: copy.badgeAwaitingPay, cls: 'bg-orange-100 text-orange-800' };
                 const prepLabel =
                   order.status === 'ready_for_pickup'
-                    ? `Siap Diambil Kasir${order.assignedSprinterName ? ` · ${order.assignedSprinterName}` : ''}`
+                    ? copy.prepReadyBy(order.assignedSprinterName ?? undefined)
                     : order.status === 'preparing'
-                      ? `Disiapkan oleh ${order.assignedSprinterName || 'Sprinter'}`
-                      : 'Menunggu Sprinter';
+                      ? copy.prepBy(order.assignedSprinterName || copy.sprinterFallback)
+                      : copy.prepWaitingSprinter;
                 const prepTextClass =
                   order.status === 'ready_for_pickup'
                     ? 'text-emerald-700'
@@ -2373,7 +2381,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   .slice(0, 3)
                   .map((it) =>
                     it.prepStatus === 'empty'
-                      ? `${it.productName} (KOSONG)`
+                      ? `${it.productName} ${copy.emptyItemTag}`
                       : `${it.productName}${it.quantity > 1 ? ` x${it.quantity}` : ''}`
                   )
                   .join(', ');
@@ -2384,7 +2392,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-display text-sm font-extrabold text-[#1E293B]">
-                        Order #{order.receiptNumber}
+                        {copy.orderNumberPrefix} #{order.receiptNumber}
                       </span>
                       <span
                         className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${statusBadge.cls}`}
@@ -2402,27 +2410,28 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       </p>
                       <p className={`text-[11px] font-extrabold ${prepTextClass}`}>
                         {prepLabel}
-                        {emptyCount > 0 ? ` · ${emptyCount} barang kosong (Rp 0)` : ''}
+                        {emptyCount > 0 ? ` · ${copy.emptyItemsCount(emptyCount)}` : ''}
                       </p>
                       <p className="flex items-start gap-1.5">
                         <ShoppingBag className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
-                        <span>{itemsText || `${order.items.length} produk`}</span>
+                        <span>{itemsText || copy.productsCountFallback(order.items.length)}</span>
                       </p>
                     </div>
 
                     <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-xs font-extrabold text-[#1E293B]">
-                        Total: {formatRupiah(order.totalAmount)}
+                        {copy.totalLabel}: {formatRupiah(order.totalAmount)}
                       </span>
                       <button
                         type="button"
                         onClick={() => {
+                          setLocalFocusReceipt(order.receiptNumber);
                           setActiveTab('incoming');
                           setOrdersSubTab('incoming');
                         }}
                         className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold cursor-pointer"
                       >
-                        Proses &amp; Cetak Struk
+                        {copy.processAndPrintBtn}
                       </button>
                     </div>
                   </div>
@@ -2460,7 +2469,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Cari nama produk, merek, atau kode barang..."
+              placeholder={copy.searchProductsPlaceholder}
               className="w-full min-h-[44px] pl-10 pr-9 py-2 rounded-2xl border border-sky-200 bg-[#F8FAFC] text-sm text-[#1E293B] focus:outline-none focus:ring-2 focus:ring-sky-300"
             />
             {searchFilter && (
@@ -2468,7 +2477,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 type="button"
                 onClick={() => setSearchFilter('')}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#1E293B] cursor-pointer"
-                aria-label="Hapus pencarian"
+                aria-label={copy.clearSearchAria}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2482,7 +2491,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               className="btn-pastel-spring min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>Tambah Produk Baru</span>
+              <span>{copy.addProductBtn}</span>
             </button>
 
             <button
@@ -2491,7 +2500,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>Upload Excel</span>
+              <span>{copy.uploadExcelBtn}</span>
             </button>
           </div>
         </section>
@@ -2503,26 +2512,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           {loadingProducts && products.length === 0 ? (
             <div className="rounded-3xl bg-white border border-sky-200 p-10 text-center space-y-2">
               <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-              <p className="text-sm font-semibold text-[#475569]">Memuat katalog toko...</p>
+              <p className="text-sm font-semibold text-[#475569]">{copy.loadingCatalog}</p>
             </div>
           ) : searchFilter.trim() ? (
             /* Direct Search Results */
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs sm:text-sm font-bold text-[#1E293B]">
-                  Hasil pencarian "{searchFilter}" ({displayedCatalogProducts.length} produk)
+                  {copy.searchResultsHeading(searchFilter, displayedCatalogProducts.length)}
                 </p>
                 <button
                   type="button"
                   onClick={() => setSearchFilter('')}
                   className="text-xs font-bold text-[#0284C7] hover:underline cursor-pointer"
                 >
-                  Reset Pencarian
+                  {copy.resetSearchBtn}
                 </button>
               </div>
               {displayedCatalogProducts.length === 0 ? (
                 <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center text-sm text-[#64748B]">
-                  Tidak ada produk yang cocok dengan pencarian Anda.
+                  {copy.noSearchResults}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -2543,13 +2552,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             />
                           </div>
                           <div className="min-w-0 flex-1 space-y-0.5">
-                            <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || 'Umum'}</p>
+                            <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || copy.otherBrand}</p>
                             <h3 className="font-display text-sm font-extrabold text-[#1E293B] leading-snug">
                               {p.name}
                             </h3>
                             <p className="text-[11px] text-[#64748B]">
                               {resolveStaffCatName(p.categorySlug)}
-                              {p.barcode ? ` · Kode: ${p.barcode}` : ''}
+                              {p.barcode ? ` · ${copy.codePrefix} ${p.barcode}` : ''}
                             </p>
                             <div className="pt-1 flex flex-wrap items-center gap-2">
                               <span className="font-display text-sm font-black text-[#0F172A]">
@@ -2561,7 +2570,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                                 </span>
                               )}
                               <span className="text-[11px] font-semibold text-[#475569]">
-                                Stok: {p.stockQty}
+                                {copy.stockPrefix} {p.stockQty}
                               </span>
                             </div>
                           </div>
@@ -2573,7 +2582,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>Ubah</span>
+                            <span>{copy.editBtn}</span>
                           </button>
                           <button
                             type="button"
@@ -2581,7 +2590,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Hapus</span>
+                            <span>{copy.deleteBtn}</span>
                           </button>
                         </div>
                       </article>
@@ -2596,10 +2605,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div>
                   <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                    Pilih Kategori Produk
+                    {copy.chooseCategoryTitle}
                   </h2>
                   <p className="text-xs text-[#64748B]">
-                    Buat dan atur kategori khusus toko ini. Kategori tersimpan otomatis untuk input stok berikutnya.
+                    {copy.chooseCategorySubtitle}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2609,7 +2618,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-300 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Buat Kategori</span>
+                    <span>{copy.createCategoryBtn}</span>
                   </button>
                   {products.length > 0 && (
                     <button
@@ -2620,7 +2629,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       }}
                       className="min-h-[38px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold cursor-pointer"
                     >
-                      Lihat Semua SKU ({products.length})
+                      {copy.viewAllSkuBtn(products.length)}
                     </button>
                   )}
                 </div>
@@ -2633,10 +2642,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   </div>
                   <div className="space-y-1 max-w-md mx-auto">
                     <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                      Belum Ada Kategori Produk
+                      {copy.emptyCatTitle}
                     </h3>
                     <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-                      Toko Anda masih baru dan daftar kategori masih kosong. Silakan buat kategori sesuai jenis barang toko Anda, atau langsung tambah produk sambil menulis nama kategorinya.
+                      {copy.emptyCatDesc}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -2646,7 +2655,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       className="min-h-[42px] px-5 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-300 text-[#0369A1] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>Buat Kategori Pertama</span>
+                      <span>{copy.createFirstCatBtn}</span>
                     </button>
                     <button
                       type="button"
@@ -2654,7 +2663,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       className="btn-pastel-spring min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Package className="w-4 h-4" />
-                      <span>Tambah Produk &amp; Kategori</span>
+                      <span>{copy.addProductAndCatBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -2678,7 +2687,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             <FolderOpen className="w-4 h-4" />
                           </span>
                           <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold shrink-0">
-                            {cat.count} SKU
+                            {copy.skuCountBadge(cat.count)}
                           </span>
                         </div>
                         <div>
@@ -2700,7 +2709,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           className="min-h-[32px] px-3 py-1 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Edit3 className="w-3 h-3" />
-                          <span>Edit</span>
+                          <span>{copy.editShortBtn}</span>
                         </button>
                         <button
                           type="button"
@@ -2708,7 +2717,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           className="min-h-[32px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
-                          <span>Hapus</span>
+                          <span>{copy.deleteBtn}</span>
                         </button>
                       </div>
                     </div>
@@ -2730,11 +2739,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     className="inline-flex items-center gap-1 text-[#0284C7] hover:underline cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
-                    <span>Kategori</span>
+                    <span>{copy.categoriesBreadcrumb}</span>
                   </button>
                   <ChevronRight className="w-4 h-4 text-[#94A3B8]" />
                   <span>
-                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveStaffCatName(catalogCategory)}
+                    {catalogCategory === 'ALL' ? copy.allCategoriesLabel : resolveStaffCatName(catalogCategory)}
                   </span>
                 </div>
                 <button
@@ -2742,14 +2751,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   onClick={() => setCatalogBrand('ALL')}
                   className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-xs font-extrabold cursor-pointer"
                 >
-                  Tampilkan Semua Brand
+                  {copy.showAllBrandsBtn}
                 </button>
               </div>
 
               {brandsInSelectedCategory.length === 0 ? (
                 <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center space-y-3">
                   <p className="text-sm font-semibold text-[#475569]">
-                    Belum ada produk di kategori ini.
+                    {copy.emptyCategoryProducts}
                   </p>
                   <button
                     type="button"
@@ -2757,7 +2766,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     className="min-h-[42px] px-5 py-2 rounded-full bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>Tambah Produk di Kategori Ini</span>
+                    <span>{copy.addProductInCatBtn}</span>
                   </button>
                 </div>
               ) : (
@@ -2773,7 +2782,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         <p className="font-display text-sm font-extrabold text-[#1E293B]">
                           {b.label}
                         </p>
-                        <p className="text-xs text-[#475569] mt-0.5">{b.count} produk</p>
+                        <p className="text-xs text-[#475569] mt-0.5">{copy.productsCountUnit(b.count)}</p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-[#0284C7] shrink-0" />
                     </button>
@@ -2794,7 +2803,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     }}
                     className="text-[#0284C7] hover:underline cursor-pointer"
                   >
-                    Kategori
+                    {copy.categoriesBreadcrumb}
                   </button>
                   <ChevronRight className="w-4 h-4 text-[#94A3B8]" />
                   <button
@@ -2802,19 +2811,19 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     onClick={() => setCatalogBrand(null)}
                     className="text-[#0284C7] hover:underline cursor-pointer"
                   >
-                    {catalogCategory === 'ALL' ? 'Semua Kategori' : resolveStaffCatName(catalogCategory)}
+                    {catalogCategory === 'ALL' ? copy.allCategoriesLabel : resolveStaffCatName(catalogCategory)}
                   </button>
                   <ChevronRight className="w-4 h-4 text-[#94A3B8]" />
-                  <span>{catalogBrand === 'ALL' ? 'Semua Brand' : catalogBrand}</span>
+                  <span>{catalogBrand === 'ALL' ? copy.allBrandsLabel : catalogBrand}</span>
                 </div>
                 <span className="text-xs font-bold text-[#475569]">
-                  {displayedCatalogProducts.length} produk
+                  {copy.productsCountUnit(displayedCatalogProducts.length)}
                 </span>
               </div>
 
               {displayedCatalogProducts.length === 0 ? (
                 <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center text-sm text-[#64748B]">
-                  Belum ada produk pada pilihan ini.
+                  {copy.noProductsHere}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -2835,12 +2844,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             />
                           </div>
                           <div className="min-w-0 flex-1 space-y-0.5">
-                            <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || 'Umum'}</p>
+                            <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || copy.otherBrand}</p>
                             <h3 className="font-display text-sm font-extrabold text-[#1E293B] leading-snug">
                               {p.name}
                             </h3>
                             <p className="text-[11px] text-[#64748B]">
-                              {[p.variant, p.sizeVolume, p.barcode ? `Kode: ${p.barcode}` : '']
+                              {[p.variant, p.sizeVolume, p.barcode ? `${copy.codePrefix} ${p.barcode}` : '']
                                 .filter(Boolean)
                                 .join(' · ') || resolveStaffCatName(p.categorySlug)}
                             </p>
@@ -2854,7 +2863,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                                 </span>
                               )}
                               <span className="text-[11px] font-semibold text-[#475569]">
-                                Stok: {p.stockQty}
+                                {copy.stockPrefix} {p.stockQty}
                               </span>
                             </div>
                           </div>
@@ -2867,7 +2876,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>Ubah</span>
+                            <span>{copy.editBtn}</span>
                           </button>
                           <button
                             type="button"
@@ -2875,7 +2884,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Hapus</span>
+                            <span>{copy.deleteBtn}</span>
                           </button>
                         </div>
                       </article>
@@ -2893,7 +2902,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         <section className="space-y-3">
           {inventoryProducts.length === 0 ? (
             <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center text-sm text-[#64748B]">
-              Belum ada produk untuk diatur harga & stoknya.
+              {copy.emptyInventory}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -2916,10 +2925,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     className="rounded-2xl bg-white border border-sky-200 p-4 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-3 items-center"
                   >
                     <div className="lg:col-span-4 min-w-0">
-                      <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || 'Umum'}</p>
+                      <p className="text-[11px] font-bold text-[#0369A1]">{p.brand || copy.otherBrand}</p>
                       <p className="font-display text-sm font-extrabold text-[#1E293B]">{p.name}</p>
                       <p className="text-xs text-[#475569]">
-                        Harga tampil:{' '}
+                        {copy.displayPricePrefix}{' '}
                         <span className="font-bold text-[#059669]">
                           {formatRupiah(preview.storePrice)}
                         </span>
@@ -2929,7 +2938,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div>
                         <label className="block text-[10px] font-bold text-[#475569] mb-1">
-                          Harga Normal
+                          {copy.normalPriceShort}
                         </label>
                         <input
                           type="number"
@@ -2947,7 +2956,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-bold text-[#475569] mb-1">
-                          Tipe Diskon
+                          {copy.discountTypeLabel}
                         </label>
                         <select
                           value={edit.discountType}
@@ -2962,15 +2971,15 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           }
                           className="w-full px-2.5 py-2 rounded-xl border border-sky-200 text-xs font-semibold text-[#1E293B] bg-white"
                         >
-                          <option value="none">Tanpa Diskon</option>
-                          <option value="percent">Persen (%)</option>
-                          <option value="nominal">Potongan (Rp)</option>
+                          <option value="none">{copy.promoNone}</option>
+                          <option value="percent">{copy.promoPercent}</option>
+                          <option value="nominal">{copy.promoNominal}</option>
                         </select>
                       </div>
 
                       <div>
                         <label className="block text-[10px] font-bold text-[#475569] mb-1">
-                          Nilai Diskon
+                          {copy.discountValueLabel}
                         </label>
                         <input
                           type="number"
@@ -2989,7 +2998,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-bold text-[#475569] mb-1">
-                          Stok
+                          {copy.stockShort}
                         </label>
                         <input
                           type="number"
@@ -3018,7 +3027,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         ) : (
                           <Save className="w-3.5 h-3.5" />
                         )}
-                        <span>Simpan</span>
+                        <span>{edit.saving ? copy.savingBtn : copy.saveBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -3047,7 +3056,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }`}
               >
                 <Inbox className="w-4 h-4" />
-                <span>Orderan Masuk ({incomingOrders.length})</span>
+                <span>{copy.incomingOrdersTab(incomingOrders.length)}</span>
               </button>
               <button
                 type="button"
@@ -3062,7 +3071,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 }`}
               >
                 <History className="w-4 h-4" />
-                <span>Riwayat Orderan</span>
+                <span>{copy.orderHistoryTab}</span>
               </button>
             </div>
 
@@ -3072,7 +3081,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               className="min-h-[40px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingIncomingOrders ? 'animate-spin' : ''}`} />
-              <span>Muat Ulang</span>
+              <span>{copy.refreshBtn}</span>
             </button>
           </div>
 
@@ -3082,19 +3091,28 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               orders={incomingOrders}
               loading={loadingIncomingOrders}
               staffToken={staffToken}
-              focusReceiptNumber={focusReceiptNumber}
-              onFocusReceiptConsumed={onFocusReceiptConsumed}
+              focusReceiptNumber={localFocusReceipt || focusReceiptNumber}
+              onFocusReceiptConsumed={() => {
+                setLocalFocusReceipt(null);
+                onFocusReceiptConsumed?.();
+              }}
               onRefresh={() => loadIncomingOrders(loggedInStore.id, staffToken)}
-              onOrderPrinted={() => {
+              onOrderPaymentUpdated={() => void loadIncomingOrders(loggedInStore.id, staffToken)}
+              onOrderPrinted={(_order, noticeText) => {
+                if (noticeText) {
+                  setBannerMessage({ type: 'ok', text: noticeText });
+                }
                 setHistoryRefreshSignal((n) => n + 1);
                 void loadIncomingOrders(loggedInStore.id, staffToken);
               }}
+              onNotice={setBannerMessage}
             />
           ) : (
             <StaffOrderHistoryView
               store={loggedInStore}
               staffToken={staffToken}
               refreshSignal={historyRefreshSignal}
+              onNotice={setBannerMessage}
             />
           )}
         </section>
@@ -3103,7 +3121,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       {/* TAB: PRINTER, BACKUP & LATAR BELAKANG */}
       {activeTab === 'backup' && (
         <section className="space-y-5">
-          <ConnectPrinterBar />
+          <ConnectPrinterBar onNotice={setBannerMessage} />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Backup & Restore Card */}
@@ -3111,20 +3129,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <HardDrive className="w-5 h-5 text-[#0284C7]" />
                 <h2 className="font-display text-base font-extrabold text-[#1E293B]">
-                  Cadangkan & Pulihkan Data Toko
+                  {copy.backupTitle}
                 </h2>
               </div>
 
               {storageSummary && (
                 <div className="grid grid-cols-2 gap-2.5 text-xs">
                   <div className="p-3 rounded-2xl bg-[#F0F9FF] border border-sky-100">
-                    <p className="text-[#475569]">Produk Tersimpan</p>
+                    <p className="text-[#475569]">{copy.storedProductsLabel}</p>
                     <p className="font-display text-lg font-black text-[#1E293B]">
                       {storageSummary.productCount}
                     </p>
                   </div>
                   <div className="p-3 rounded-2xl bg-[#ECFDF5] border border-emerald-100">
-                    <p className="text-[#475569]">Memori Lokal</p>
+                    <p className="text-[#475569]">{copy.localMemoryLabel}</p>
                     <p className="font-display text-lg font-black text-[#1E293B]">
                       {storageSummary.usedMB} MB
                     </p>
@@ -3140,12 +3158,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   className="min-h-[44px] px-4 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Download Backup JSON</span>
+                  <span>{copy.downloadBackupBtn}</span>
                 </button>
 
                 <label className="min-h-[44px] px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
                   <Upload className="w-4 h-4 text-[#059669]" />
-                  <span>Pulihkan Backup JSON</span>
+                  <span>{copy.restoreBackupBtn}</span>
                   <input
                     type="file"
                     accept="application/json,.json"
@@ -3165,18 +3183,18 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <Paintbrush className="w-5 h-5 text-[#059669]" />
                 <h2 className="font-display text-base font-extrabold text-[#1E293B]">
-                  Latar Belakang Halaman Toko
+                  {copy.bgTitle}
                 </h2>
               </div>
               <p className="text-xs text-[#475569]">
-                Unggah gambar latar khusus toko Anda agar tampil saat pelanggan membuka toko ini.
+                {copy.bgSubtitle}
               </p>
 
               {customBackgroundUrl && (
                 <div className="rounded-2xl overflow-hidden border border-sky-200 h-28">
                   <img
                     src={customBackgroundUrl}
-                    alt="Latar toko"
+                    alt={copy.bgAlt}
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -3185,7 +3203,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <div className="flex flex-wrap items-center gap-2.5">
                 <label className="min-h-[44px] px-4 py-2 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-emerald-200 text-[#047857] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
                   <Camera className="w-4 h-4" />
-                  <span>{savingBackground ? 'Menyimpan...' : 'Unggah Latar Toko'}</span>
+                  <span>{savingBackground ? copy.savingBtn : copy.uploadBgBtn}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -3207,7 +3225,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     className="min-h-[44px] px-4 py-2 rounded-full bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Standar</span>
+                    <span>{copy.resetDefaultBtn}</span>
                   </button>
                 )}
               </div>
@@ -3227,10 +3245,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </span>
                 <div>
                   <h2 className="font-display text-lg font-extrabold text-[#1E293B]">
-                    Verifikasi Owner Toko
+                    {copy.ownerUnlockTitle}
                   </h2>
                   <p className="text-xs text-[#475569]">
-                    Masukkan kredensial Owner untuk membuka laporan, cabang, pegawai & pembayaran.
+                    {copy.ownerUnlockSubtitle}
                   </p>
                 </div>
               </div>
@@ -3244,20 +3262,20 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <form onSubmit={handleOwnerUnlock} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    User ID Owner
+                    {copy.ownerUidLabel}
                   </label>
                   <input
                     type="text"
                     required
                     value={ownerUserIdInput}
                     onChange={(e) => setOwnerUserIdInput(e.target.value)}
-                    placeholder="User ID Owner"
+                    placeholder={copy.ownerUidPlaceholder}
                     className="w-full min-h-[44px] px-4 py-2 rounded-2xl border border-sky-200 text-sm text-[#1E293B]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Password Owner
+                    {copy.ownerPassLabel}
                   </label>
                   <div className="relative">
                     <input
@@ -3265,7 +3283,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       required
                       value={ownerPasswordInput}
                       onChange={(e) => setOwnerPasswordInput(e.target.value)}
-                      placeholder="Password Owner"
+                      placeholder={copy.ownerPassPlaceholder}
                       className="w-full min-h-[44px] px-4 py-2 pr-10 rounded-2xl border border-sky-200 text-sm text-[#1E293B]"
                     />
                     <button
@@ -3282,7 +3300,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   disabled={ownerAuthLoading}
                   className="btn-pastel-spring w-full min-h-[46px] px-5 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-display font-extrabold text-sm cursor-pointer disabled:opacity-60"
                 >
-                  {ownerAuthLoading ? 'Memverifikasi...' : 'Buka Menu Owner'}
+                  {ownerAuthLoading ? copy.verifying : copy.openOwnerBtn}
                 </button>
               </form>
             </div>
@@ -3293,10 +3311,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   <ShieldCheck className="w-6 h-6 text-[#0369A1]" />
                   <div>
                     <p className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
-                      Akses Owner Aktif · {loggedInStore.name}
+                      {copy.ownerActiveBanner(loggedInStore.name)}
                     </p>
                     <p className="text-xs text-[#475569]">
-                      Kelola cabang toko, akun pegawai, metode pembayaran & laporan toko.
+                      {copy.ownerActiveSub}
                     </p>
                   </div>
                 </div>
@@ -3308,7 +3326,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   }}
                   className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-sky-200 text-[#475569] text-xs font-bold cursor-pointer"
                 >
-                  Kunci Menu Owner
+                  {copy.lockOwnerBtn}
                 </button>
               </div>
 
@@ -3326,13 +3344,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     onToggle={() => setPasswordCardOpen((v) => !v)}
                     icon={<KeyRound className="w-5 h-5" />}
                     iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
-                    title="Ubah Password Login Kasir Utama"
+                    title={copy.editStaffPassTitle}
                     badge={
                       <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-mono font-bold text-[#0369A1]">
                         {loggedInStore.userId}
                       </span>
                     }
-                    summary="Perbarui password akses akun kasir utama toko"
+                    summary={copy.editStaffPassSummary}
                   >
                     {staffPasswordMsg && (
                       <p
@@ -3351,7 +3369,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     >
                       <div>
                         <label className="block text-xs font-bold text-[#475569] mb-1">
-                          Password Baru
+                          {copy.newStaffPassLabel}
                         </label>
                         <div className="relative">
                           <input
@@ -3360,7 +3378,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             minLength={4}
                             value={newStaffPasswordInput}
                             onChange={(e) => setNewStaffPasswordInput(e.target.value)}
-                            placeholder="Min 4 karakter"
+                            placeholder={copy.min4CharsPlaceholder}
                             className="w-full min-h-[42px] px-3.5 py-2 pr-10 rounded-xl border border-sky-200 text-sm"
                           />
                           <button
@@ -3378,7 +3396,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-[#475569] mb-1">
-                          Ulangi Password Baru
+                          {copy.confirmStaffPassLabel}
                         </label>
                         <input
                           type={showNewStaffPassword ? 'text' : 'password'}
@@ -3386,7 +3404,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           minLength={4}
                           value={confirmStaffPasswordInput}
                           onChange={(e) => setConfirmStaffPasswordInput(e.target.value)}
-                          placeholder="Ulangi password"
+                          placeholder={copy.repeatPassPlaceholder}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                         />
                       </div>
@@ -3395,7 +3413,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         disabled={savingStaffPassword}
                         className="min-h-[42px] px-4 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer disabled:opacity-50"
                       >
-                        {savingStaffPassword ? 'Menyimpan...' : 'Simpan Password Pegawai'}
+                        {savingStaffPassword ? copy.savingBtn : copy.saveStaffPassBtn}
                       </button>
                     </form>
                   </OwnerAccordionCard>
@@ -3422,7 +3440,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <div className="sticky top-0 z-10 px-5 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200 flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  {form.id ? 'Ubah Produk' : 'Tambah Produk Baru'}
+                  {form.id ? copy.modalEditTitle : copy.modalAddTitle}
                 </h2>
                 <p className="text-xs text-[#475569]">{loggedInStore.name}</p>
               </div>
@@ -3451,7 +3469,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     }`}
                   >
                     <Layers className="w-4 h-4" />
-                    <span>Input Manual</span>
+                    <span>{copy.manualTab}</span>
                   </button>
                   <button
                     type="button"
@@ -3466,7 +3484,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     }`}
                   >
                     <FileSpreadsheet className="w-4 h-4" />
-                    <span>Upload File Excel</span>
+                    <span>{copy.excelTab}</span>
                   </button>
                 </div>
               )}
@@ -3489,7 +3507,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-xs font-bold text-[#1E293B]">
-                          Kategori Produk *
+                          {copy.catProductLabel}
                         </label>
                         {categoryStats.length > 0 && (
                           <button
@@ -3500,8 +3518,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
                           >
                             {categorySelectMode === 'existing'
-                              ? '+ Tulis Kategori Baru'
-                              : 'Pilih Kategori Ada'}
+                              ? copy.writeNewCatBtn
+                              : copy.chooseExistingCatBtn}
                           </button>
                         )}
                       </div>
@@ -3512,7 +3530,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           onChange={(e) => setForm((p) => ({ ...p, categorySlug: e.target.value }))}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                         >
-                          <option value="">-- Pilih Kategori --</option>
+                          <option value="">{copy.selectCategoryPlaceholder}</option>
                           {categoryStats.map((c) => (
                             <option key={c.slug} value={c.slug}>
                               {c.name}
@@ -3527,7 +3545,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             maxLength={80}
                             value={newCategoryName}
                             onChange={(e) => setNewCategoryName(e.target.value)}
-                            placeholder="Tulis nama kategori (misal: Susu Bayi, Popok, Obat)"
+                            placeholder={copy.newCatPlaceholder}
                             className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                           />
                           <input
@@ -3535,7 +3553,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             maxLength={200}
                             value={newCategorySubtitle}
                             onChange={(e) => setNewCategorySubtitle(e.target.value)}
-                            placeholder="Keterangan singkat kategori (opsional)"
+                            placeholder={copy.newCatSubtitlePlaceholder}
                             className="w-full min-h-[38px] px-3.5 py-1.5 rounded-xl border border-sky-100 bg-slate-50 text-xs"
                           />
                         </div>
@@ -3544,7 +3562,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label className="text-xs font-bold text-[#1E293B]">Merek / Brand *</label>
+                        <label className="text-xs font-bold text-[#1E293B]">{copy.brandLabel}</label>
                         {allBrands.length > 0 && (
                           <button
                             type="button"
@@ -3553,7 +3571,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                             }
                             className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
                           >
-                            {brandSelectMode === 'existing' ? '+ Brand Baru' : 'Pilih Brand Ada'}
+                            {brandSelectMode === 'existing' ? copy.newBrandBtn : copy.chooseExistingBrandBtn}
                           </button>
                         )}
                       </div>
@@ -3564,7 +3582,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           onChange={(e) => setForm((p) => ({ ...p, brand: e.target.value }))}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                         >
-                          <option value="">-- Pilih Brand --</option>
+                          <option value="">{copy.selectBrandPlaceholder}</option>
                           {allBrands.map((b) => (
                             <option key={b.key} value={b.label}>
                               {b.label}
@@ -3577,7 +3595,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           required
                           value={form.brand}
                           onChange={(e) => setForm((p) => ({ ...p, brand: e.target.value }))}
-                          placeholder="Contoh: Indofood, Bimoli, Unilever"
+                          placeholder={copy.newBrandPlaceholder}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                         />
                       )}
@@ -3587,26 +3605,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Nama Produk *
+                        {copy.productNameLabel}
                       </label>
                       <input
                         type="text"
                         required
                         value={form.name}
                         onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                        placeholder="Nama lengkap produk"
+                        placeholder={copy.productNamePlaceholder}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Kode Barang / Barcode
+                        {copy.barcodeLabel}
                       </label>
                       <input
                         type="text"
                         value={form.barcode}
                         onChange={(e) => setForm((p) => ({ ...p, barcode: e.target.value }))}
-                        placeholder="Contoh: 8992696101122"
+                        placeholder={copy.barcodePlaceholder}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                       />
                     </div>
@@ -3614,24 +3632,24 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">Varian</label>
+                      <label className="block text-xs font-bold text-[#1E293B] mb-1">{copy.variantLabel}</label>
                       <input
                         type="text"
                         value={form.variant}
                         onChange={(e) => setForm((p) => ({ ...p, variant: e.target.value }))}
-                        placeholder="Contoh: Original, Pedas"
+                        placeholder={copy.variantPlaceholder}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Ukuran / Kemasan
+                        {copy.sizeVolumeLabel}
                       </label>
                       <input
                         type="text"
                         value={form.sizeVolume}
                         onChange={(e) => setForm((p) => ({ ...p, sizeVolume: e.target.value }))}
-                        placeholder="Contoh: 1 Liter, 500 gr"
+                        placeholder={copy.sizeVolumePlaceholder}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                       />
                     </div>
@@ -3640,7 +3658,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Harga Normal (Rp)
+                        {copy.normalPriceLabel}
                       </label>
                       <input
                         type="number"
@@ -3653,7 +3671,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">Diskon</label>
+                      <label className="block text-xs font-bold text-[#1E293B] mb-1">{copy.discountLabel}</label>
                       <select
                         value={form.discountType}
                         onChange={(e) =>
@@ -3661,14 +3679,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         }
                         className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                       >
-                        <option value="none">Tanpa Diskon</option>
-                        <option value="percent">Persen (%)</option>
-                        <option value="nominal">Potongan (Rp)</option>
+                        <option value="none">{copy.promoNone}</option>
+                        <option value="percent">{copy.promoPercent}</option>
+                        <option value="nominal">{copy.promoNominal}</option>
                       </select>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                        Nilai Diskon
+                        {copy.discountValueLabel}
                       </label>
                       <input
                         type="number"
@@ -3680,7 +3698,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-[#1E293B] mb-1">Stok</label>
+                      <label className="block text-xs font-bold text-[#1E293B] mb-1">{copy.stockShort}</label>
                       <input
                         type="number"
                         min={0}
@@ -3693,16 +3711,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   </div>
 
                   <p className="text-xs font-bold text-[#059669]">
-                    Harga Jual Konsumen: {formatRupiah(netFormPricePreview.storePrice)}
+                    {copy.consumerSellPricePrefix} {formatRupiah(netFormPricePreview.storePrice)}
                   </p>
 
                   {/* Manual Photo Upload (Primary, Front, Back) */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {(
                       [
-                        { field: 'primaryPhotoUrl', label: 'Foto Produk Utama' },
-                        { field: 'frontPackagingUrl', label: 'Kemasan Depan' },
-                        { field: 'backPackagingUrl', label: 'Kemasan Belakang' },
+                        { field: 'primaryPhotoUrl', label: copy.photoPrimaryLabel },
+                        { field: 'frontPackagingUrl', label: copy.photoFrontLabel },
+                        { field: 'backPackagingUrl', label: copy.photoBackLabel },
                       ] as const
                     ).map(({ field, label }) => (
                       <div key={field} className="p-3 rounded-2xl bg-[#F8FAFC] border border-sky-100 space-y-2">
@@ -3715,7 +3733,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           />
                         )}
                         <label className="block text-center py-1.5 px-3 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-bold cursor-pointer">
-                          {form[field] ? 'Ganti Foto' : 'Pilih Foto'}
+                          {form[field] ? copy.replacePhotoBtn : copy.choosePhotoBtn}
                           <input
                             type="file"
                             accept="image/*"
@@ -3733,13 +3751,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Keterangan Singkat Produk (Opsional)
+                      {copy.shortDescLabel}
                     </label>
                     <textarea
                       rows={2}
                       value={form.description}
                       onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-                      placeholder="Catatan singkat produk untuk pembeli..."
+                      placeholder={copy.shortDescPlaceholder}
                       className="w-full px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                     />
                   </div>
@@ -3750,7 +3768,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       onClick={() => setFormOpen(false)}
                       className="min-h-[44px] px-5 py-2 rounded-full bg-white border border-sky-200 text-sm font-bold text-[#475569] cursor-pointer"
                     >
-                      Batal
+                      {copy.cancelBtn}
                     </button>
                     <button
                       type="submit"
@@ -3758,7 +3776,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       className="btn-pastel-spring min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       {savingProduct ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                      <span>{savingProduct ? 'Menyimpan...' : 'Simpan Produk'}</span>
+                      <span>{savingProduct ? copy.savingBtn : copy.saveProductBtn}</span>
                     </button>
                   </div>
                 </form>
@@ -3768,7 +3786,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   <div className="rounded-2xl bg-white border border-sky-200 p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-bold text-[#1E293B]">
-                        Kategori Tujuan Produk Excel *
+                        {copy.excelTargetCatLabel}
                       </label>
                       {categoryStats.length > 0 && (
                         <button
@@ -3779,8 +3797,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
                         >
                           {excelCategoryMode === 'existing'
-                            ? '+ Tulis Kategori Baru'
-                            : 'Pilih Kategori Ada'}
+                            ? copy.writeNewCatBtn
+                            : copy.chooseExistingCatBtn}
                         </button>
                       )}
                     </div>
@@ -3791,7 +3809,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         onChange={(e) => setExcelCategorySlug(e.target.value)}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                       >
-                        <option value="">-- Pilih Kategori --</option>
+                        <option value="">{copy.selectCategoryPlaceholder}</option>
                         {categoryStats.map((c) => (
                           <option key={c.slug} value={c.slug}>
                             {c.name}
@@ -3805,7 +3823,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           maxLength={80}
                           value={excelCategoryName}
                           onChange={(e) => setExcelCategoryName(e.target.value)}
-                          placeholder="Tulis nama kategori baru..."
+                          placeholder={copy.excelNewCatPlaceholder}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                         />
                         <input
@@ -3813,24 +3831,27 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           maxLength={200}
                           value={excelCategorySubtitle}
                           onChange={(e) => setExcelCategorySubtitle(e.target.value)}
-                          placeholder="Keterangan kategori (opsional)"
+                          placeholder={copy.excelNewCatSubPlaceholder}
                           className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-100 bg-slate-50 text-xs"
                         />
                       </div>
                     )}
                     <p className="text-[11px] text-[#64748B]">
-                      Kategori ini otomatis tersimpan di daftar kategori toko Anda untuk input barang berikutnya.
+                      {copy.excelCatAutoSavedHint}
                     </p>
                   </div>
 
                   <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-2.5">
                     <p className="font-display text-sm font-extrabold text-[#1E293B]">
-                      Format File Excel (.xlsx, .xls, .csv)
+                      {copy.excelFormatTitle}
                     </p>
                     <p className="text-xs text-[#475569] leading-relaxed">
-                      Siapkan kolom <strong>Nama Barang</strong>, <strong>Kode Barang</strong>, dan{' '}
-                      <strong>Harga</strong> di baris pertama lembar Excel Anda. Produk yang diimpor
-                      otomatis masuk ke katalog toko ini ({loggedInStore.name}).
+                      {copy.excelFormatDesc(
+                        copy.excelColName,
+                        copy.excelColBarcode,
+                        copy.excelColPrice,
+                        loggedInStore.name
+                      )}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
@@ -3839,12 +3860,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         className="min-h-[38px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Download Template Excel</span>
+                        <span>{copy.downloadExcelTplBtn}</span>
                       </button>
 
                       <label className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
-                        <span>{excelParsing ? 'Membaca File...' : 'Pilih File Excel'}</span>
+                        <span>{excelParsing ? copy.parsingExcelBtn : copy.chooseExcelFileBtn}</span>
                         <input
                           type="file"
                           accept=".xlsx,.xls,.csv"
@@ -3861,9 +3882,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
                   {excelFileName && (
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
-                      <span className="font-bold text-[#1E293B]">File: {excelFileName}</span>
+                      <span className="font-bold text-[#1E293B]">
+                        {copy.excelFileLabel}: {excelFileName}
+                      </span>
                       <span className="font-bold text-[#059669]">
-                        {validExcelRows.length} valid / {excelRows.length} baris
+                        {copy.excelValidRowsSummary(validExcelRows.length, excelRows.length)}
                       </span>
                     </div>
                   )}
@@ -3873,11 +3896,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       <table className="w-full text-left text-xs">
                         <thead className="bg-[#E0F2FE] text-[#1E293B] sticky top-0">
                           <tr>
-                            <th className="px-3 py-2 font-extrabold">Baris</th>
-                            <th className="px-3 py-2 font-extrabold">Nama Barang</th>
-                            <th className="px-3 py-2 font-extrabold">Kode Barang</th>
-                            <th className="px-3 py-2 font-extrabold text-right">Harga</th>
-                            <th className="px-3 py-2 font-extrabold">Status</th>
+                            <th className="px-3 py-2 font-extrabold">{copy.thRowNum}</th>
+                            <th className="px-3 py-2 font-extrabold">{copy.thItemName}</th>
+                            <th className="px-3 py-2 font-extrabold">{copy.thItemCode}</th>
+                            <th className="px-3 py-2 font-extrabold text-right">{copy.thPrice}</th>
+                            <th className="px-3 py-2 font-extrabold">{copy.thStatus}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-sky-100 bg-white">
@@ -3895,7 +3918,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                                 {row.valid ? (
                                   <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
                                     <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Valid
+                                    {copy.statusValid}
                                   </span>
                                 ) : (
                                   <span className="text-rose-700 font-bold">{row.reason}</span>
@@ -3914,7 +3937,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       onClick={() => setFormOpen(false)}
                       className="min-h-[44px] px-5 py-2 rounded-full bg-white border border-sky-200 text-sm font-bold text-[#475569] cursor-pointer"
                     >
-                      Batal
+                      {copy.cancelBtn}
                     </button>
                     <button
                       type="button"
@@ -3929,8 +3952,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       )}
                       <span>
                         {excelImporting
-                          ? 'Mengimpor...'
-                          : `Import ${validExcelRows.length} Produk`}
+                          ? copy.importingBtn
+                          : copy.importProductsBtn(validExcelRows.length)}
                       </span>
                     </button>
                   </div>
@@ -3953,10 +3976,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <AlertTriangle className="w-8 h-8 text-rose-600 shrink-0" />
               <div>
                 <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  Hapus Produk?
+                  {copy.deleteModalTitle}
                 </h3>
                 <p className="text-xs text-[#475569]">
-                  Produk <strong>{deleteTarget.name}</strong> akan dihapus dari katalog toko ini.
+                  {copy.deleteModalDesc(deleteTarget.name)}
                 </p>
               </div>
             </div>
@@ -3968,7 +3991,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 onClick={() => setDeleteTarget(null)}
                 className="min-h-[42px] px-4 py-2 rounded-full bg-white border border-sky-200 text-xs font-bold cursor-pointer"
               >
-                Batal
+                {copy.cancelBtn}
               </button>
               <button
                 type="button"
@@ -3976,7 +3999,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 onClick={handleDeleteProduct}
                 className="min-h-[42px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
-                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+                {deleting ? copy.deletingBtn : copy.confirmDeleteBtn}
               </button>
             </div>
           </div>
@@ -3994,19 +4017,19 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  {categoryModalMode === 'edit' ? 'Edit Kategori Produk' : 'Buat Kategori Baru'}
+                  {categoryModalMode === 'edit' ? copy.catModalEditTitle : copy.catModalCreateTitle}
                 </h3>
                 <p className="text-xs text-[#64748B]">
                   {categoryModalMode === 'edit'
-                    ? 'Ubah nama atau detail keterangan kategori. Produk terkait otomatis ikut diperbarui.'
-                    : 'Kategori baru tersimpan khusus untuk toko ini.'}
+                    ? copy.catModalEditSub
+                    : copy.catModalCreateSub}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCategoryModalMode(null)}
                 className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
-                aria-label="Tutup"
+                aria-label={copy.closeLabel}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4021,7 +4044,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             <form onSubmit={handleSaveCategoryModal} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Nama Kategori *
+                  {copy.catNameInputLabel}
                 </label>
                 <input
                   type="text"
@@ -4029,21 +4052,21 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   maxLength={80}
                   value={categoryNameInput}
                   onChange={(e) => setCategoryNameInput(e.target.value)}
-                  placeholder="Contoh: Susu Formula, Dot & Botol, Obat Demam"
+                  placeholder={copy.catNameInputPh}
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Keterangan Kategori (Opsional)
+                  {copy.catSubInputLabel}
                 </label>
                 <textarea
                   rows={2}
                   maxLength={200}
                   value={categorySubtitleInput}
                   onChange={(e) => setCategorySubtitleInput(e.target.value)}
-                  placeholder="Detail singkat mengenai jenis barang dalam kategori ini..."
+                  placeholder={copy.catSubInputPh}
                   className="w-full px-3.5 py-2 rounded-xl border border-sky-200 text-sm"
                 />
               </div>
@@ -4055,7 +4078,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   onClick={() => setCategoryModalMode(null)}
                   className="min-h-[42px] px-4 py-2 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#475569] cursor-pointer"
                 >
-                  Batal
+                  {copy.cancelBtn}
                 </button>
                 <button
                   type="submit"
@@ -4067,7 +4090,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   ) : (
                     <Check className="w-4 h-4" />
                   )}
-                  <span>{savingCategory ? 'Menyimpan...' : 'Simpan Kategori'}</span>
+                  <span>{savingCategory ? copy.savingBtn : copy.saveCatBtn}</span>
                 </button>
               </div>
             </form>
@@ -4087,12 +4110,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               <AlertTriangle className="w-7 h-7 text-rose-600 shrink-0 mt-0.5" />
               <div>
                 <h3 className="font-display text-lg font-extrabold text-[#1E293B]">
-                  Hapus Kategori &ldquo;{deleteCategoryTarget.name}&rdquo;?
+                  {copy.delCatTitle(deleteCategoryTarget.name)}
                 </h3>
                 <p className="text-xs text-[#475569] mt-0.5 leading-relaxed">
                   {deleteCategoryTarget.count > 0
-                    ? `Masih ada ${deleteCategoryTarget.count} produk di kategori ini. Pilih kategori tujuan agar semua produk dipindahkan dengan aman sebelum kategori dihapus.`
-                    : 'Kategori ini belum memiliki produk dan dapat langsung dihapus dari daftar toko.'}
+                    ? copy.delCatHasItems(deleteCategoryTarget.count)
+                    : copy.delCatEmptyDesc}
                 </p>
               </div>
             </div>
@@ -4108,7 +4131,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold text-[#1E293B]">
-                      Pindahkan Produk ke Kategori:
+                      {copy.delCatMoveToLabel}
                     </label>
                     {categoryStats.some((c) => c.slug !== deleteCategoryTarget.slug) && (
                       <button
@@ -4119,8 +4142,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         className="text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
                       >
                         {deleteReassignMode === 'existing'
-                          ? '+ Tulis Kategori Baru'
-                          : 'Pilih Kategori Ada'}
+                          ? copy.writeNewCatBtn
+                          : copy.chooseExistingCatBtn}
                       </button>
                     )}
                   </div>
@@ -4133,12 +4156,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       onChange={(e) => setDeleteReassignSlug(e.target.value)}
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                     >
-                      <option value="">-- Pilih Kategori Tujuan --</option>
+                      <option value="">{copy.delCatSelectDestPh}</option>
                       {categoryStats
                         .filter((c) => c.slug !== deleteCategoryTarget.slug)
                         .map((c) => (
                           <option key={c.slug} value={c.slug}>
-                            {c.name} ({c.count} SKU)
+                            {c.name} ({copy.skuCountBadge(c.count)})
                           </option>
                         ))}
                     </select>
@@ -4150,7 +4173,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         maxLength={80}
                         value={deleteReassignNewName}
                         onChange={(e) => setDeleteReassignNewName(e.target.value)}
-                        placeholder="Nama kategori tujuan baru..."
+                        placeholder={copy.delCatNewNamePh}
                         className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-sm"
                       />
                       <input
@@ -4158,7 +4181,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                         maxLength={200}
                         value={deleteReassignNewSubtitle}
                         onChange={(e) => setDeleteReassignNewSubtitle(e.target.value)}
-                        placeholder="Keterangan kategori baru (opsional)"
+                        placeholder={copy.delCatNewSubPh}
                         className="w-full min-h-[38px] px-3.5 py-1.5 rounded-xl border border-sky-100 bg-white text-xs"
                       />
                     </div>
@@ -4173,7 +4196,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   onClick={() => setDeleteCategoryTarget(null)}
                   className="min-h-[42px] px-4 py-2 rounded-full bg-white border border-sky-200 text-xs font-bold cursor-pointer"
                 >
-                  Batal
+                  {copy.cancelBtn}
                 </button>
                 <button
                   type="submit"
@@ -4181,10 +4204,10 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   className="min-h-[42px] px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
                   {deletingCategory
-                    ? 'Menghapus...'
+                    ? copy.deletingBtn
                     : deleteCategoryTarget.count > 0
-                      ? 'Pindahkan & Hapus'
-                      : 'Ya, Hapus Kategori'}
+                      ? copy.delCatMoveAndDeleteBtn
+                      : copy.delCatConfirmBtn}
                 </button>
               </div>
             </form>
@@ -4193,7 +4216,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       )}
       {/* MOCKUP 3 FIXED BOTTOM 4-TAB NAVIGATION BAR */}
       <nav
-        aria-label="Navigasi Portal Toko"
+        aria-label={copy.navAriaLabel}
         className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200 shadow-[0_-8px_24px_rgba(148,163,184,0.14)] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="max-w-xl mx-auto px-2 min-h-[62px] grid grid-cols-4 items-center">
@@ -4211,7 +4234,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             }`}
           >
             <Package className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Katalog</span>
+            <span className="text-[11px] leading-none">{copy.navCatalog}</span>
           </button>
 
           <button
@@ -4234,7 +4257,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </span>
               )}
             </div>
-            <span className="text-[11px] leading-none">Pesanan</span>
+            <span className="text-[11px] leading-none">{copy.navOrders}</span>
           </button>
 
           <button
@@ -4247,7 +4270,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             }`}
           >
             <Coins className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Rekap Owner</span>
+            <span className="text-[11px] leading-none">{copy.navOwnerRecap}</span>
           </button>
 
           <button
@@ -4260,7 +4283,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             }`}
           >
             <Store className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Profil &amp; Print</span>
+            <span className="text-[11px] leading-none">{copy.navProfilePrint}</span>
           </button>
         </div>
       </nav>

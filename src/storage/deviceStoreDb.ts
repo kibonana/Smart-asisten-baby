@@ -1851,8 +1851,21 @@ export async function syncDeviceOrdersSnapshot(
   const tx = db.transaction(STORE_SALES, 'readwrite');
   const store = tx.objectStore(STORE_SALES);
 
+  const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
   for (const existing of existingByReceipt.values()) {
-    if (!remoteReceipts.has(existing.receiptNumber.trim()) && typeof existing.id === 'number') {
+    const existingNorm = normalizeDeviceSaleOrder(existing);
+    const isActiveStatus =
+      existingNorm.status === 'incoming' ||
+      existingNorm.status === 'preparing' ||
+      existingNorm.status === 'ready_for_pickup';
+    const createdMs = Date.parse(existingNorm.createdAt || '');
+    const isRecent = !Number.isNaN(createdMs) && createdMs >= cutoffMs;
+    if (
+      !remoteReceipts.has(existingNorm.receiptNumber) &&
+      !isActiveStatus &&
+      !isRecent &&
+      typeof existing.id === 'number'
+    ) {
       store.delete(existing.id);
     }
   }

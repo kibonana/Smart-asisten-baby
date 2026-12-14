@@ -1,4 +1,5 @@
 import { formatRupiah } from '../constants/categories';
+import { toFriendlyErrorMessage } from '../services/apiClient';
 import type { CartItem, SalesOrderItemRecord, SalesOrderRecord } from '../types';
 
 interface BluetoothRemoteGATTCharacteristicLike {
@@ -114,7 +115,7 @@ export function isWebBluetoothSupported(): boolean {
 
 export function getCachedPrinterStatus(): BluetoothPrinterStatus {
   const supported = isWebBluetoothSupported();
-  const connected = Boolean(cachedPrinterDevice && (cachedPrinterDevice.gatt?.connected || cachedWriteChar));
+  const connected = Boolean(cachedPrinterDevice?.gatt?.connected && cachedWriteChar);
   return {
     supported,
     connected,
@@ -149,10 +150,12 @@ export function format24HourTime(value: Date | string | number): string {
   return `${hh}:${mm}`;
 }
 
-export function format24HourDateTime(value: Date | string | number): string {
+export function format24HourDateTime(value: Date | string | number, locale?: string): string {
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return '-';
-  const datePart = d.toLocaleDateString('id-ID', {
+  const activeLocale =
+    locale || (typeof document !== 'undefined' && document.documentElement.lang) || 'id-ID';
+  const datePart = d.toLocaleDateString(activeLocale, {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -169,6 +172,40 @@ function toAsciiThermal(text: string): string {
     .trim();
 }
 
+function wrapThermalLine(text: string, width = 32): string[] {
+  const clean = toAsciiThermal(text);
+  if (!clean) return [];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    if (!word) continue;
+    if (word.length > width) {
+      if (current) {
+        lines.push(current);
+        current = '';
+      }
+      for (let i = 0; i < word.length; i += width) {
+        lines.push(word.slice(i, i + width));
+      }
+      continue;
+    }
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= width) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) {
+    lines.push(current);
+  }
+  return lines;
+}
+
 function padTwoColumns(left: string, right: string, width = 32): string {
   const cleanLeft = toAsciiThermal(left);
   const cleanRight = toAsciiThermal(right);
@@ -183,8 +220,8 @@ function encodeLines(lines: string[]): Uint8Array {
   return encoder.encode(lines.join('\n') + '\n');
 }
 
-function normalizeItems(items: Array<CartItem | SalesOrderItemRecord>): PrintableReceiptItem[] {
-  return items.map((raw) => {
+function normalizeItems(items: Array<CartItem | SalesOrderItemRecord> = []): PrintableReceiptItem[] {
+  return (items || []).map((raw) => {
     if ('product' in raw) {
       return {
         productName: raw.product.name,
@@ -269,20 +306,19 @@ export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
     lines.push(`Status   : ${toAsciiThermal(payload.paymentStatus)}`);
   }
   if (payload.note) {
-    lines.push(`Catatan  : ${toAsciiThermal(payload.note)}`);
+    lines.push(...wrapThermalLine(`Catatan  : ${payload.note}`, 32));
   }
   lines.push('--------------------------------');
 
   for (const item of normalizedItems) {
     const isEmpty = item.prepStatus === 'empty';
     const rawName = `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`;
-    const itemName = toAsciiThermal(isEmpty ? `[KOSONG] ${rawName}` : rawName);
-    const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
+    const wrappedNameLines = wrapThermalLine(isEmpty ? `[KOSONG] ${rawName}` : rawName, 32);
     const qtyPrice = isEmpty
       ? `${item.quantity}x KOSONG`
       : `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
     const subtotal = formatRupiah(isEmpty ? 0 : item.lineTotal);
-    lines.push(line1);
+    lines.push(...(wrappedNameLines.length > 0 ? wrappedNameLines : ['Produk']));
     lines.push(padTwoColumns(qtyPrice, subtotal, 32));
   }
 
@@ -338,7 +374,7 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
       : []),
     ...(payload.paymentMethod ? [`Bayar    : ${toAsciiThermal(payload.paymentMethod)}`] : []),
     ...(payload.paymentStatus ? [`Status   : ${toAsciiThermal(payload.paymentStatus)}`] : []),
-    ...(payload.note ? [`Catatan  : ${toAsciiThermal(payload.note)}`] : []),
+    ...(payload.note ? wrapThermalLine(`Catatan  : ${payload.note}`, 32) : []),
     '--------------------------------',
   ]);
 
@@ -347,13 +383,15 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   for (const item of normalizedItems) {
     const isEmpty = item.prepStatus === 'empty';
     const rawName = `${item.brand} ${item.productName}${item.variant ? ` (${item.variant})` : ''}`;
-    const itemName = toAsciiThermal(isEmpty ? `[KOSONG] ${rawName}` : rawName);
-    const line1 = itemName.length > 32 ? `${itemName.slice(0, 29)}...` : itemName;
+    const wrappedNameLines = wrapThermalLine(isEmpty ? `[KOSONG] ${rawName}` : rawName, 32);
     const qtyPrice = isEmpty
       ? `${item.quantity}x KOSONG`
       : `${item.quantity} x ${formatRupiah(item.unitPrice)}`;
     const subtotal = formatRupiah(isEmpty ? 0 : item.lineTotal);
-    pushText([line1, padTwoColumns(qtyPrice, subtotal, 32)]);
+    pushText([
+      ...(wrappedNameLines.length > 0 ? wrappedNameLines : ['Produk']),
+      padTwoColumns(qtyPrice, subtotal, 32),
+    ]);
   }
 
   pushText(['--------------------------------']);
@@ -405,23 +443,75 @@ async function findWritableCharacteristic(
   return null;
 }
 
+type BleWriteMode = 'withoutResponse' | 'withResponse' | 'legacy';
+
+async function writeChunkWithMode(
+  ch: BluetoothRemoteGATTCharacteristicLike,
+  mode: BleWriteMode,
+  slice: Uint8Array
+): Promise<void> {
+  const payload = new Uint8Array(slice);
+  if (mode === 'withoutResponse' && typeof ch.writeValueWithoutResponse === 'function') {
+    await withTimeout(ch.writeValueWithoutResponse(payload), 4000);
+    return;
+  }
+  if (mode === 'withResponse' && typeof ch.writeValueWithResponse === 'function') {
+    await withTimeout(ch.writeValueWithResponse(payload), 4000);
+    return;
+  }
+  if (mode === 'legacy' && typeof ch.writeValue === 'function') {
+    await withTimeout(ch.writeValue(payload), 4000);
+    return;
+  }
+  throw new Error('Karakteristik printer Bluetooth tidak mendukung mode penulisan ini.');
+}
+
 async function writeBytesToCharacteristic(
   ch: BluetoothRemoteGATTCharacteristicLike,
   data: Uint8Array
 ): Promise<void> {
+  const candidates: BleWriteMode[] = [];
+  if (ch.properties?.writeWithoutResponse && typeof ch.writeValueWithoutResponse === 'function') {
+    candidates.push('withoutResponse');
+  }
+  if (typeof ch.writeValueWithResponse === 'function') {
+    candidates.push('withResponse');
+  }
+  if (!candidates.includes('withoutResponse') && typeof ch.writeValueWithoutResponse === 'function') {
+    candidates.push('withoutResponse');
+  }
+  if (typeof ch.writeValue === 'function') {
+    candidates.push('legacy');
+  }
+
+  if (candidates.length === 0) {
+    throw new Error('Karakteristik printer Bluetooth tidak mendukung penulisan data.');
+  }
+
+  let modeIndex = 0;
   const chunkSize = 20;
   for (let offset = 0; offset < data.length; offset += chunkSize) {
     const slice = data.slice(offset, offset + chunkSize);
-    if (ch.properties?.writeWithoutResponse && typeof ch.writeValueWithoutResponse === 'function') {
-      await ch.writeValueWithoutResponse(slice);
-    } else if (typeof ch.writeValueWithResponse === 'function') {
-      await ch.writeValueWithResponse(slice);
-    } else if (typeof ch.writeValue === 'function') {
-      await ch.writeValue(slice);
-    } else {
-      throw new Error('Karakteristik printer Bluetooth tidak mendukung penulisan data.');
+    let sent = false;
+    let lastErr: unknown = null;
+
+    while (modeIndex < candidates.length && !sent) {
+      try {
+        await writeChunkWithMode(ch, candidates[modeIndex], slice);
+        sent = true;
+      } catch (err) {
+        lastErr = err;
+        modeIndex += 1;
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    if (!sent) {
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error('Gagal mengirim data struk ke printer Bluetooth.');
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
@@ -510,7 +600,7 @@ export async function connectBluetoothPrinter(): Promise<BluetoothConnectionResu
       ok: false,
       status: getCachedPrinterStatus(),
       mode: 'error',
-      message: errMsg || 'Gagal menyambungkan ke printer Bluetooth.',
+      message: toFriendlyErrorMessage(err, 'Gagal menyambungkan ke printer Bluetooth.'),
     };
   }
 }
@@ -553,11 +643,22 @@ export async function connectAndPrintBluetoothReceipt(
       const char =
         cachedPrinterDevice.gatt?.connected && cachedWriteChar
           ? cachedWriteChar
-          : await withTimeout(findWritableCharacteristic(cachedPrinterDevice), 3000);
+          : await withTimeout(findWritableCharacteristic(cachedPrinterDevice), 3500);
       if (char) {
         cachedWriteChar = char;
         notifyPrinterListeners();
-        await writeBytesToCharacteristic(char, escPosBytes);
+        try {
+          await writeBytesToCharacteristic(char, escPosBytes);
+        } catch {
+          // Retry once after re-resolving characteristic (handles GATT sleep/reconnect cleanly)
+          const freshChar = await withTimeout(findWritableCharacteristic(cachedPrinterDevice), 3500);
+          if (!freshChar) {
+            throw new Error('Koneksi printer Bluetooth terputus.');
+          }
+          cachedWriteChar = freshChar;
+          notifyPrinterListeners();
+          await writeBytesToCharacteristic(freshChar, escPosBytes);
+        }
         return {
           ok: true,
           mode: 'bluetooth',
@@ -655,7 +756,10 @@ export async function connectAndPrintBluetoothReceipt(
     return {
       ok: false,
       mode: 'error',
-      message: errMsg || 'Tidak dapat menyambungkan printer Bluetooth saat ini.',
+      message: toFriendlyErrorMessage(
+        err,
+        'Tidak dapat menyambungkan printer Bluetooth saat ini. Gunakan Cetak Browser sebagai alternatif.'
+      ),
       receiptLines,
     };
   }

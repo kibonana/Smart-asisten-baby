@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatRupiah, resolveCategoryName } from '../constants/categories';
+import { toFriendlyErrorMessage } from '../services/apiClient';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
@@ -40,8 +41,11 @@ import {
   type StoreSyncEvent,
 } from '../utils/storeSync';
 import { DuluinLogoMark } from './MockupIcons';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { triggerSystemNotification } from '../services/notificationService';
+import { useI18n } from '../i18n/I18nContext';
+import { SPRINTER_PORTAL_COPY } from '../i18n/dictionaries/sprinterPortal';
 
 interface SprinterPortalViewProps {
   store: StorePublicInfo;
@@ -86,13 +90,18 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   onFocusReceiptConsumed,
   onLogout,
 }) => {
+  const { language, tr, dir } = useI18n();
+  const copy = SPRINTER_PORTAL_COPY[language];
+  const copyRef = React.useRef(copy);
+  copyRef.current = copy;
+
   const sprinterInfo = useMemo(
     () => ({
       id: sprinterAccount?.id || `sprinter-${store.id}`,
       userId: sprinterAccount?.userId || store.userId,
-      name: sprinterAccount?.name || 'Sprinter Toko',
+      name: sprinterAccount?.name || copy.defaultSprinterName,
     }),
-    [sprinterAccount, store.id, store.userId]
+    [sprinterAccount, store.id, store.userId, copy.defaultSprinterName]
   );
 
   const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
@@ -138,10 +147,14 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
           for (const ord of incomingOnly) {
             if (!known.has(ord.receiptNumber)) {
               known.add(ord.receiptNumber);
+              const c = copyRef.current;
               void triggerSystemNotification({
                 dedupeKey: `sprinter-new-${store.id}-${ord.receiptNumber}`,
-                title: `Orderan Masuk #${ord.receiptNumber}`,
-                body: `${ord.customerName || 'Konsumen'} · ${ord.items.length} jenis barang siap disiapkan.`,
+                title: c.newOrderNotifTitle(ord.receiptNumber),
+                body: c.newOrderNotifBody(
+                  ord.customerName || c.defaultCustomerName,
+                  (ord.items || []).length
+                ),
                 tag: `duluin-new-order-${store.id}-${ord.receiptNumber}`,
                 data: {
                   targetRole: 'sprinter',
@@ -258,7 +271,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       } else if (match.status === 'incoming') {
         setNotice({
           type: 'ok',
-          text: `Order #${match.receiptNumber} (${match.customerName || 'Konsumen'}) siap diambil untuk penyiapan.`,
+          text: copyRef.current.focusReadyNotice(
+            match.receiptNumber,
+            match.customerName || copyRef.current.defaultCustomerName
+          ),
         });
       }
     }
@@ -273,7 +289,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
-        text: 'Orderan tidak lagi aktif (sudah diproses kasir atau dibatalkan konsumen).',
+        text: copyRef.current.orderInactiveNotice,
       });
       return;
     }
@@ -283,7 +299,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
-        text: `Order #${activeOrder.receiptNumber} dibatalkan oleh konsumen.`,
+        text: copyRef.current.orderCancelledNotice(activeOrder.receiptNumber),
       });
       return;
     }
@@ -297,7 +313,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
-        text: `Order #${activeOrder.receiptNumber} sedang ditangani oleh ${activeOrder.assignedSprinterName}.`,
+        text: copyRef.current.orderLockedByOtherNotice(
+          activeOrder.receiptNumber,
+          activeOrder.assignedSprinterName
+        ),
       });
     }
   }, [selectedReceiptNumber, activeOrder, sprinterInfo]);
@@ -316,11 +335,13 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       }
     >();
 
-    activeOrder.items.forEach((item, index) => {
+    (activeOrder.items || []).forEach((item, index) => {
       const slug = String(item.categorySlug || 'lainnya').trim().toLowerCase() || 'lainnya';
       const displayName =
-        resolveCategoryName(slug, storeCategories) ||
-        slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+        slug === 'lainnya'
+          ? copy.otherCategory
+          : resolveCategoryName(slug, storeCategories) ||
+            slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
       let entry = map.get(slug);
       if (!entry) {
@@ -341,8 +362,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       else entry.pendingCount += 1;
     });
 
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
-  }, [activeOrder, storeCategories]);
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, language));
+  }, [activeOrder, storeCategories, copy.otherCategory, language]);
 
   const selectedCategoryGroup = useMemo(
     () =>
@@ -362,7 +383,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       } else {
         setNotice({
           type: 'err',
-          text: `Order #${order.receiptNumber} sedang ditangani oleh ${order.assignedSprinterName || 'Sprinter lain'}.`,
+          text: copy.orderLockedByOtherNotice(
+            order.receiptNumber,
+            order.assignedSprinterName || copy.otherSprinter
+          ),
         });
       }
       return;
@@ -388,10 +412,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Orderan ini sudah ditangani oleh Sprinter lain.',
+        text: tr(toFriendlyErrorMessage(err, copy.claimErrorFallback)),
       });
       await loadOrders(true);
     } finally {
@@ -427,7 +448,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal memperbarui status barang.',
+        text: tr(toFriendlyErrorMessage(err, copy.updateItemErrorFallback)),
       });
       await loadOrders(true);
     } finally {
@@ -440,7 +461,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     setCompletingReady(true);
     setNotice(null);
     try {
-      const itemsPrep = activeOrder.items.map((it, idx) => ({
+      const itemsPrep = (activeOrder.items || []).map((it, idx) => ({
         index: idx,
         productId: it.productId,
         prepStatus:
@@ -448,7 +469,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             ? ('empty' as const)
             : it.prepStatus === 'ready' || markPendingAsReady
               ? ('ready' as const)
-              : ('ready' as const),
+              : ('pending' as const),
       }));
 
       const updated = await dataRepository.completeSprinterOrderReady(
@@ -470,12 +491,12 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setActiveSubTab('ready');
       setNotice({
         type: 'ok',
-        text: `Order #${updated.receiptNumber} ditandai Siap Diambil dan diteruskan ke Kasir & Konsumen.`,
+        text: copy.orderCompletedNotice(updated.receiptNumber),
       });
     } catch (err: unknown) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menyelesaikan penyiapan orderan.',
+        text: tr(toFriendlyErrorMessage(err, copy.completeOrderErrorFallback)),
       });
       await loadOrders(true);
     } finally {
@@ -485,7 +506,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
 
   const handleRequestReadySubmit = () => {
     if (!activeOrder) return;
-    const pendingCount = activeOrder.items.filter(
+    const pendingCount = (activeOrder.items || []).filter(
       (it) => it.prepStatus !== 'ready' && it.prepStatus !== 'empty'
     ).length;
     if (pendingCount > 0 && !confirmPendingSubmit) {
@@ -496,7 +517,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#1E293B]">
+    <div dir={dir} className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#1E293B]">
       {/* Sprinter-Only Focused Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
         <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 min-h-[60px] py-2 flex items-center justify-between gap-2.5">
@@ -504,24 +525,25 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             <DuluinLogoMark className="w-8 h-8 shrink-0" />
             <div className="min-w-0">
               <p className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] truncate">
-                Orderan Masuk · {store.name}
+                {copy.headerTitle(store.name)}
               </p>
               <p className="text-[11px] sm:text-xs font-semibold text-[#047857] truncate">
-                Sprinter · {sprinterInfo.name} ({sprinterInfo.userId})
+                {copy.headerSubtitle(sprinterInfo.name, sprinterInfo.userId)}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageSwitcher />
             <button
               type="button"
               onClick={() => void loadOrders(false)}
               disabled={loading}
-              aria-label="Muat ulang orderan"
+              aria-label={copy.reloadAria}
               className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Muat Ulang</span>
+              <span className="hidden sm:inline">{copy.reloadBtn}</span>
             </button>
 
             <button
@@ -530,7 +552,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              <span>Keluar</span>
+              <span>{copy.logoutBtn}</span>
             </button>
           </div>
         </div>
@@ -564,7 +586,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             <button
               type="button"
               onClick={() => setNotice(null)}
-              aria-label="Tutup pesan"
+              aria-label={copy.closeMsgAria}
               className="w-8 h-8 rounded-lg hover:bg-white/70 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -591,7 +613,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                   className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>{selectedCategorySlug ? 'Semua Kategori' : 'Kembali ke Daftar'}</span>
+                  <span>{selectedCategorySlug ? copy.allCategoriesBtn : copy.backToListBtn}</span>
                 </button>
 
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-extrabold tabular-nums">
@@ -603,19 +625,22 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#0F172A]">
-                    Order #{activeOrder.receiptNumber}
+                    {copy.orderHeading(activeOrder.receiptNumber)}
                   </h1>
                   <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-                    Konsumen: <strong className="text-[#0F172A]">{activeOrder.customerName}</strong> ·{' '}
+                    {copy.consumerLabel}{' '}
+                    <strong className="text-[#0F172A]">{activeOrder.customerName}</strong> ·{' '}
                     {activeOrder.paymentStatus === 'paid'
-                      ? 'Sudah Dibayar'
+                      ? copy.paidLabel
                       : (activeOrder.paymentMethod || 'cash') === 'cash'
-                        ? 'Bayar Cash di Kasir'
-                        : 'Menunggu Pembayaran'}
+                        ? copy.payCashLabel
+                        : copy.awaitingPaymentLabel}
                   </p>
                 </div>
                 <div className="text-left sm:text-right tabular-nums">
-                  <p className="text-[11px] font-semibold text-slate-500">Total Aktif Saat Ini</p>
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    {copy.currentActiveTotal}
+                  </p>
                   <p className="font-mono text-base sm:text-lg font-extrabold text-[#0369A1]">
                     {formatRupiah(activeOrder.totalAmount)}
                   </p>
@@ -629,14 +654,17 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <div>
                     <p className="text-[11px] font-bold text-[#0284C7] uppercase tracking-wider">
-                      Kategori Produk
+                      {copy.productCategoryEyebrow}
                     </p>
                     <h2 className="font-display text-lg font-extrabold text-[#0F172A]">
                       {selectedCategoryGroup.name}
                     </h2>
                   </div>
                   <span className="text-xs font-bold text-slate-600 tabular-nums">
-                    {selectedCategoryGroup.readyCount}/{selectedCategoryGroup.items.length} ada
+                    {copy.readyOfTotal(
+                      selectedCategoryGroup.readyCount,
+                      selectedCategoryGroup.items.length
+                    )}
                   </span>
                 </div>
 
@@ -673,7 +701,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                                       : 'text-slate-500'
                                 }`}
                               >
-                                {item.brand || 'Umum'}
+                                {item.brand || copy.defaultBrand}
                               </span>
                               <span className="text-slate-300" aria-hidden="true">
                                 ·
@@ -688,10 +716,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                                 }`}
                               >
                                 {isReady
-                                  ? 'Tersedia'
+                                  ? copy.statusReady
                                   : isEmpty
-                                    ? 'Barang Kosong · Rp 0'
-                                    : 'Belum dicek'}
+                                    ? copy.statusEmpty
+                                    : copy.statusPending}
                               </span>
                             </div>
 
@@ -733,7 +761,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               onClick={() =>
                                 void handleToggleItemPrep(index, item.productId, 'ready')
                               }
-                              aria-label={`Tandai ${item.productName} tersedia`}
+                              aria-label={copy.markReadyAria(item.productName)}
                               className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap ${
                                 isReady
                                   ? 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
@@ -745,7 +773,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               ) : (
                                 <Check className="w-4 h-4 stroke-[2.75]" />
                               )}
-                              <span>Ada</span>
+                              <span>{copy.btnReady}</span>
                             </button>
 
                             <button
@@ -754,7 +782,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               onClick={() =>
                                 void handleToggleItemPrep(index, item.productId, 'empty')
                               }
-                              aria-label={`Tandai ${item.productName} kosong`}
+                              aria-label={copy.markEmptyAria(item.productName)}
                               className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap ${
                                 isEmpty
                                   ? 'bg-rose-600 border-rose-700 text-white shadow-xs'
@@ -766,7 +794,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               ) : (
                                 <X className="w-4 h-4 stroke-[2.75]" />
                               )}
-                              <span>Kosong</span>
+                              <span>{copy.btnEmpty}</span>
                             </button>
                           </div>
                         </div>
@@ -781,10 +809,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 <div className="flex items-center justify-between px-1">
                   <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] flex items-center gap-2">
                     <Layers className="w-4 h-4 text-[#0284C7]" />
-                    <span>Pilih Kategori Barang ({categoryGroups.length})</span>
+                    <span>{copy.pickCategoryTitle(categoryGroups.length)}</span>
                   </h2>
                   <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                    {activeOrder.items.length} item total
+                    {copy.totalItemsLabel(activeOrder.items.length)}
                   </span>
                 </div>
 
@@ -809,10 +837,15 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                             {cat.name}
                           </h3>
                           <p className="text-xs font-semibold text-slate-600 tabular-nums">
-                            {cat.items.length} barang ·{' '}
-                            <span className="text-emerald-700">{cat.readyCount} ada</span>
+                            {cat.items.length} {copy.itemsWord} ·{' '}
+                            <span className="text-emerald-700">
+                              {cat.readyCount} {copy.readyWord}
+                            </span>
                             {cat.emptyCount > 0 && (
-                              <span className="text-rose-700"> · {cat.emptyCount} kosong</span>
+                              <span className="text-rose-700">
+                                {' '}
+                                · {cat.emptyCount} {copy.emptyWord}
+                              </span>
                             )}
                           </p>
                           <p
@@ -821,8 +854,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                             }`}
                           >
                             {allChecked
-                              ? 'Kategori selesai dicek'
-                              : `${cat.pendingCount} barang belum dicek`}
+                              ? copy.catDoneLabel
+                              : copy.catPendingLabel(cat.pendingCount)}
                           </p>
                         </div>
 
@@ -840,7 +873,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 space-y-1.5">
                   <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>Barang Kosong (Otomatis Rp 0 &amp; Dikurangi dari Total)</span>
+                    <span>{copy.emptyItemsHeader}</span>
                   </p>
                   <ul className="space-y-1 text-xs text-rose-900">
                     {activeOrder.items
@@ -848,7 +881,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                       .map((it, i) => (
                         <li key={`${it.productId}-${i}`} className="flex justify-between gap-2">
                           <span className="font-semibold">
-                            {it.productName} ({it.quantity}x) · Barang Kosong
+                            {it.productName} ({it.quantity}x) · {copy.emptyItemTag}
                           </span>
                           <span className="font-mono font-bold shrink-0">Rp 0</span>
                         </li>
@@ -859,14 +892,14 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
 
               <div className="space-y-1.5 text-xs sm:text-sm tabular-nums">
                 <div className="flex justify-between text-slate-600">
-                  <span>Subtotal Barang Tersedia</span>
+                  <span>{copy.availableSubtotal}</span>
                   <span className="font-mono font-bold text-[#0F172A]">
                     {formatRupiah(activeOrder.subtotalAmount)}
                   </span>
                 </div>
                 {(activeOrder.serviceFee ?? activeOrder.priorityFee ?? 0) > 0 && (
                   <div className="flex justify-between text-slate-600">
-                    <span>Biaya Layanan Aplikasi</span>
+                    <span>{copy.serviceFeeLabel}</span>
                     <span className="font-mono font-bold text-[#0F172A]">
                       {formatRupiah(Number(activeOrder.serviceFee ?? activeOrder.priorityFee ?? 0))}
                     </span>
@@ -874,7 +907,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 )}
                 <div className="pt-2 border-t border-slate-100 flex justify-between items-center">
                   <span className="font-display font-extrabold text-[#0F172A]">
-                    Total Akhir Kasir &amp; Konsumen
+                    {copy.finalTotalLabel}
                   </span>
                   <span className="font-mono text-base sm:text-lg font-black text-[#0369A1]">
                     {formatRupiah(activeOrder.totalAmount)}
@@ -885,8 +918,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               {confirmPendingSubmit && (
                 <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
                   <p className="text-xs font-bold text-amber-950 leading-relaxed">
-                    Masih ada barang yang belum dicek. Tandai semua sisa barang sebagai{' '}
-                    <strong>Ada (✔)</strong> dan selesaikan orderan sekarang?
+                    {copy.pendingConfirmTextPrefix}{' '}
+                    <strong>{copy.pendingConfirmTextBold}</strong> {copy.pendingConfirmTextSuffix}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -895,7 +928,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                       onClick={() => void executeMarkOrderReady(true)}
                       className="min-h-[40px] px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                     >
-                      Tandai Sisa Ada &amp; Selesai
+                      {copy.confirmRemainingBtn}
                     </button>
                     <button
                       type="button"
@@ -903,7 +936,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                       onClick={() => setConfirmPendingSubmit(false)}
                       className="min-h-[40px] px-4 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold cursor-pointer"
                     >
-                      Periksa Kategori Lagi
+                      {copy.recheckCategoriesBtn}
                     </button>
                   </div>
                 </div>
@@ -920,7 +953,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 ) : (
                   <CheckCircle2 className="w-5 h-5" />
                 )}
-                <span>{completingReady ? 'Mengirim ke Kasir...' : 'Orderan Siap Diambil'}</span>
+                <span>{completingReady ? copy.sendingToCashier : copy.markOrderReadyBtn}</span>
               </button>
             </div>
           </section>
@@ -939,7 +972,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 }`}
               >
                 <Inbox className="w-4 h-4 shrink-0" />
-                <span>Orderan Masuk ({incomingQueueOrders.length})</span>
+                <span>{copy.tabIncoming(incomingQueueOrders.length)}</span>
               </button>
 
               <button
@@ -952,7 +985,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Siap Diambil ({readyPickupOrders.length})</span>
+                <span>{copy.tabReady(readyPickupOrders.length)}</span>
               </button>
             </div>
 
@@ -960,16 +993,16 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               loading && incomingQueueOrders.length === 0 ? (
                 <div className="rounded-3xl bg-white border border-slate-200 p-10 text-center space-y-2.5">
                   <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-                  <p className="text-sm text-slate-600 font-medium">Memuat orderan masuk...</p>
+                  <p className="text-sm text-slate-600 font-medium">{copy.loadingIncoming}</p>
                 </div>
               ) : incomingQueueOrders.length === 0 ? (
                 <div className="rounded-3xl bg-white border-2 border-dashed border-slate-200 p-10 text-center space-y-2">
                   <Package className="w-10 h-10 text-slate-400 mx-auto" />
                   <h2 className="font-display text-base font-extrabold text-[#0F172A]">
-                    Belum Ada Orderan Masuk
+                    {copy.emptyIncomingTitle}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                    Orderan baru dari konsumen akan langsung muncul di sini untuk disiapkan.
+                    {copy.emptyIncomingDesc}
                   </p>
                 </div>
               ) : (
@@ -995,13 +1028,14 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
                             <span className="font-display font-extrabold text-[#0F172A]">
-                              Order #{order.receiptNumber}
+                              {copy.orderHeading(order.receiptNumber)}
                             </span>
                             <span className="text-slate-300" aria-hidden="true">
                               ·
                             </span>
                             <span className="font-mono text-xs text-slate-500 tabular-nums">
-                              {format24HourTime(order.createdAt)} WIB
+                              {format24HourTime(order.createdAt)}
+                              {copy.timeZoneSuffix}
                             </span>
                           </div>
 
@@ -1019,7 +1053,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                           <p className="flex items-center gap-2">
                             <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0" />
                             <span className="tabular-nums">
-                              {itemCount} barang ({order.items.length} jenis) ·{' '}
+                              {copy.itemKindsSummary(itemCount, order.items.length)} ·{' '}
                               <strong className="font-mono text-[#0F172A]">
                                 {formatRupiah(order.totalAmount)}
                               </strong>
@@ -1032,8 +1066,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                             <span className="text-xs font-extrabold text-amber-800 inline-flex items-center gap-1.5">
                               <Lock className="w-4 h-4 text-amber-600 shrink-0" />
                               <span>
-                                Sedang ditangani oleh{' '}
-                                {order.assignedSprinterName || 'Sprinter lain'}
+                                {copy.handledByPrefix}{' '}
+                                {order.assignedSprinterName || copy.otherSprinter}
                               </span>
                             </span>
                           </div>
@@ -1044,7 +1078,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                                 mine ? 'text-emerald-700' : 'text-slate-500'
                               }`}
                             >
-                              {mine ? 'Ditangani oleh Anda' : 'Siap diambil Sprinter'}
+                              {mine ? copy.handledByYou : copy.readyToClaim}
                             </span>
                             <button
                               type="button"
@@ -1063,10 +1097,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               )}
                               <span>
                                 {isClaiming
-                                  ? 'Mengambil...'
+                                  ? copy.claimingBtn
                                   : mine
-                                    ? 'Lanjutkan Penyiapan'
-                                    : 'Ambil & Siapkan'}
+                                    ? copy.continuePrepBtn
+                                    : copy.claimAndPrepBtn}
                               </span>
                             </button>
                           </div>
@@ -1080,11 +1114,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               <div className="rounded-3xl bg-white border-2 border-dashed border-slate-200 p-10 text-center space-y-2">
                 <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
                 <h2 className="font-display text-base font-extrabold text-[#0F172A]">
-                  Belum Ada Orderan Siap Diambil
+                  {copy.emptyReadyTitle}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                  Orderan yang sudah selesai Anda siapkan akan tercatat di sini sambil menunggu
-                  kasir mencetak struk.
+                  {copy.emptyReadyDesc}
                 </p>
               </div>
             ) : (
@@ -1099,23 +1132,24 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-display text-sm font-extrabold text-emerald-950">
-                          Order #{order.receiptNumber} · Siap Diambil Kasir
+                          {copy.readyCashierBadge(order.receiptNumber)}
                         </span>
                         <span className="font-mono text-xs font-bold text-emerald-800 tabular-nums">
-                          Durasi {formatStopwatchMmSs(order.createdAt, readyEndMs)}
+                          {copy.durationLabel(formatStopwatchMmSs(order.createdAt, readyEndMs))}
                         </span>
                       </div>
                       <p className="text-xs text-emerald-900">
-                        Konsumen: <strong>{order.customerName}</strong> · Sprinter:{' '}
+                        {copy.consumerLabel} <strong>{order.customerName}</strong> ·{' '}
+                        {copy.sprinterLabel}{' '}
                         <strong>{order.assignedSprinterName || sprinterInfo.name}</strong>
                       </p>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
                         <span className="font-mono font-extrabold text-[#0F172A] tabular-nums">
-                          Total Kasir: {formatRupiah(order.totalAmount)}
+                          {copy.cashierTotalLabel} {formatRupiah(order.totalAmount)}
                         </span>
                         {emptyCount > 0 && (
                           <span className="font-bold text-rose-700">
-                            {emptyCount} barang kosong (Rp 0)
+                            {copy.emptyCountZero(emptyCount)}
                           </span>
                         )}
                       </div>

@@ -27,6 +27,11 @@
   .font-mono, .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  [dir='rtl'] body,
+  html[dir='rtl'] {
+    font-family: 'Noto Sans Arabic', 'Tahoma', 'Arial', var(--font-sans);
+  }
 }
 
 button:focus-visible,

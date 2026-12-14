@@ -25,6 +25,7 @@ import {
   deleteStoreCategory,
   deleteStorePermanently,
   deleteStoreStaffAccount,
+  ensureCloudStoreInLocalDb,
   exportDeveloperStoreBackupRows,
   getAllProducts,
   getAppSetting,
@@ -546,14 +547,57 @@ async function startServer() {
     }
     const fsStore = await getFirestoreDoc(`stores/${storeId}`);
     if (fsStore && Number(fsStore.store_id) === storeId) {
+      const hydrated = ensureCloudStoreInLocalDb({
+        id: storeId,
+        storeCode: String(fsStore.storeCode || ''),
+        userId: String(fsStore.userId || ''),
+        ownerUserId: String(fsStore.ownerUserId || ''),
+        name: String(fsStore.name || `Toko #${storeId}`),
+        ownerName: String(fsStore.ownerName || ''),
+        address: String(fsStore.address || ''),
+        province: String(fsStore.province || ''),
+        city: String(fsStore.city || ''),
+        businessCategory: String(fsStore.businessCategory || ''),
+        latitude: typeof fsStore.latitude === 'number' ? fsStore.latitude : null,
+        longitude: typeof fsStore.longitude === 'number' ? fsStore.longitude : null,
+        parentStoreId: typeof fsStore.parentStoreId === 'number' ? fsStore.parentStoreId : null,
+        isBranch: Boolean(fsStore.isBranch),
+        branchLabel: String(fsStore.branchLabel || ''),
+        isActive: fsStore.isActive !== false,
+        isTrial: Boolean(fsStore.isTrial),
+        adMode: String(fsStore.adMode || 'developer'),
+        createdAt: typeof fsStore.createdAt === 'string' ? fsStore.createdAt : undefined,
+        updatedAt: typeof fsStore.updatedAt === 'string' ? fsStore.updatedAt : undefined,
+      });
       return {
         exists: true,
-        isActive: Boolean(fsStore.isActive),
-        name: String(fsStore.name || `Toko #${storeId}`),
-        blockReason: String(fsStore.blockReason || ''),
+        isActive: hydrated ? Boolean(hydrated.isActive) : fsStore.isActive !== false,
+        name: hydrated?.name || String(fsStore.name || `Toko #${storeId}`),
+        blockReason: hydrated?.blockReason || String(fsStore.blockReason || ''),
       };
     }
     return { exists: false, isActive: false, name: '' };
+  }
+
+  async function validateStoreForConsumerOrder(
+    rawStoreId: unknown,
+    res: Response
+  ): Promise<number | null> {
+    const storeId = Number(rawStoreId);
+    if (!Number.isInteger(storeId) || storeId <= 0) {
+      res.status(400).json({ error: 'Pilih toko yang valid terlebih dahulu.' });
+      return null;
+    }
+    const resolved = await verifyStoreExistsCloudOrLocal(storeId);
+    if (!resolved.exists) {
+      res.status(404).json({ error: 'Toko tidak ditemukan.' });
+      return null;
+    }
+    if (!resolved.isActive) {
+      res.status(403).json({ error: resolved.blockReason || 'Toko sedang tidak aktif.' });
+      return null;
+    }
+    return storeId;
   }
 
   async function executeVerifiedOnlineSettlement(params: {
@@ -702,7 +746,23 @@ async function startServer() {
     return timingSafeComparePlain(webhookSig, expectedCanonicalHmac);
   }
 
-  // --- PUBLIC CATEGORIES, STORES & HOME ADS ---
+  // --- PUBLIC LOCALE DETECTION, CATEGORIES, STORES & HOME ADS ---
+
+  app.get('/api/locale/detect', (req, res) => {
+    const rawHeader =
+      req.headers['cf-ipcountry'] ||
+      req.headers['x-appengine-country'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-country-code'] ||
+      '';
+    const candidate = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader).trim().toUpperCase();
+    const countryCode =
+      /^[A-Z]{2}$/.test(candidate) && candidate !== 'ZZ' && candidate !== 'XX' && candidate !== 'T1'
+        ? candidate
+        : null;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ countryCode });
+  });
 
   app.get('/api/categories', (_req, res) => {
     try {
@@ -1159,9 +1219,9 @@ async function startServer() {
     }
   });
 
-  app.post('/api/orders/record', (req, res) => {
+  app.post('/api/orders/record', async (req, res) => {
     try {
-      const storeId = validateStoreForConsumer(req.body?.storeId, res);
+      const storeId = await validateStoreForConsumerOrder(req.body?.storeId, res);
       if (!storeId) return;
 
       const receiptNumber =

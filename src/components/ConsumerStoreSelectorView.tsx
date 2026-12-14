@@ -27,6 +27,9 @@ import {
   formatDistanceLabel,
   INDONESIA_PROVINCES,
 } from '../constants/categories';
+import { localizeBusinessCategoryName } from '../i18n/businessCategories';
+import { useI18n } from '../i18n/I18nContext';
+import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
 import type {
   BusinessCategoryRecord,
@@ -47,6 +50,754 @@ interface ConsumerStoreSelectorViewProps {
 }
 
 type DiscoveryMode = 'manual' | 'nearby';
+
+interface StoreSelectorCopy {
+  svgPrioritySign: string;
+  errLoadStores: string;
+  errNoGpsSupport: string;
+  errNoNearbyStores: string;
+  errNearbyCalc: string;
+  errGpsDenied: string;
+  errGpsUnavailable: string;
+  helloPrefix: string;
+  headerLocLabel: string;
+  accountProfileAria: string;
+  logoutTitle: string;
+  searchPlaceholder: string;
+  clearSearchAria: string;
+  filterBtnAria: string;
+  filterLabel: string;
+  provinceLabel: string;
+  allProvinces: string;
+  cityLabel: string;
+  cityPlaceholder: string;
+  businessCatLabel: string;
+  allCategories: string;
+  resetFilterBtn: string;
+  refreshBtn: string;
+  heroTitle: string;
+  heroDesc: string;
+  priorityLaneTile: string;
+  allStoresTile: string;
+  runningOrdersTitle: string;
+  sectionTitleNearby: string;
+  sectionTitleCategory: (cat: string) => string;
+  sectionTitleAll: string;
+  gpsCoordsPrefix: (lat: string, lng: string) => string;
+  nearbySubtitle: string;
+  manualSubtitle: (count: number) => string;
+  searchingGps: string;
+  refreshGps: string;
+  viewAllBtn: string;
+  findNearbyBtn: string;
+  loadingActiveStores: string;
+  emptyFilterTitle: string;
+  emptyFilterDesc: string;
+  showAllStoresBtn: string;
+  priorityActiveBadge: string;
+  dailyStoreFallback: string;
+  shopBtn: string;
+  seeAllStoresBtn: string;
+  searching5Nearest: string;
+  enterAndShopBtn: string;
+  modalTitle: string;
+  modalFreeForever: string;
+  modalCloseAria: string;
+  modalFullName: string;
+  modalPhone: string;
+  modalCloseBtn: string;
+  modalSignOutBtn: string;
+  navAriaLabel: string;
+  navHome: string;
+  navNearby: string;
+  navFilter: string;
+  navAccount: string;
+}
+
+const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
+  id: {
+    svgPrioritySign: 'Jalur Prioritas',
+    errLoadStores: 'Gagal memuat daftar toko. Periksa koneksi internet Anda.',
+    errNoGpsSupport: 'Browser Anda tidak mendukung fitur GPS. Silakan gunakan pencarian manual atau filter wilayah.',
+    errNoNearbyStores: 'Belum ada toko aktif dengan koordinat lokasi terdekat. Silakan pilih dari daftar toko di bawah.',
+    errNearbyCalc: 'Gagal menghitung toko terdekat. Silakan coba lagi.',
+    errGpsDenied: 'Izin akses lokasi GPS ditolak oleh browser. Aktifkan izin lokasi atau pilih toko secara manual.',
+    errGpsUnavailable: 'Lokasi GPS tidak dapat dideteksi saat ini. Coba lagi atau pilih toko secara manual.',
+    helloPrefix: 'Halo',
+    headerLocLabel: 'Lokasi & Akun Konsumen:',
+    accountProfileAria: 'Profil Akun Konsumen',
+    logoutTitle: 'Keluar',
+    searchPlaceholder: 'Cari toko, supermarket, atau kebutuhan harian...',
+    clearSearchAria: 'Hapus kata kunci',
+    filterBtnAria: 'Filter Wilayah dan Kategori',
+    filterLabel: 'Filter',
+    provinceLabel: 'Provinsi',
+    allProvinces: 'Semua Provinsi',
+    cityLabel: 'Kota / Kabupaten',
+    cityPlaceholder: 'Ketik nama kota...',
+    businessCatLabel: 'Kategori Usaha',
+    allCategories: 'Semua Kategori',
+    resetFilterBtn: 'Reset Filter',
+    refreshBtn: 'Segarkan',
+    heroTitle: 'Belanja Tanpa Antre, Duluin Aja!',
+    heroDesc: 'Ambil belanjaan di jalur prioritas khusus tanpa antrean kasir.',
+    priorityLaneTile: 'Jalur Prioritas',
+    allStoresTile: 'Semua Toko',
+    runningOrdersTitle: 'Pesanan Berjalan',
+    sectionTitleNearby: 'Toko Terdekat - Jalur Prioritas',
+    sectionTitleCategory: (cat) => `Toko · ${cat}`,
+    sectionTitleAll: 'Daftar Toko - Jalur Prioritas',
+    gpsCoordsPrefix: (lat, lng) => `Koordinat GPS: ${lat}, ${lng}`,
+    nearbySubtitle: '5 toko terdekat dengan jalur prioritas',
+    manualSubtitle: (count) => `${count} toko siap melayani belanja jalur prioritas`,
+    searchingGps: 'Mencari...',
+    refreshGps: 'Refresh GPS',
+    viewAllBtn: 'Lihat Semua',
+    findNearbyBtn: 'Cari Terdekat',
+    loadingActiveStores: 'Memuat daftar toko aktif...',
+    emptyFilterTitle: 'Belum ada toko yang cocok dengan filter',
+    emptyFilterDesc: 'Coba ubah pilihan kategori, provinsi, atau kata kunci pencarian untuk melihat toko lain.',
+    showAllStoresBtn: 'Tampilkan Semua Toko',
+    priorityActiveBadge: 'Jalur Prioritas Duluin Aktif · Bebas Antre',
+    dailyStoreFallback: 'Toko Harian',
+    shopBtn: 'Belanja',
+    seeAllStoresBtn: 'Lihat Semua Toko',
+    searching5Nearest: 'Mencari 5 toko terdekat di sekitar Anda...',
+    enterAndShopBtn: 'Masuk & Belanja',
+    modalTitle: 'Akun Konsumen Duluin',
+    modalFreeForever: '100% Gratis Selamanya',
+    modalCloseAria: 'Tutup profil',
+    modalFullName: 'Nama Lengkap',
+    modalPhone: 'Nomor HP / WhatsApp',
+    modalCloseBtn: 'Tutup',
+    modalSignOutBtn: 'Keluar Akun',
+    navAriaLabel: 'Navigasi Konsumen',
+    navHome: 'Beranda',
+    navNearby: 'Terdekat',
+    navFilter: 'Filter',
+    navAccount: 'Akun',
+  },
+  en: {
+    svgPrioritySign: 'Priority Lane',
+    errLoadStores: 'Failed to load store list. Check your internet connection.',
+    errNoGpsSupport: 'Your browser does not support GPS. Please use manual search or region filters.',
+    errNoNearbyStores: 'No active stores with nearby location coordinates yet. Pick a store below.',
+    errNearbyCalc: 'Failed to calculate nearest stores. Please try again.',
+    errGpsDenied: 'GPS location access was denied. Enable browser location permission or pick manually.',
+    errGpsUnavailable: 'Unable to detect GPS location right now. Try again or pick manually.',
+    helloPrefix: 'Hi',
+    headerLocLabel: 'Location & Consumer Account:',
+    accountProfileAria: 'Consumer Account Profile',
+    logoutTitle: 'Sign Out',
+    searchPlaceholder: 'Search stores, supermarkets, or daily essentials...',
+    clearSearchAria: 'Clear search keyword',
+    filterBtnAria: 'Region & Category Filters',
+    filterLabel: 'Filter',
+    provinceLabel: 'Province / Region',
+    allProvinces: 'All Provinces',
+    cityLabel: 'City / District',
+    cityPlaceholder: 'Type city name...',
+    businessCatLabel: 'Store Category',
+    allCategories: 'All Categories',
+    resetFilterBtn: 'Reset Filters',
+    refreshBtn: 'Refresh',
+    heroTitle: 'Skip the Line, Shop Duluin!',
+    heroDesc: 'Pick up your groceries in the dedicated priority lane with zero cashier wait.',
+    priorityLaneTile: 'Priority Lane',
+    allStoresTile: 'All Stores',
+    runningOrdersTitle: 'Active Orders',
+    sectionTitleNearby: 'Nearest Stores - Priority Lane',
+    sectionTitleCategory: (cat) => `Stores · ${cat}`,
+    sectionTitleAll: 'Store Directory - Priority Lane',
+    gpsCoordsPrefix: (lat, lng) => `GPS Coordinates: ${lat}, ${lng}`,
+    nearbySubtitle: 'Top 5 nearest stores with priority lane',
+    manualSubtitle: (count) => `${count} stores ready for priority lane shopping`,
+    searchingGps: 'Locating...',
+    refreshGps: 'Refresh GPS',
+    viewAllBtn: 'View All',
+    findNearbyBtn: 'Find Nearby',
+    loadingActiveStores: 'Loading active stores...',
+    emptyFilterTitle: 'No stores match your filters',
+    emptyFilterDesc: 'Try adjusting the category, province, or search keyword to see more stores.',
+    showAllStoresBtn: 'Show All Stores',
+    priorityActiveBadge: 'Duluin Priority Lane Active · No Queue',
+    dailyStoreFallback: 'Daily Mart',
+    shopBtn: 'Shop',
+    seeAllStoresBtn: 'See All Stores',
+    searching5Nearest: 'Finding 5 nearest stores around you...',
+    enterAndShopBtn: 'Enter & Shop',
+    modalTitle: 'Duluin Consumer Account',
+    modalFreeForever: '100% Free Forever',
+    modalCloseAria: 'Close profile',
+    modalFullName: 'Full Name',
+    modalPhone: 'Phone / WhatsApp Number',
+    modalCloseBtn: 'Close',
+    modalSignOutBtn: 'Sign Out',
+    navAriaLabel: 'Consumer Navigation',
+    navHome: 'Home',
+    navNearby: 'Nearby',
+    navFilter: 'Filter',
+    navAccount: 'Account',
+  },
+  de: {
+    svgPrioritySign: 'Prioritätsspur',
+    errLoadStores: 'Geschäfte konnten nicht geladen werden. Internetverbindung prüfen.',
+    errNoGpsSupport: 'Ihr Browser unterstützt kein GPS. Nutzen Sie die manuelle Suche oder Filter.',
+    errNoNearbyStores: 'Noch keine aktiven Geschäfte mit Standortkoordinaten in der Nähe gefunden.',
+    errNearbyCalc: 'Nächstgelegene Geschäfte konnten nicht berechnet werden. Bitte erneut versuchen.',
+    errGpsDenied: 'GPS-Standortzugriff verweigert. Aktivieren Sie die Berechtigung oder wählen Sie manuell.',
+    errGpsUnavailable: 'GPS-Standort derzeit nicht ermittelbar. Erneut versuchen oder manuell wählen.',
+    helloPrefix: 'Hallo',
+    headerLocLabel: 'Standort & Kundenkonto:',
+    accountProfileAria: 'Kundenprofil',
+    logoutTitle: 'Abmelden',
+    searchPlaceholder: 'Geschäfte, Supermärkte oder Waren suchen...',
+    clearSearchAria: 'Suchbegriff löschen',
+    filterBtnAria: 'Regions- & Kategoriefilter',
+    filterLabel: 'Filter',
+    provinceLabel: 'Region / Bundesland',
+    allProvinces: 'Alle Regionen',
+    cityLabel: 'Stadt / Bezirk',
+    cityPlaceholder: 'Stadt eingeben...',
+    businessCatLabel: 'Geschäftskategorie',
+    allCategories: 'Alle Kategorien',
+    resetFilterBtn: 'Filter zurücksetzen',
+    refreshBtn: 'Aktualisieren',
+    heroTitle: 'Ohne Warten einkaufen mit Duluin!',
+    heroDesc: 'Holen Sie Ihren Einkauf direkt auf der Prioritätsspur ohne Kassenschlange ab.',
+    priorityLaneTile: 'Prioritätsspur',
+    allStoresTile: 'Alle Shops',
+    runningOrdersTitle: 'Aktive Bestellungen',
+    sectionTitleNearby: 'Nächste Geschäfte - Prioritätsspur',
+    sectionTitleCategory: (cat) => `Geschäfte · ${cat}`,
+    sectionTitleAll: 'Geschäftsverzeichnis - Prioritätsspur',
+    gpsCoordsPrefix: (lat, lng) => `GPS-Koordinaten: ${lat}, ${lng}`,
+    nearbySubtitle: '5 nächste Geschäfte mit Prioritätsspur',
+    manualSubtitle: (count) => `${count} Geschäfte bereit für Prioritätseinkauf`,
+    searchingGps: 'Suche...',
+    refreshGps: 'GPS aktualisieren',
+    viewAllBtn: 'Alle ansehen',
+    findNearbyBtn: 'In der Nähe',
+    loadingActiveStores: 'Aktive Geschäfte werden geladen...',
+    emptyFilterTitle: 'Keine passenden Geschäfte gefunden',
+    emptyFilterDesc: 'Passen Sie Kategorie, Region oder Suchbegriff an, um weitere Geschäfte zu sehen.',
+    showAllStoresBtn: 'Alle Geschäfte anzeigen',
+    priorityActiveBadge: 'Duluin-Prioritätsspur aktiv · Ohne Schlange',
+    dailyStoreFallback: 'Tagesmarkt',
+    shopBtn: 'Einkaufen',
+    seeAllStoresBtn: 'Alle Geschäfte ansehen',
+    searching5Nearest: 'Suche die 5 nächsten Geschäfte in Ihrer Umgebung...',
+    enterAndShopBtn: 'Betreten & Einkaufen',
+    modalTitle: 'Duluin Kundenkonto',
+    modalFreeForever: 'Dauerhaft 100 % kostenlos',
+    modalCloseAria: 'Profil schließen',
+    modalFullName: 'Vollständiger Name',
+    modalPhone: 'Telefon- / WhatsApp-Nummer',
+    modalCloseBtn: 'Schließen',
+    modalSignOutBtn: 'Abmelden',
+    navAriaLabel: 'Kundennavigation',
+    navHome: 'Start',
+    navNearby: 'In der Nähe',
+    navFilter: 'Filter',
+    navAccount: 'Konto',
+  },
+  vi: {
+    svgPrioritySign: 'Làn ưu tiên',
+    errLoadStores: 'Không thể tải danh sách cửa hàng. Vui lòng kiểm tra kết nối mạng.',
+    errNoGpsSupport: 'Trình duyệt không hỗ trợ GPS. Vui lòng tìm kiếm thủ công hoặc lọc khu vực.',
+    errNoNearbyStores: 'Chưa có cửa hàng hoạt động có tọa độ gần bạn. Hãy chọn cửa hàng bên dưới.',
+    errNearbyCalc: 'Không thể tính khoảng cách cửa hàng gần nhất. Vui lòng thử lại.',
+    errGpsDenied: 'Quyền truy cập GPS bị từ chối. Hãy bật định vị hoặc chọn cửa hàng thủ công.',
+    errGpsUnavailable: 'Không thể xác định vị trí GPS lúc này. Hãy thử lại hoặc chọn thủ công.',
+    helloPrefix: 'Xin chào',
+    headerLocLabel: 'Vị trí & Tài khoản Khách hàng:',
+    accountProfileAria: 'Hồ sơ tài khoản khách hàng',
+    logoutTitle: 'Đăng xuất',
+    searchPlaceholder: 'Tìm cửa hàng, siêu thị hoặc nhu yếu phẩm...',
+    clearSearchAria: 'Xóa từ khóa',
+    filterBtnAria: 'Bộ lọc khu vực và danh mục',
+    filterLabel: 'Bộ lọc',
+    provinceLabel: 'Tỉnh / Khu vực',
+    allProvinces: 'Tất cả tỉnh thành',
+    cityLabel: 'Thành phố / Quận',
+    cityPlaceholder: 'Nhập tên thành phố...',
+    businessCatLabel: 'Loại hình kinh doanh',
+    allCategories: 'Tất cả danh mục',
+    resetFilterBtn: 'Đặt lại bộ lọc',
+    refreshBtn: 'Làm mới',
+    heroTitle: 'Mua sắm không chờ đợi, Duluin ngay!',
+    heroDesc: 'Nhận hàng tại làn ưu tiên riêng mà không cần xếp hàng chờ thanh toán.',
+    priorityLaneTile: 'Làn Ưu Tiên',
+    allStoresTile: 'Tất cả Shop',
+    runningOrdersTitle: 'Đơn đang xử lý',
+    sectionTitleNearby: 'Cửa hàng gần nhất - Làn Ưu Tiên',
+    sectionTitleCategory: (cat) => `Cửa hàng · ${cat}`,
+    sectionTitleAll: 'Danh sách Cửa hàng - Làn Ưu Tiên',
+    gpsCoordsPrefix: (lat, lng) => `Tọa độ GPS: ${lat}, ${lng}`,
+    nearbySubtitle: '5 cửa hàng gần nhất có làn ưu tiên',
+    manualSubtitle: (count) => `${count} cửa hàng sẵn sàng phục vụ làn ưu tiên`,
+    searchingGps: 'Đang tìm...',
+    refreshGps: 'Làm mới GPS',
+    viewAllBtn: 'Xem tất cả',
+    findNearbyBtn: 'Tìm gần nhất',
+    loadingActiveStores: 'Đang tải cửa hàng đang hoạt động...',
+    emptyFilterTitle: 'Không có cửa hàng phù hợp với bộ lọc',
+    emptyFilterDesc: 'Thử thay đổi danh mục, tỉnh thành hoặc từ khóa để xem cửa hàng khác.',
+    showAllStoresBtn: 'Hiển thị tất cả cửa hàng',
+    priorityActiveBadge: 'Làn Ưu Tiên Duluin Đang Bật · Không Xếp Hàng',
+    dailyStoreFallback: 'Cửa hàng hằng ngày',
+    shopBtn: 'Mua sắm',
+    seeAllStoresBtn: 'Xem tất cả cửa hàng',
+    searching5Nearest: 'Đang tìm 5 cửa hàng gần bạn nhất...',
+    enterAndShopBtn: 'Vào & Mua sắm',
+    modalTitle: 'Tài khoản Khách hàng Duluin',
+    modalFreeForever: 'Miễn phí 100% trọn đời',
+    modalCloseAria: 'Đóng hồ sơ',
+    modalFullName: 'Họ và tên',
+    modalPhone: 'Số điện thoại / WhatsApp',
+    modalCloseBtn: 'Đóng',
+    modalSignOutBtn: 'Đăng xuất',
+    navAriaLabel: 'Điều hướng khách hàng',
+    navHome: 'Trang chủ',
+    navNearby: 'Gần nhất',
+    navFilter: 'Bộ lọc',
+    navAccount: 'Tài khoản',
+  },
+  tl: {
+    svgPrioritySign: 'Priority Lane',
+    errLoadStores: 'Nabigong i-load ang listahan ng tindahan. Suriin ang iyong internet.',
+    errNoGpsSupport: 'Hindi suportado ng browser ang GPS. Gumamit ng manual na paghahanap o filter.',
+    errNoNearbyStores: 'Wala pang aktibong tindahan na may malapit na GPS coordinate. Pumili sa ibaba.',
+    errNearbyCalc: 'Nabigong kalkulahin ang pinakamalapit na tindahan. Subukan muli.',
+    errGpsDenied: 'Tinanggihan ang pahintulot sa GPS. I-on ito sa browser o pumili nang mano-mano.',
+    errGpsUnavailable: 'Hindi matukoy ang lokasyon sa GPS ngayon. Subukan muli o pumili nang mano-mano.',
+    helloPrefix: 'Kamusta',
+    headerLocLabel: 'Lokasyon at Account ng Mamimili:',
+    accountProfileAria: 'Profile ng Account',
+    logoutTitle: 'Mag-logout',
+    searchPlaceholder: 'Maghanap ng tindahan, supermarket, o pang-araw-araw na gamit...',
+    clearSearchAria: 'Burahin ang hinahanap',
+    filterBtnAria: 'Mga Filter ng Lugar at Kategorya',
+    filterLabel: 'I-filter',
+    provinceLabel: 'Lalawigan',
+    allProvinces: 'Lahat ng Lalawigan',
+    cityLabel: 'Lungsod / Bayan',
+    cityPlaceholder: 'I-type ang pangalan ng lungsod...',
+    businessCatLabel: 'Kategorya ng Negosyo',
+    allCategories: 'Lahat ng Kategorya',
+    resetFilterBtn: 'I-reset ang Filter',
+    refreshBtn: 'I-refresh',
+    heroTitle: 'Mamili Nang Walang Pila, Duluin Na!',
+    heroDesc: 'Kunin ang iyong pinamili sa espesyal na priority lane nang walang mahabang pila sa cashier.',
+    priorityLaneTile: 'Priority Lane',
+    allStoresTile: 'Lahat ng Shop',
+    runningOrdersTitle: 'Mga Aktibong Order',
+    sectionTitleNearby: 'Pinakamalapit na Tindahan - Priority Lane',
+    sectionTitleCategory: (cat) => `Tindahan · ${cat}`,
+    sectionTitleAll: 'Listahan ng Tindahan - Priority Lane',
+    gpsCoordsPrefix: (lat, lng) => `Mga Coordinate ng GPS: ${lat}, ${lng}`,
+    nearbySubtitle: '5 pinakamalapit na tindahan na may priority lane',
+    manualSubtitle: (count) => `${count} tindahan ang handang maglingkod sa priority lane`,
+    searchingGps: 'Naghahanap...',
+    refreshGps: 'I-refresh ang GPS',
+    viewAllBtn: 'Tingnan Lahat',
+    findNearbyBtn: 'Hanapin Malapit',
+    loadingActiveStores: 'Nilo-load ang mga aktibong tindahan...',
+    emptyFilterTitle: 'Walang tindahang tumutugma sa filter',
+    emptyFilterDesc: 'Subukang baguhin ang kategorya, lalawigan, o keyword upang makakita ng iba pa.',
+    showAllStoresBtn: 'Ipakita Lahat ng Tindahan',
+    priorityActiveBadge: 'Aktibo ang Duluin Priority Lane · Walang Pila',
+    dailyStoreFallback: 'Pang-araw-araw na Tindahan',
+    shopBtn: 'Mamili',
+    seeAllStoresBtn: 'Tingnan Lahat ng Tindahan',
+    searching5Nearest: 'Hinahanap ang 5 pinakamalapit na tindahan sa paligid mo...',
+    enterAndShopBtn: 'Pumasok & Mamili',
+    modalTitle: 'Duluin Consumer Account',
+    modalFreeForever: '100% Libre Magpakailanman',
+    modalCloseAria: 'Isara ang profile',
+    modalFullName: 'Buong Pangalan',
+    modalPhone: 'Numero ng Telepono / WhatsApp',
+    modalCloseBtn: 'Isara',
+    modalSignOutBtn: 'Mag-logout',
+    navAriaLabel: 'Nabigasyon ng Mamimili',
+    navHome: 'Home',
+    navNearby: 'Malapit',
+    navFilter: 'I-filter',
+    navAccount: 'Account',
+  },
+  ko: {
+    svgPrioritySign: '우선 패스트트랙',
+    errLoadStores: '매장 목록을 불러오지 못했습니다. 인터넷 연결을 확인하세요.',
+    errNoGpsSupport: '브라우저가 GPS를 지원하지 않습니다. 직접 검색하거나 지역 필터를 사용해 주세요.',
+    errNoNearbyStores: '위치 좌표가 등록된 가까운 활성 매장이 아직 없습니다. 아래에서 선택해 주세요.',
+    errNearbyCalc: '가까운 매장을 계산하지 못했습니다. 다시 시도해 주세요.',
+    errGpsDenied: 'GPS 위치 권한이 거부되었습니다. 위치 권한을 켜거나 직접 선택해 주세요.',
+    errGpsUnavailable: '현재 GPS 위치를 감지할 수 없습니다. 다시 시도하거나 직접 선택해 주세요.',
+    helloPrefix: '안녕하세요',
+    headerLocLabel: '위치 및 소비자 계정:',
+    accountProfileAria: '소비자 계정 프로필',
+    logoutTitle: '로그아웃',
+    searchPlaceholder: '매장, 슈퍼마켓 또는 생필품 검색...',
+    clearSearchAria: '검색어 지우기',
+    filterBtnAria: '지역 및 업종 필터',
+    filterLabel: '필터',
+    provinceLabel: '시 / 도',
+    allProvinces: '전체 지역',
+    cityLabel: '시 / 군 / 구',
+    cityPlaceholder: '도시 이름을 입력하세요...',
+    businessCatLabel: '업종 카테고리',
+    allCategories: '전체 카테고리',
+    resetFilterBtn: '필터 초기화',
+    refreshBtn: '새로고침',
+    heroTitle: '줄 서지 않는 쇼핑, 지금 바로 Duluin!',
+    heroDesc: '계산대 대기 없이 전용 우선 패스트트랙에서 상품을 바로 수령하세요.',
+    priorityLaneTile: '우선 패스트트랙',
+    allStoresTile: '전체 매장',
+    runningOrdersTitle: '진행 중인 주문',
+    sectionTitleNearby: '가까운 매장 - 우선 패스트트랙',
+    sectionTitleCategory: (cat) => `매장 · ${cat}`,
+    sectionTitleAll: '매장 목록 - 우선 패스트트랙',
+    gpsCoordsPrefix: (lat, lng) => `GPS 좌표: ${lat}, ${lng}`,
+    nearbySubtitle: '우선 패스트트랙 지원 가까운 매장 TOP 5',
+    manualSubtitle: (count) => `우선 패스트트랙 이용 가능 매장 ${count}곳`,
+    searchingGps: '탐색 중...',
+    refreshGps: 'GPS 새로고침',
+    viewAllBtn: '전체 보기',
+    findNearbyBtn: '내 주변 찾기',
+    loadingActiveStores: '운영 중인 매장을 불러오는 중...',
+    emptyFilterTitle: '필터 조건에 맞는 매장이 없습니다',
+    emptyFilterDesc: '카테고리, 지역 또는 검색어를 변경해 다른 매장을 찾아보세요.',
+    showAllStoresBtn: '모든 매장 보기',
+    priorityActiveBadge: 'Duluin 우선 패스트트랙 운영 중 · 대기 없음',
+    dailyStoreFallback: '생활용품 매장',
+    shopBtn: '쇼핑하기',
+    seeAllStoresBtn: '모든 매장 보기',
+    searching5Nearest: '주변에서 가장 가까운 매장 5곳을 찾는 중...',
+    enterAndShopBtn: '입장 & 쇼핑하기',
+    modalTitle: 'Duluin 소비자 계정',
+    modalFreeForever: '평생 100% 무료',
+    modalCloseAria: '프로필 닫기',
+    modalFullName: '이름',
+    modalPhone: '휴대폰 / WhatsApp 번호',
+    modalCloseBtn: '닫기',
+    modalSignOutBtn: '로그아웃',
+    navAriaLabel: '소비자 탐색',
+    navHome: '홈',
+    navNearby: '주변',
+    navFilter: '필터',
+    navAccount: '계정',
+  },
+  ja: {
+    svgPrioritySign: '優先レーン',
+    errLoadStores: '店舗リストを読み込めませんでした。通信状況をご確認ください。',
+    errNoGpsSupport: 'お使いのブラウザはGPSに対応していません。手動検索や地域フィルターをご利用ください。',
+    errNoNearbyStores: '位置座標が登録された近くの営業中店舗がまだありません。下から選択してください。',
+    errNearbyCalc: '最寄り店舗の計算に失敗しました。もう一度お試しください。',
+    errGpsDenied: 'GPS位置情報の権限が拒否されました。設定を有効にするか手動でお選びください。',
+    errGpsUnavailable: '現在GPS位置を検出できません。再試行するか手動でお選びください。',
+    helloPrefix: 'こんにちは',
+    headerLocLabel: '現在地＆お客様アカウント：',
+    accountProfileAria: 'お客様アカウント情報',
+    logoutTitle: 'ログアウト',
+    searchPlaceholder: '店舗・スーパー・日用品を検索...',
+    clearSearchAria: '検索ワードを消去',
+    filterBtnAria: '地域・カテゴリーフィルター',
+    filterLabel: '絞り込み',
+    provinceLabel: '都道府県・地域',
+    allProvinces: 'すべての地域',
+    cityLabel: '市区町村',
+    cityPlaceholder: '市区町村を入力...',
+    businessCatLabel: '業種カテゴリー',
+    allCategories: 'すべてのカテゴリー',
+    resetFilterBtn: 'リセット',
+    refreshBtn: '更新',
+    heroTitle: '並ばずお買い物、Duluinにおまかせ！',
+    heroDesc: 'レジの行列に並ばず、専用の優先レーンでスマートに商品を受け取れます。',
+    priorityLaneTile: '優先レーン',
+    allStoresTile: 'すべての店舗',
+    runningOrdersTitle: '進行中のご注文',
+    sectionTitleNearby: '近くの店舗 - 優先レーン',
+    sectionTitleCategory: (cat) => `店舗 · ${cat}`,
+    sectionTitleAll: '店舗一覧 - 優先レーン',
+    gpsCoordsPrefix: (lat, lng) => `GPS座標: ${lat}, ${lng}`,
+    nearbySubtitle: '優先レーン対応の最寄り5店舗',
+    manualSubtitle: (count) => `優先レーン対応中の店舗：${count}件`,
+    searchingGps: '検索中...',
+    refreshGps: 'GPSを更新',
+    viewAllBtn: 'すべて見る',
+    findNearbyBtn: '近くを探す',
+    loadingActiveStores: '営業中の店舗を読み込んでいます...',
+    emptyFilterTitle: '条件に一致する店舗がありません',
+    emptyFilterDesc: 'カテゴリー、地域、または検索キーワードを変更してお試しください。',
+    showAllStoresBtn: 'すべての店舗を表示',
+    priorityActiveBadge: 'Duluin 優先レーン稼働中 · 行列なし',
+    dailyStoreFallback: '日用品ストア',
+    shopBtn: '買い物する',
+    seeAllStoresBtn: 'すべての店舗を見る',
+    searching5Nearest: '周辺の最寄り店舗5件を検索しています...',
+    enterAndShopBtn: '入店してお買い物',
+    modalTitle: 'Duluin お客様アカウント',
+    modalFreeForever: 'ずっと完全無料',
+    modalCloseAria: 'プロフィールを閉じる',
+    modalFullName: 'お名前',
+    modalPhone: '携帯番号 / WhatsApp',
+    modalCloseBtn: '閉じる',
+    modalSignOutBtn: 'ログアウト',
+    navAriaLabel: 'お客様ナビゲーション',
+    navHome: 'ホーム',
+    navNearby: '近く',
+    navFilter: '絞り込み',
+    navAccount: 'アカウント',
+  },
+  ar: {
+    svgPrioritySign: 'مسار الأولوية',
+    errLoadStores: 'فشل تحميل قائمة المتاجر. تحقق من اتصالك بالإنترنت.',
+    errNoGpsSupport: 'متصفحك لا يدعم GPS. يرجى استخدام البحث اليدوي أو تصفية المناطق.',
+    errNoNearbyStores: 'لا توجد متاجر نشطة بإحداثيات قريبة حاليًا. اختر متجرًا من القائمة أدناه.',
+    errNearbyCalc: 'تعذر حساب أقرب المتاجر. يرجى المحاولة مرة أخرى.',
+    errGpsDenied: 'تم رفض إذن موقع GPS. فعّل إذن الموقع في المتصفح أو اختر يدويًا.',
+    errGpsUnavailable: 'تعذر تحديد موقع GPS حاليًا. حاول مجددًا أو اختر متجرًا يدويًا.',
+    helloPrefix: 'مرحبًا',
+    headerLocLabel: 'الموقع وحساب المستهلك:',
+    accountProfileAria: 'ملف حساب المستهلك',
+    logoutTitle: 'تسجيل الخروج',
+    searchPlaceholder: 'ابحث عن متجر أو سوبر ماركت أو مستلزمات يومية...',
+    clearSearchAria: 'مسح كلمة البحث',
+    filterBtnAria: 'تصفية المنطقة والفئة',
+    filterLabel: 'تصفية',
+    provinceLabel: 'المنطقة / المحافظة',
+    allProvinces: 'كل المناطق',
+    cityLabel: 'المدينة / الحي',
+    cityPlaceholder: 'اكتب اسم المدينة...',
+    businessCatLabel: 'فئة النشاط',
+    allCategories: 'كل الفئات',
+    resetFilterBtn: 'إعادة ضبط الفلتر',
+    refreshBtn: 'تحديث',
+    heroTitle: 'تسوّق بلا طابور، مع Duluin!',
+    heroDesc: 'استلم مشترياتك من مسار الأولوية المخصص دون انتظار طوابير الكاشير.',
+    priorityLaneTile: 'مسار الأولوية',
+    allStoresTile: 'كل المتاجر',
+    runningOrdersTitle: 'الطلبات الجارية',
+    sectionTitleNearby: 'أقرب المتاجر - مسار الأولوية',
+    sectionTitleCategory: (cat) => `متاجر · ${cat}`,
+    sectionTitleAll: 'قائمة المتاجر - مسار الأولوية',
+    gpsCoordsPrefix: (lat, lng) => `إحداثيات GPS: ${lat}، ${lng}`,
+    nearbySubtitle: 'أقرب 5 متاجر توفر مسار الأولوية',
+    manualSubtitle: (count) => `${count} متجرًا جاهزًا لخدمة التسوق عبر مسار الأولوية`,
+    searchingGps: 'جارٍ البحث...',
+    refreshGps: 'تحديث GPS',
+    viewAllBtn: 'عرض الكل',
+    findNearbyBtn: 'ابحث عن الأقرب',
+    loadingActiveStores: 'جارٍ تحميل قائمة المتاجر النشطة...',
+    emptyFilterTitle: 'لا توجد متاجر مطابقة للبحث',
+    emptyFilterDesc: 'جرّب تغيير الفئة أو المنطقة أو كلمة البحث لرؤية متاجر أخرى.',
+    showAllStoresBtn: 'عرض كل المتاجر',
+    priorityActiveBadge: 'مسار أولوية Duluin مفعّل · بلا انتظار',
+    dailyStoreFallback: 'متجر يومي',
+    shopBtn: 'تسوق',
+    seeAllStoresBtn: 'عرض جميع المتاجر',
+    searching5Nearest: 'جارٍ البحث عن أقرب 5 متاجر حولك...',
+    enterAndShopBtn: 'ادخل وتسوّق',
+    modalTitle: 'حساب مستهلك Duluin',
+    modalFreeForever: 'مجاني 100% للأبد',
+    modalCloseAria: 'إغلاق الملف',
+    modalFullName: 'الاسم الكامل',
+    modalPhone: 'رقم الهاتف / واتساب',
+    modalCloseBtn: 'إغلاق',
+    modalSignOutBtn: 'تسجيل الخروج',
+    navAriaLabel: 'تنقل المستهلك',
+    navHome: 'الرئيسية',
+    navNearby: 'الأقرب',
+    navFilter: 'تصفية',
+    navAccount: 'الحساب',
+  },
+  zh: {
+    svgPrioritySign: '优先通道',
+    errLoadStores: '无法加载门店列表，请检查您的网络连接。',
+    errNoGpsSupport: '您的浏览器不支持 GPS 定位，请使用手动搜索或地区筛选。',
+    errNoNearbyStores: '附近暂无已登记坐标的营业门店，请从下方门店列表选择。',
+    errNearbyCalc: '计算附近门店失败，请重试。',
+    errGpsDenied: 'GPS 定位权限已被拒绝，请在浏览器中开启权限或手动挑选门店。',
+    errGpsUnavailable: '暂时无法获取当前 GPS 位置，请重试或手动挑选门店。',
+    helloPrefix: '您好',
+    headerLocLabel: '位置与顾客账号：',
+    accountProfileAria: '顾客账号资料',
+    logoutTitle: '退出登录',
+    searchPlaceholder: '搜索门店、大型超市或日常用品...',
+    clearSearchAria: '清空搜索词',
+    filterBtnAria: '地区与类别筛选',
+    filterLabel: '筛选',
+    provinceLabel: '省份 / 地区',
+    allProvinces: '全部地区',
+    cityLabel: '城市 / 区县',
+    cityPlaceholder: '输入城市名称...',
+    businessCatLabel: '门店类型',
+    allCategories: '全部类别',
+    resetFilterBtn: '重置筛选',
+    refreshBtn: '刷新',
+    heroTitle: '免排队购物，选 Duluin 就对了！',
+    heroDesc: '在专属优先通道直接取货，无需在收银台前漫长排队。',
+    priorityLaneTile: '优先通道',
+    allStoresTile: '全部门店',
+    runningOrdersTitle: '进行中的订单',
+    sectionTitleNearby: '附近门店 - 优先通道',
+    sectionTitleCategory: (cat) => `门店 · ${cat}`,
+    sectionTitleAll: '门店列表 - 优先通道',
+    gpsCoordsPrefix: (lat, lng) => `GPS 坐标：${lat}, ${lng}`,
+    nearbySubtitle: '支持优先通道的最近 5 家门店',
+    manualSubtitle: (count) => `共 ${count} 家门店可提供优先通道快速购物`,
+    searchingGps: '定位中...',
+    refreshGps: '刷新定位',
+    viewAllBtn: '查看全部',
+    findNearbyBtn: '查找附近',
+    loadingActiveStores: '正在加载营业中的门店...',
+    emptyFilterTitle: '暂无符合筛选条件的门店',
+    emptyFilterDesc: '尝试调整类别、地区或搜索关键词，查看更多门店。',
+    showAllStoresBtn: '显示全部门店',
+    priorityActiveBadge: 'Duluin 优先通道已启用 · 免排队',
+    dailyStoreFallback: '日常便利店',
+    shopBtn: '去购物',
+    seeAllStoresBtn: '查看全部门店',
+    searching5Nearest: '正在查找您附近的 5 家最近门店...',
+    enterAndShopBtn: '进入逛逛',
+    modalTitle: 'Duluin 顾客账号',
+    modalFreeForever: '永久 100% 免费',
+    modalCloseAria: '关闭资料',
+    modalFullName: '姓名',
+    modalPhone: '手机号 / WhatsApp',
+    modalCloseBtn: '关闭',
+    modalSignOutBtn: '退出账号',
+    navAriaLabel: '顾客导航',
+    navHome: '首页',
+    navNearby: '附近',
+    navFilter: '筛选',
+    navAccount: '我的',
+  },
+  pt: {
+    svgPrioritySign: 'Via Prioritária',
+    errLoadStores: 'Falha ao carregar lista de lojas. Verifique a ligação à internet.',
+    errNoGpsSupport: 'O navegador não suporta GPS. Utilize a pesquisa manual ou os filtros.',
+    errNoNearbyStores: 'Ainda não há lojas ativas com coordenadas próximas. Escolha uma loja abaixo.',
+    errNearbyCalc: 'Falha ao calcular as lojas mais próximas. Tente novamente.',
+    errGpsDenied: 'Permissão de localização GPS recusada. Ative no navegador ou escolha manualmente.',
+    errGpsUnavailable: 'Não foi possível detetar o GPS agora. Tente novamente ou escolha manualmente.',
+    helloPrefix: 'Olá',
+    headerLocLabel: 'Localização e Conta do Consumidor:',
+    accountProfileAria: 'Perfil da Conta',
+    logoutTitle: 'Sair',
+    searchPlaceholder: 'Pesquisar lojas, supermercados ou essenciais...',
+    clearSearchAria: 'Limpar pesquisa',
+    filterBtnAria: 'Filtros de Região e Categoria',
+    filterLabel: 'Filtrar',
+    provinceLabel: 'Província / Distrito',
+    allProvinces: 'Todas as Províncias',
+    cityLabel: 'Cidade / Concelho',
+    cityPlaceholder: 'Escreva o nome da cidade...',
+    businessCatLabel: 'Categoria da Loja',
+    allCategories: 'Todas as Categorias',
+    resetFilterBtn: 'Limpar Filtros',
+    refreshBtn: 'Atualizar',
+    heroTitle: 'Compras Sem Filas, Use o Duluin!',
+    heroDesc: 'Levante as suas compras na via prioritária dedicada sem esperar na caixa.',
+    priorityLaneTile: 'Via Prioritária',
+    allStoresTile: 'Todas as Lojas',
+    runningOrdersTitle: 'Pedidos em Curso',
+    sectionTitleNearby: 'Lojas Mais Próximas - Via Prioritária',
+    sectionTitleCategory: (cat) => `Lojas · ${cat}`,
+    sectionTitleAll: 'Lista de Lojas - Via Prioritária',
+    gpsCoordsPrefix: (lat, lng) => `Coordenadas GPS: ${lat}, ${lng}`,
+    nearbySubtitle: '5 lojas mais próximas com via prioritária',
+    manualSubtitle: (count) => `${count} lojas prontas para compras na via prioritária`,
+    searchingGps: 'A procurar...',
+    refreshGps: 'Atualizar GPS',
+    viewAllBtn: 'Ver Todas',
+    findNearbyBtn: 'Procurar Perto',
+    loadingActiveStores: 'A carregar lojas ativas...',
+    emptyFilterTitle: 'Nenhuma loja corresponde aos filtros',
+    emptyFilterDesc: 'Tente alterar a categoria, província ou palavra-chave para ver outras lojas.',
+    showAllStoresBtn: 'Mostrar Todas as Lojas',
+    priorityActiveBadge: 'Via Prioritária Duluin Ativa · Sem Filas',
+    dailyStoreFallback: 'Loja Diária',
+    shopBtn: 'Comprar',
+    seeAllStoresBtn: 'Ver Todas as Lojas',
+    searching5Nearest: 'A procurar as 5 lojas mais próximas de si...',
+    enterAndShopBtn: 'Entrar e Comprar',
+    modalTitle: 'Conta Consumidor Duluin',
+    modalFreeForever: '100% Grátis Para Sempre',
+    modalCloseAria: 'Fechar perfil',
+    modalFullName: 'Nome Completo',
+    modalPhone: 'Telemóvel / WhatsApp',
+    modalCloseBtn: 'Fechar',
+    modalSignOutBtn: 'Terminar Sessão',
+    navAriaLabel: 'Navegação do Consumidor',
+    navHome: 'Início',
+    navNearby: 'Perto',
+    navFilter: 'Filtrar',
+    navAccount: 'Conta',
+  },
+  ms: {
+    svgPrioritySign: 'Laluan Keutamaan',
+    errLoadStores: 'Gagal memuatkan senarai kedai. Sila semak sambungan internet anda.',
+    errNoGpsSupport: 'Pelayar anda tidak menyokong ciri GPS. Sila guna carian manual atau penapis wilayah.',
+    errNoNearbyStores: 'Belum ada kedai aktif dengan koordinat lokasi terdekat. Sila pilih daripada senarai di bawah.',
+    errNearbyCalc: 'Gagal mengira kedai terdekat. Sila cuba lagi.',
+    errGpsDenied: 'Kebenaran akses lokasi GPS ditolak. Aktifkan kebenaran lokasi atau pilih kedai secara manual.',
+    errGpsUnavailable: 'Lokasi GPS tidak dapat dikesan buat masa ini. Cuba lagi atau pilih kedai secara manual.',
+    helloPrefix: 'Hai',
+    headerLocLabel: 'Lokasi & Akaun Pelanggan:',
+    accountProfileAria: 'Profil Akaun Pelanggan',
+    logoutTitle: 'Log Keluar',
+    searchPlaceholder: 'Cari kedai, pasar raya, atau keperluan harian...',
+    clearSearchAria: 'Padam kata kunci',
+    filterBtnAria: 'Penapis Wilayah dan Kategori',
+    filterLabel: 'Tapis',
+    provinceLabel: 'Wilayah / Negeri',
+    allProvinces: 'Semua Wilayah',
+    cityLabel: 'Bandar / Daerah',
+    cityPlaceholder: 'Taip nama bandar...',
+    businessCatLabel: 'Kategori Perniagaan',
+    allCategories: 'Semua Kategori',
+    resetFilterBtn: 'Tetapkan Semula',
+    refreshBtn: 'Muat Semula',
+    heroTitle: 'Belanja Tanpa Beratur, Duluin Aja!',
+    heroDesc: 'Ambil barang belanja di laluan keutamaan khas tanpa beratur di kaunter juruwang.',
+    priorityLaneTile: 'Laluan Keutamaan',
+    allStoresTile: 'Semua Kedai',
+    runningOrdersTitle: 'Pesanan Sedang Berjalan',
+    sectionTitleNearby: 'Kedai Terdekat - Laluan Keutamaan',
+    sectionTitleCategory: (cat) => `Kedai · ${cat}`,
+    sectionTitleAll: 'Senarai Kedai - Laluan Keutamaan',
+    gpsCoordsPrefix: (lat, lng) => `Koordinat GPS: ${lat}, ${lng}`,
+    nearbySubtitle: '5 kedai terdekat dengan laluan keutamaan',
+    manualSubtitle: (count) => `${count} kedai bersedia melayani belanja laluan keutamaan`,
+    searchingGps: 'Mencari...',
+    refreshGps: 'Muat Semula GPS',
+    viewAllBtn: 'Lihat Semua',
+    findNearbyBtn: 'Cari Terdekat',
+    loadingActiveStores: 'Memuatkan senarai kedai aktif...',
+    emptyFilterTitle: 'Tiada kedai yang sepadan dengan penapis',
+    emptyFilterDesc: 'Cuba ubah pilihan kategori, wilayah, atau kata kunci carian untuk melihat kedai lain.',
+    showAllStoresBtn: 'Papar Semua Kedai',
+    priorityActiveBadge: 'Laluan Keutamaan Duluin Aktif · Tanpa Beratur',
+    dailyStoreFallback: 'Kedai Harian',
+    shopBtn: 'Belanja',
+    seeAllStoresBtn: 'Lihat Semua Kedai',
+    searching5Nearest: 'Mencari 5 kedai terdekat di sekitar anda...',
+    enterAndShopBtn: 'Masuk & Belanja',
+    modalTitle: 'Akaun Pelanggan Duluin',
+    modalFreeForever: '100% Percuma Selamanya',
+    modalCloseAria: 'Tutup profil',
+    modalFullName: 'Nama Penuh',
+    modalPhone: 'Nombor Telefon / WhatsApp',
+    modalCloseBtn: 'Tutup',
+    modalSignOutBtn: 'Log Keluar Akaun',
+    navAriaLabel: 'Navigasi Pelanggan',
+    navHome: 'Utama',
+    navNearby: 'Terdekat',
+    navFilter: 'Tapis',
+    navAccount: 'Akaun',
+  },
+};
 
 function getCategoryTileVisual(name: string) {
   const lower = name.toLowerCase();
@@ -86,7 +837,6 @@ function getCategoryTileVisual(name: string) {
   };
 }
 
-/** Compact vector aisle thumbnail matching the mockup store card visual */
 const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald' }> = ({
   accent = 'sky',
 }) => (
@@ -120,8 +870,7 @@ const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald' }> = ({
   </div>
 );
 
-/** Priority cashier lane hero illustration matching the consumer home mockup */
-const HeroPriorityCashierGraphic: React.FC = () => (
+const HeroPriorityCashierGraphic: React.FC<{ signLabel: string }> = ({ signLabel }) => (
   <svg
     viewBox="0 0 180 120"
     fill="none"
@@ -129,25 +878,23 @@ const HeroPriorityCashierGraphic: React.FC = () => (
     className="w-36 sm:w-44 h-auto shrink-0 select-none"
     aria-hidden="true"
   >
-    {/* Background Shelf Silhouette */}
     <rect x="12" y="14" width="156" height="94" rx="14" fill="#FFFFFF" fillOpacity="0.6" />
     <rect x="134" y="24" width="30" height="62" rx="4" fill="#E2E8F0" />
     <rect x="138" y="31" width="22" height="6" rx="2" fill="#FDBA74" />
     <rect x="138" y="43" width="22" height="6" rx="2" fill="#86EFAC" />
     <rect x="138" y="55" width="22" height="6" rx="2" fill="#93C5FD" />
 
-    {/* Green Priority Sign */}
-    <rect x="78" y="10" width="76" height="24" rx="6" fill="#059669" />
+    <rect x="74" y="10" width="84" height="24" rx="6" fill="#059669" />
     <text
       x="116"
       y="20"
       textAnchor="middle"
       fill="#FFFFFF"
-      fontSize="7"
+      fontSize="6.5"
       fontWeight="800"
       fontFamily="Plus Jakarta Sans, sans-serif"
     >
-      Jalur Prioritas
+      {signLabel}
     </text>
     <text
       x="116"
@@ -161,26 +908,22 @@ const HeroPriorityCashierGraphic: React.FC = () => (
       Duluin
     </text>
 
-    {/* Mini Traffic Light (Green) */}
     <rect x="82" y="42" width="12" height="26" rx="4" fill="#1E293B" />
     <circle cx="88" cy="48" r="2.5" fill="#475569" />
     <circle cx="88" cy="55" r="2.5" fill="#475569" />
     <circle cx="88" cy="62" r="2.8" fill="#22C55E" />
 
-    {/* Cashier + Priority Desk */}
     <circle cx="116" cy="55" r="8" fill="#FDE68A" />
     <path d="M104 75c0-6 5-10 12-10s12 4 12 10v4h-24v-4Z" fill="#0284C7" />
     <rect x="92" y="75" width="52" height="24" rx="5" fill="#10B981" />
     <rect x="98" y="68" width="12" height="8" rx="1.5" fill="#334155" />
 
-    {/* Priority Customer with Bag */}
     <circle cx="44" cy="46" r="10" fill="#FED7AA" />
     <path d="M35 42c2-6 14-7 17 0 0-5-4-9-9-9-4 0-8 4-8 9Z" fill="#1E293B" />
     <path d="M29 73c0-9 6-15 15-15s15 6 15 15v32H29V73Z" fill="#EF4444" />
     <rect x="44" y="70" width="22" height="22" rx="4" fill="#D97706" />
     <path d="M50 70v-4a5 5 0 0 1 10 0v4" stroke="#92400E" strokeWidth="2" strokeLinecap="round" />
 
-    {/* Green Verified Badge */}
     <circle cx="67" cy="48" r="7.5" fill="#16A34A" stroke="#FFFFFF" strokeWidth="2" />
     <path
       d="M63.5 48l2.5 2.5 4.5-4.5"
@@ -199,12 +942,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   onSelectStore,
   onLogout,
 }) => {
+  const { language } = useI18n();
+  const copy = STORE_SELECTOR_COPY[language] || STORE_SELECTOR_COPY.en;
+
   const [mode, setMode] = useState<DiscoveryMode>('manual');
   const [categories, setCategories] = useState<BusinessCategoryRecord[]>(
     DEFAULT_BUSINESS_CATEGORIES
   );
 
-  // Manual discovery filters
   const [provinceFilter, setProvinceFilter] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -216,7 +961,6 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   const [loadingManual, setLoadingManual] = useState(true);
   const [manualError, setManualError] = useState('');
 
-  // Nearby GPS discovery
   const [locatingNearby, setLocatingNearby] = useState(false);
   const [nearbyError, setNearbyError] = useState('');
   const [nearbyCoords, setNearbyCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -237,7 +981,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
         setCategories(catsList);
       }
     } catch {
-      setManualError('Gagal memuat daftar toko. Periksa koneksi internet Anda.');
+      setManualError('errLoadStores');
     } finally {
       setLoadingManual(false);
     }
@@ -274,9 +1018,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   const handleFindNearby = useCallback(() => {
     setNearbyError('');
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setNearbyError(
-        'Browser Anda tidak mendukung fitur GPS. Silakan gunakan pencarian manual atau filter wilayah.'
-      );
+      setNearbyError('errNoGpsSupport');
       return;
     }
 
@@ -290,12 +1032,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           const nearest = await dataRepository.findNearestStores(lat, lng, 5);
           setNearbyResults(nearest);
           if (nearest.length === 0) {
-            setNearbyError(
-              'Belum ada toko aktif dengan koordinat lokasi terdekat. Silakan pilih dari daftar toko di bawah.'
-            );
+            setNearbyError('errNoNearbyStores');
           }
         } catch {
-          setNearbyError('Gagal menghitung toko terdekat. Silakan coba lagi.');
+          setNearbyError('errNearbyCalc');
         } finally {
           setLocatingNearby(false);
         }
@@ -303,13 +1043,9 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       (err) => {
         setLocatingNearby(false);
         if (err.code === err.PERMISSION_DENIED) {
-          setNearbyError(
-            'Izin akses lokasi GPS ditolak oleh browser. Aktifkan izin lokasi atau pilih toko secara manual.'
-          );
+          setNearbyError('errGpsDenied');
         } else {
-          setNearbyError(
-            'Lokasi GPS tidak dapat dideteksi saat ini. Coba lagi atau pilih toko secara manual.'
-          );
+          setNearbyError('errGpsUnavailable');
         }
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
@@ -328,9 +1064,18 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
   const locationSubtitle =
     [cityFilter, provinceFilter].filter(Boolean).join(', ') ||
-    `Halo, ${consumer.name} · ${consumer.phone}`;
+    `${copy.helloPrefix}, ${consumer.name} · ${consumer.phone}`;
 
   const visibleCategories = categories.slice(0, 6);
+
+  const resolveNearbyErrText = (key: string): string => {
+    if (key === 'errNoGpsSupport') return copy.errNoGpsSupport;
+    if (key === 'errNoNearbyStores') return copy.errNoNearbyStores;
+    if (key === 'errNearbyCalc') return copy.errNearbyCalc;
+    if (key === 'errGpsDenied') return copy.errGpsDenied;
+    if (key === 'errGpsUnavailable') return copy.errGpsUnavailable;
+    return key;
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -344,7 +1089,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               </span>
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold text-slate-500 leading-tight">
-                  Lokasi &amp; Akun Konsumen:
+                  {copy.headerLocLabel}
                 </p>
                 <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] leading-snug break-words">
                   {locationSubtitle}
@@ -357,7 +1102,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(true)}
-                aria-label="Profil Akun Konsumen"
+                aria-label={copy.accountProfileAria}
                 className="w-9 h-9 rounded-full bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
               >
                 <User className="w-4 h-4" />
@@ -365,8 +1110,8 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               <button
                 type="button"
                 onClick={onLogout}
-                title="Keluar"
-                aria-label="Keluar"
+                title={copy.logoutTitle}
+                aria-label={copy.logoutTitle}
                 className="w-9 h-9 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
@@ -385,14 +1130,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   setSearchFilter(e.target.value);
                   if (mode !== 'manual') setMode('manual');
                 }}
-                placeholder="Cari toko, supermarket, atau kebutuhan harian..."
+                placeholder={copy.searchPlaceholder}
                 className="w-full min-h-[42px] pl-10 pr-8 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-sky-400 focus:bg-white focus:outline-none"
               />
               {searchFilter && (
                 <button
                   type="button"
                   onClick={() => setSearchFilter('')}
-                  aria-label="Hapus kata kunci"
+                  aria-label={copy.clearSearchAria}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -403,7 +1148,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             <button
               type="button"
               onClick={() => setFilterDrawerOpen((v) => !v)}
-              aria-label="Filter Wilayah dan Kategori"
+              aria-label={copy.filterBtnAria}
               className={`relative min-h-[42px] px-3 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 transition-colors ${
                 filterDrawerOpen || activeFilterCount > 0
                   ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
@@ -411,7 +1156,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               }`}
             >
               <SlidersHorizontal className="w-4 h-4" />
-              <span className="hidden sm:inline">Filter</span>
+              <span className="hidden sm:inline">{copy.filterLabel}</span>
               {activeFilterCount > 0 && (
                 <span className="w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-black flex items-center justify-center">
                   {activeFilterCount}
@@ -426,7 +1171,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Provinsi
+                    {copy.provinceLabel}
                   </label>
                   <select
                     value={provinceFilter}
@@ -436,7 +1181,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     }}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
                   >
-                    <option value="">Semua Provinsi</option>
+                    <option value="">{copy.allProvinces}</option>
                     {INDONESIA_PROVINCES.map((prov) => (
                       <option key={prov} value={prov}>
                         {prov}
@@ -447,7 +1192,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Kota / Kabupaten
+                    {copy.cityLabel}
                   </label>
                   <input
                     type="text"
@@ -456,14 +1201,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                       setCityFilter(e.target.value);
                       setMode('manual');
                     }}
-                    placeholder="Ketik nama kota..."
+                    placeholder={copy.cityPlaceholder}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Kategori Usaha
+                    {copy.businessCatLabel}
                   </label>
                   <select
                     value={categoryFilter}
@@ -473,10 +1218,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     }}
                     className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
                   >
-                    <option value="">Semua Kategori</option>
+                    <option value="">{copy.allCategories}</option>
                     {categories.map((cat) => (
                       <option key={cat.id} value={cat.name}>
-                        {cat.name}
+                        {localizeBusinessCategoryName(cat.name, language)}
                       </option>
                     ))}
                   </select>
@@ -490,7 +1235,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     onClick={handleResetFilters}
                     className="min-h-[34px] px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
                   >
-                    Reset Filter
+                    {copy.resetFilterBtn}
                   </button>
                 )}
                 <button
@@ -499,14 +1244,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   className="min-h-[34px] px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Segarkan</span>
+                  <span>{copy.refreshBtn}</span>
                 </button>
               </div>
             </div>
           )}
         </header>
 
-        {/* 2. HERO BANNER: "Belanja Tanpa Antre, Duluin Aja!" */}
+        {/* 2. HERO BANNER */}
         <section className="rounded-2xl bg-gradient-to-r from-[#FFF8E7] via-[#FEF9EE] to-[#ECFDF5] border border-amber-200/80 p-4 sm:p-5 shadow-xs flex items-center justify-between gap-3">
           <div className="min-w-0 space-y-1.5">
             <div className="inline-flex items-center gap-1.5">
@@ -516,16 +1261,16 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               </span>
             </div>
             <h1 className="font-display text-lg sm:text-xl font-black text-[#1E293B] leading-tight">
-              Belanja Tanpa Antre, Duluin Aja!
+              {copy.heroTitle}
             </h1>
             <p className="text-xs sm:text-sm text-[#475569] leading-snug max-w-md">
-              Ambil belanjaan di jalur prioritas khusus tanpa antrean kasir.
+              {copy.heroDesc}
             </p>
           </div>
-          <HeroPriorityCashierGraphic />
+          <HeroPriorityCashierGraphic signLabel={copy.svgPrioritySign} />
         </section>
 
-        {/* 3. CATEGORY ICON GRID + JALUR PRIORITAS & SEMUA TOKO */}
+        {/* 3. CATEGORY ICON GRID + PRIORITY LANE & ALL STORES */}
         <section className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-2.5 bg-white/95 rounded-2xl border border-slate-200/80 p-3 sm:p-4 shadow-xs">
           {visibleCategories.map((cat) => {
             const active =
@@ -558,13 +1303,12 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     active ? 'text-[#0369A1]' : 'text-[#334155]'
                   }`}
                 >
-                  {cat.name}
+                  {localizeBusinessCategoryName(cat.name, language)}
                 </span>
               </button>
             );
           })}
 
-          {/* Jalur Prioritas (GPS Terdekat) */}
           <button
             type="button"
             onClick={() => {
@@ -589,11 +1333,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 mode === 'nearby' ? 'text-emerald-700' : 'text-[#334155]'
               }`}
             >
-              Jalur Prioritas
+              {copy.priorityLaneTile}
             </span>
           </button>
 
-          {/* Semua Toko */}
           <button
             type="button"
             onClick={() => {
@@ -611,7 +1354,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             >
               <LayoutGrid className="w-6 h-6" />
             </span>
-            <span className="text-[11px] font-bold leading-tight text-[#334155]">Semua Toko</span>
+            <span className="text-[11px] font-bold leading-tight text-[#334155]">{copy.allStoresTile}</span>
           </button>
         </section>
 
@@ -621,12 +1364,12 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           compact
         />
 
-        {/* 4. REAL ACTIVE CONSUMER ORDERS (LIVE STOPWATCH, 2-MIN CANCEL, READY NOTIFICATION) */}
+        {/* 4. REAL ACTIVE CONSUMER ORDERS */}
         <ConsumerOrderTrackerSection
           storesList={allStores}
           whatsappNumber={consumer.phone}
           focusReceiptNumber={focusReceiptNumber}
-          title="Pesanan Berjalan"
+          title={copy.runningOrdersTitle}
           onOpenStore={(sid) => {
             const found = allStores.find((s) => s.id === sid);
             if (found) onSelectStore(found);
@@ -639,17 +1382,17 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             <div>
               <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
                 {mode === 'nearby'
-                  ? 'Toko Terdekat - Jalur Prioritas'
+                  ? copy.sectionTitleNearby
                   : categoryFilter
-                    ? `Toko · ${categoryFilter}`
-                    : 'Daftar Toko - Jalur Prioritas'}
+                    ? copy.sectionTitleCategory(localizeBusinessCategoryName(categoryFilter, language))
+                    : copy.sectionTitleAll}
               </h2>
               <p className="text-xs text-slate-500">
                 {mode === 'nearby'
                   ? nearbyCoords
-                    ? `Koordinat GPS: ${nearbyCoords.lat.toFixed(4)}, ${nearbyCoords.lng.toFixed(4)}`
-                    : '5 toko terdekat dengan jalur prioritas'
-                  : `${filteredManualStores.length} toko siap melayani belanja jalur prioritas`}
+                    ? copy.gpsCoordsPrefix(nearbyCoords.lat.toFixed(4), nearbyCoords.lng.toFixed(4))
+                    : copy.nearbySubtitle
+                  : copy.manualSubtitle(filteredManualStores.length)}
               </p>
             </div>
 
@@ -662,14 +1405,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   className="text-xs font-extrabold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <Crosshair className="w-3.5 h-3.5" />
-                  <span>{locatingNearby ? 'Mencari...' : 'Refresh GPS'}</span>
+                  <span>{locatingNearby ? copy.searchingGps : copy.refreshGps}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setMode('manual')}
                   className="text-xs font-extrabold text-[#0369A1] hover:underline cursor-pointer"
                 >
-                  Lihat Semua
+                  {copy.viewAllBtn}
                 </button>
               </div>
             ) : (
@@ -684,7 +1427,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 className="text-xs font-extrabold text-[#0369A1] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <Crosshair className="w-3.5 h-3.5" />
-                <span>Cari Terdekat</span>
+                <span>{copy.findNearbyBtn}</span>
               </button>
             )}
           </div>
@@ -694,30 +1437,30 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               {manualError && (
                 <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{manualError}</span>
+                  <span>{manualError === 'errLoadStores' ? copy.errLoadStores : manualError}</span>
                 </div>
               )}
 
               {loadingManual ? (
                 <div className="bg-white/95 rounded-2xl border border-slate-200 p-10 text-center space-y-2">
                   <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-                  <p className="text-sm font-semibold text-[#475569]">Memuat daftar toko aktif...</p>
+                  <p className="text-sm font-semibold text-[#475569]">{copy.loadingActiveStores}</p>
                 </div>
               ) : filteredManualStores.length === 0 ? (
                 <div className="bg-white/95 rounded-2xl border border-slate-200 p-8 text-center space-y-3">
                   <Store className="w-10 h-10 text-sky-300 mx-auto" />
                   <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                    Belum ada toko yang cocok dengan filter
+                    {copy.emptyFilterTitle}
                   </p>
                   <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
-                    Coba ubah pilihan kategori, provinsi, atau kata kunci pencarian untuk melihat toko lain.
+                    {copy.emptyFilterDesc}
                   </p>
                   <button
                     type="button"
                     onClick={handleResetFilters}
                     className="min-h-[40px] px-5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs sm:text-sm font-bold text-[#0369A1] cursor-pointer"
                   >
-                    Tampilkan Semua Toko
+                    {copy.showAllStoresBtn}
                   </button>
                 </div>
               ) : (
@@ -756,15 +1499,17 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
                         <p className="text-xs font-bold text-emerald-700 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Jalur Prioritas Duluin Aktif · Bebas Antre</span>
+                          <span>{copy.priorityActiveBadge}</span>
                         </p>
 
                         <div className="pt-0.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-block px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[11px] font-bold">
-                            {store.businessCategory || 'Toko Harian'}
+                            {store.businessCategory
+                              ? localizeBusinessCategoryName(store.businessCategory, language)
+                              : copy.dailyStoreFallback}
                           </span>
                           <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0369A1]">
-                            <span>Belanja</span>
+                            <span>{copy.shopBtn}</span>
                             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                           </span>
                         </div>
@@ -780,14 +1525,14 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                    <span>{nearbyError}</span>
+                    <span>{resolveNearbyErrText(nearbyError)}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setMode('manual')}
                     className="min-h-[36px] px-4 py-1.5 rounded-full bg-white border border-amber-300 text-amber-900 font-bold text-xs cursor-pointer shrink-0"
                   >
-                    Lihat Semua Toko
+                    {copy.seeAllStoresBtn}
                   </button>
                 </div>
               )}
@@ -796,7 +1541,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 <div className="bg-white rounded-2xl border border-emerald-200 p-10 text-center space-y-2">
                   <Loader2 className="w-8 h-8 animate-spin text-emerald-600 mx-auto" />
                   <p className="text-sm font-semibold text-[#475569]">
-                    Mencari 5 toko terdekat di sekitar Anda...
+                    {copy.searching5Nearest}
                   </p>
                 </div>
               ) : (
@@ -833,15 +1578,17 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
                         <p className="text-xs font-bold text-emerald-700 flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Jalur Prioritas Duluin Aktif · Bebas Antre</span>
+                          <span>{copy.priorityActiveBadge}</span>
                         </p>
 
                         <div className="pt-0.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-block px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[11px] font-bold">
-                            {store.businessCategory || 'Toko Harian'}
+                            {store.businessCategory
+                              ? localizeBusinessCategoryName(store.businessCategory, language)
+                              : copy.dailyStoreFallback}
                           </span>
                           <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-800">
-                            <span>Masuk &amp; Belanja</span>
+                            <span>{copy.enterAndShopBtn}</span>
                             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                           </span>
                         </div>
@@ -871,15 +1618,15 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 <DuluinLogoMark className="w-8 h-8" />
                 <div>
                   <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                    Akun Konsumen Duluin
+                    {copy.modalTitle}
                   </h3>
-                  <p className="text-[11px] text-emerald-700 font-bold">100% Gratis Selamanya</p>
+                  <p className="text-[11px] text-emerald-700 font-bold">{copy.modalFreeForever}</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(false)}
-                aria-label="Tutup profil"
+                aria-label={copy.modalCloseAria}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -887,9 +1634,9 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             </div>
 
             <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
-              <p className="text-slate-500">Nama Lengkap</p>
+              <p className="text-slate-500">{copy.modalFullName}</p>
               <p className="font-bold text-sm text-[#1E293B]">{consumer.name}</p>
-              <p className="text-slate-500 pt-1">Nomor HP / WhatsApp</p>
+              <p className="text-slate-500 pt-1">{copy.modalPhone}</p>
               <p className="font-mono font-bold text-sm text-[#1E293B]">{consumer.phone}</p>
             </div>
 
@@ -899,7 +1646,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 onClick={() => setAccountModalOpen(false)}
                 className="min-h-[40px] px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
               >
-                Tutup
+                {copy.modalCloseBtn}
               </button>
               <button
                 type="button"
@@ -907,16 +1654,16 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 className="min-h-[40px] px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Keluar Akun</span>
+                <span>{copy.modalSignOutBtn}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* FIXED BOTTOM 4-TAB NAVIGATION BAR (MOCKUP 2) */}
+      {/* FIXED BOTTOM 4-TAB NAVIGATION BAR */}
       <nav
-        aria-label="Navigasi Konsumen"
+        aria-label={copy.navAriaLabel}
         className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200 shadow-[0_-8px_24px_rgba(148,163,184,0.14)] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="max-w-xl mx-auto px-2 min-h-[62px] grid grid-cols-4 items-center">
@@ -934,7 +1681,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             }`}
           >
             <Store className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Beranda</span>
+            <span className="text-[11px] leading-none">{copy.navHome}</span>
           </button>
 
           <button
@@ -953,7 +1700,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             }`}
           >
             <Compass className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Terdekat</span>
+            <span className="text-[11px] leading-none">{copy.navNearby}</span>
           </button>
 
           <button
@@ -971,7 +1718,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             }`}
           >
             <SlidersHorizontal className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Filter</span>
+            <span className="text-[11px] leading-none">{copy.navFilter}</span>
           </button>
 
           <button
@@ -984,7 +1731,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             }`}
           >
             <User className="w-5 h-5" />
-            <span className="text-[11px] leading-none">Akun</span>
+            <span className="text-[11px] leading-none">{copy.navAccount}</span>
           </button>
         </div>
       </nav>

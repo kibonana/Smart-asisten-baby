@@ -52,6 +52,8 @@ import {
 import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
 import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
 import { useI18n } from '../i18n/I18nContext';
+import { localizeBusinessCategoryName } from '../i18n/businessCategories';
+import { OWNER_EXTRAS_COPY } from '../i18n/dictionaries/ownerExtras';
 import { OwnerAccordionCard } from './OwnerAccordionCard';
 import type { AppLanguage } from '../i18n/types';
 import type {
@@ -359,6 +361,444 @@ const OWNER_COPY: Record<
     colStock: 'Stock',
     colViews: 'Views',
   },
+  de: {
+    filterTitles: {
+      today: 'Tagesbericht (Heute)',
+      week: 'Wochenbericht (Diese Woche)',
+      month: 'Monatsbericht (Dieser Monat)',
+      custom: 'Bericht für gewähltes Datum',
+    },
+    customDateTitle: (date) => `Datum ${date}`,
+    loadError: 'Dashboard-Bericht konnte nicht vom Gerät geladen werden.',
+    headerTitle: 'Geschäftsinhaber-Dashboard',
+    headerSubtitle:
+      'Filialen, Mitarbeiterkonten, Marken-Abverkäufe (Sell-Out) und Kundenzufriedenheit verwalten.',
+    tabToday: 'Täglich',
+    tabWeek: 'Wöchentlich',
+    tabMonth: 'Monatlich',
+    tabCustom: 'Datum wählen',
+    sec1Title: '1. Marken-Verkaufsbericht (Sell-Out)',
+    sec1SubtitleSuffix: 'Verkaufte Einheiten und Umsatz pro Marke aus Kundenbelegen',
+    searchPlaceholder: 'Marken- oder Produktname suchen...',
+    kpiUnitsTitle: 'Gesamte Sell-Out-Einheiten',
+    kpiUnitsDesc: 'Verkaufte Artikel aller Marken',
+    kpiRevenueTitle: 'Gesamtumsatz',
+    kpiRevenueDesc: 'Sell-Out-Warenwert in diesem Zeitraum',
+    kpiTxTitle: 'Beleg-Transaktionen gesamt',
+    kpiTxRegular: 'Kunden-Einkaufsbelege',
+    kpiTopBrandTitle: 'Meistverkaufte Marke',
+    kpiTopBrandUnits: (n) => `${n} Einheiten verkauft`,
+    kpiTopBrandEmpty: 'Noch keine Transaktionen',
+    emptySearchTitle: 'Keine passende Marke oder Produkt gefunden',
+    emptyPeriodTitle: (p) => `Noch keine Marken-Sell-Out-Daten für ${p}`,
+    emptySearchDesc: 'Versuchen Sie ein anderes Stichwort oder leeren Sie das Suchfeld.',
+    emptyPeriodDesc:
+      'Markenverkaufsdaten werden automatisch erfasst, sobald ein Kunde einen Beleg druckt.',
+    colBrand: 'Markenname',
+    colProductsSold: 'Verkaufte Produkte',
+    colTx: 'Transaktionen',
+    colUnitsSellOut: 'Sell-Out-Einheiten',
+    colShare: 'Anteil',
+    colTotalRevenue: 'Gesamtumsatz',
+    colDetails: 'Details',
+    closeBtn: 'Schließen',
+    detailSkuBtn: 'SKU-Details',
+    skuHeading: (brand, count) => `Sell-Out-SKU-Details für ${brand} (${count} SKUs)`,
+    colProductName: 'Produktname',
+    colCategory: 'Kategorie',
+    colUnitsSold: 'Verkaufte Einheiten',
+    sec2Title: '2. Kundenaktivität',
+    kpiSessionsTitle: 'App-Nutzungen gesamt',
+    kpiSessionsDesc: 'Aktive Kundensitzungen',
+    kpiSearchesTitle: 'Produktsuchen',
+    kpiSearchesDesc: 'Gesuchte Stichwörter',
+    kpiViewsTitle: 'Produktansichten',
+    kpiViewsDesc: 'Klicks auf Produktdetails',
+    zeroSearchTitle: 'Suchen ohne Treffer',
+    zeroSearchEmpty: 'Alle Kundensuchen in diesem Zeitraum haben passende Produkte gefunden.',
+    searchedCount: (n) => `${n}x gesucht`,
+    sec3Title: '3. Kundenzufriedenheit mit der App',
+    totalRatingsLabel: 'Eingegangene Bewertungen',
+    avgRatingLabel: 'Durchschnittsbewertung',
+    star3Label: 'Sehr zufrieden (3 Sterne)',
+    star2Label: 'Zufrieden (2 Sterne)',
+    star1Label: 'Unzufrieden (1 Stern)',
+    sec4Title: '4. Produktaktivitätsbericht',
+    importantNoteLabel: 'Wichtiger Hinweis:',
+    importantNoteBody1:
+      'Die meistangesehenen Produkte unten zeigen nur App-Interaktionen. Für tatsächliche Verkäufe je Marke siehe Abschnitt ',
+    importantNoteRef: '1. Marken-Verkaufsbericht (Sell-Out)',
+    importantNoteBody2: ' oben.',
+    colProduct: 'Produkt',
+    colStorePrice: 'Ladenpreis',
+    colStock: 'Bestand',
+    colViews: 'Aufrufe',
+  },
+  vi: {
+    filterTitles: {
+      today: 'Báo cáo hằng ngày (Hôm nay)',
+      week: 'Báo cáo hằng tuần (Tuần này)',
+      month: 'Báo cáo hằng tháng (Tháng này)',
+      custom: 'Báo cáo theo ngày chọn',
+    },
+    customDateTitle: (date) => `Ngày ${date}`,
+    loadError: 'Không thể tải báo cáo bảng điều khiển từ thiết bị.',
+    headerTitle: 'Bảng điều khiển Chủ cửa hàng',
+    headerSubtitle:
+      'Quản lý chi nhánh, tài khoản nhân viên, doanh số từng thương hiệu và mức độ hài lòng.',
+    tabToday: 'Hằng ngày',
+    tabWeek: 'Hằng tuần',
+    tabMonth: 'Hằng tháng',
+    tabCustom: 'Chọn ngày',
+    sec1Title: '1. Báo cáo bán hàng theo thương hiệu (Sell-Out)',
+    sec1SubtitleSuffix: 'Tổng hợp số lượng bán và doanh thu theo thương hiệu từ hóa đơn khách',
+    searchPlaceholder: 'Tìm tên thương hiệu hoặc sản phẩm...',
+    kpiUnitsTitle: 'Tổng đơn vị Sell-Out',
+    kpiUnitsDesc: 'Tổng hàng đã bán của mọi thương hiệu',
+    kpiRevenueTitle: 'Tổng doanh thu bán hàng',
+    kpiRevenueDesc: 'Giá trị hàng bán ra trong kỳ',
+    kpiTxTitle: 'Tổng giao dịch hóa đơn',
+    kpiTxRegular: 'Hóa đơn mua hàng của khách',
+    kpiTopBrandTitle: 'Thương hiệu bán chạy nhất',
+    kpiTopBrandUnits: (n) => `Đã bán ${n} sản phẩm`,
+    kpiTopBrandEmpty: 'Chưa có giao dịch',
+    emptySearchTitle: 'Không tìm thấy thương hiệu hoặc sản phẩm',
+    emptyPeriodTitle: (p) => `Chưa có dữ liệu sell-out thương hiệu cho ${p}`,
+    emptySearchDesc: 'Thử từ khóa khác hoặc xóa ô tìm kiếm.',
+    emptyPeriodDesc:
+      'Dữ liệu bán hàng theo thương hiệu sẽ tự động ghi nhận mỗi khi in hóa đơn.',
+    colBrand: 'Tên thương hiệu',
+    colProductsSold: 'Sản phẩm đã bán',
+    colTx: 'Giao dịch',
+    colUnitsSellOut: 'Số lượng Sell-Out',
+    colShare: 'Tỷ trọng',
+    colTotalRevenue: 'Tổng doanh thu',
+    colDetails: 'Chi tiết',
+    closeBtn: 'Đóng',
+    detailSkuBtn: 'Chi tiết SKU',
+    skuHeading: (brand, count) => `Chi tiết SKU Sell-Out của ${brand} (${count} SKU)`,
+    colProductName: 'Tên sản phẩm',
+    colCategory: 'Danh mục',
+    colUnitsSold: 'Số lượng bán',
+    sec2Title: '2. Hoạt động của khách hàng',
+    kpiSessionsTitle: 'Tổng lượt dùng ứng dụng',
+    kpiSessionsDesc: 'Phiên khách hàng hoạt động',
+    kpiSearchesTitle: 'Lượt tìm kiếm sản phẩm',
+    kpiSearchesDesc: 'Từ khóa đã tìm',
+    kpiViewsTitle: 'Lượt xem sản phẩm',
+    kpiViewsDesc: 'Nhấn xem chi tiết sản phẩm',
+    zeroSearchTitle: 'Tìm kiếm không có kết quả',
+    zeroSearchEmpty: 'Mọi lượt tìm kiếm của khách trong kỳ này đều có sản phẩm phù hợp.',
+    searchedCount: (n) => `Tìm ${n} lần`,
+    sec3Title: '3. Mức độ hài lòng với ứng dụng',
+    totalRatingsLabel: 'Tổng đánh giá đã nhận',
+    avgRatingLabel: 'Đánh giá trung bình',
+    star3Label: 'Rất hài lòng (3 Sao)',
+    star2Label: 'Khá hài lòng (2 Sao)',
+    star1Label: 'Chưa hài lòng (1 Sao)',
+    sec4Title: '4. Báo cáo tương tác sản phẩm',
+    importantNoteLabel: 'Lưu ý quan trọng:',
+    importantNoteBody1:
+      'Danh sách sản phẩm được xem nhiều nhất bên dưới chỉ phản ánh tương tác trong ứng dụng. Để xem doanh số thực tế theo thương hiệu, hãy xem mục ',
+    importantNoteRef: '1. Báo cáo bán hàng theo thương hiệu (Sell-Out)',
+    importantNoteBody2: ' ở trên.',
+    colProduct: 'Sản phẩm',
+    colStorePrice: 'Giá cửa hàng',
+    colStock: 'Tồn kho',
+    colViews: 'Lượt xem',
+  },
+  tl: {
+    filterTitles: {
+      today: 'Pang-araw-araw na Ulat (Ngayon)',
+      week: 'Lingguhang Ulat (Ngayong Linggo)',
+      month: 'Buwanang Ulat (Ngayong Buwan)',
+      custom: 'Ulat sa Napiling Petsa',
+    },
+    customDateTitle: (date) => `Petsa ${date}`,
+    loadError: 'Nabigong i-load ang dashboard report mula sa device.',
+    headerTitle: 'Dashboard ng May-ari ng Tindahan',
+    headerSubtitle:
+      'Pamahalaan ang mga branch, staff account, benta ng bawat brand, at kasiyahan ng mamimili.',
+    tabToday: 'Araw-araw',
+    tabWeek: 'Lingguhan',
+    tabMonth: 'Buwanan',
+    tabCustom: 'Piliin Petsa',
+    sec1Title: '1. Ulat ng Benta ng Brand (Sell-Out)',
+    sec1SubtitleSuffix: 'Buod ng nabentang piraso at kita bawat brand mula sa mga resibo',
+    searchPlaceholder: 'Maghanap ng brand o produkto...',
+    kpiUnitsTitle: 'Kabuuang Nabentang Unit',
+    kpiUnitsDesc: 'Lahat ng naibentang item sa bawat brand',
+    kpiRevenueTitle: 'Kabuuang Kita sa Benta',
+    kpiRevenueDesc: 'Halaga ng sell-out sa panahong ito',
+    kpiTxTitle: 'Kabuuang Transaksyon ng Resibo',
+    kpiTxRegular: 'Mga resibo ng mamimili',
+    kpiTopBrandTitle: 'Pinakamabentang Brand',
+    kpiTopBrandUnits: (n) => `${n} unit ang nabenta`,
+    kpiTopBrandEmpty: 'Wala pang transaksyon',
+    emptySearchTitle: 'Walang nahanap na brand o produkto',
+    emptyPeriodTitle: (p) => `Wala pang datos ng sell-out para sa ${p}`,
+    emptySearchDesc: 'Subukan ang ibang keyword o burahin ang paghahanap.',
+    emptyPeriodDesc:
+      'Awtomatikong naitatala ang benta ng bawat brand tuwing may nai-print na resibo.',
+    colBrand: 'Pangalan ng Brand',
+    colProductsSold: 'Nabentang Produkto',
+    colTx: 'Transaksyon',
+    colUnitsSellOut: 'Unit Sell-Out',
+    colShare: 'Bahagi',
+    colTotalRevenue: 'Kabuuang Kita',
+    colDetails: 'Detalye',
+    closeBtn: 'Isara',
+    detailSkuBtn: 'Detalye ng SKU',
+    skuHeading: (brand, count) => `Detalye ng Sell-Out SKU para sa ${brand} (${count} SKU)`,
+    colProductName: 'Pangalan ng Produkto',
+    colCategory: 'Kategorya',
+    colUnitsSold: 'Nabentang Unit',
+    sec2Title: '2. Aktibidad ng Mamimili',
+    kpiSessionsTitle: 'Kabuuang Paggamit ng App',
+    kpiSessionsDesc: 'Aktibong session ng mamimili',
+    kpiSearchesTitle: 'Bilang ng Paghahanap',
+    kpiSearchesDesc: 'Mga hinanap na keyword',
+    kpiViewsTitle: 'Bilang ng Tiningnang Produkto',
+    kpiViewsDesc: 'Mga pag-click sa detalye ng produkto',
+    zeroSearchTitle: 'Mga Paghahanap na Walang Resulta',
+    zeroSearchEmpty: 'Lahat ng paghahanap ng mamimili ay nakahanap ng tugmang produkto.',
+    searchedCount: (n) => `${n}x hinanap`,
+    sec3Title: '3. Kasiyahan ng Mamimili sa App',
+    totalRatingsLabel: 'Kabuuang Natanggap na Rating',
+    avgRatingLabel: 'Karaniwang Rating',
+    star3Label: 'Lubhang Kuntento (3 Bituin)',
+    star2Label: 'Katamtaman (2 Bituin)',
+    star1Label: 'Kulang pa (1 Bituin)',
+    sec4Title: '4. Ulat sa Aktibidad ng Produkto',
+    importantNoteLabel: 'Mahalagang Paalala:',
+    importantNoteBody1:
+      'Ang pinakamadalas tingnang produkto sa ibaba ay interaksyon sa app lamang. Para sa aktwal na benta ng bawat brand, tingnan ang seksyon ',
+    importantNoteRef: '1. Ulat ng Benta ng Brand (Sell-Out)',
+    importantNoteBody2: ' sa itaas.',
+    colProduct: 'Produkto',
+    colStorePrice: 'Presyo sa Tindahan',
+    colStock: 'Stock',
+    colViews: 'Tiningnan',
+  },
+  ko: {
+    filterTitles: {
+      today: '일일 보고서 (오늘)',
+      week: '주간 보고서 (이번 주)',
+      month: '월간 보고서 (이번 달)',
+      custom: '지정 날짜 보고서',
+    },
+    customDateTitle: (date) => `날짜 ${date}`,
+    loadError: '기기에서 대시보드 보고서를 불러오지 못했습니다.',
+    headerTitle: '매장 점주 대시보드',
+    headerSubtitle:
+      '지점, 직원 계정, 브랜드별 판매(Sell-Out) 및 고객 만족도를 관리하세요.',
+    tabToday: '일간',
+    tabWeek: '주간',
+    tabMonth: '월간',
+    tabCustom: '날짜 선택',
+    sec1Title: '1. 브랜드별 판매 보고서 (Sell-Out)',
+    sec1SubtitleSuffix: '고객 영수증 기준 브랜드별 판매 수량 및 매출 요약',
+    searchPlaceholder: '브랜드 또는 상품명 검색...',
+    kpiUnitsTitle: '총 판매 수량',
+    kpiUnitsDesc: '전체 브랜드 판매 합계',
+    kpiRevenueTitle: '총 판매 매출',
+    kpiRevenueDesc: '해당 기간 상품 매출액',
+    kpiTxTitle: '총 영수증 거래 수',
+    kpiTxRegular: '고객 구매 영수증',
+    kpiTopBrandTitle: '최고 매출 브랜드',
+    kpiTopBrandUnits: (n) => `${n}개 판매됨`,
+    kpiTopBrandEmpty: '아직 거래 내역이 없습니다',
+    emptySearchTitle: '일치하는 브랜드나 상품이 없습니다',
+    emptyPeriodTitle: (p) => `${p} 브랜드 판매 데이터가 아직 없습니다`,
+    emptySearchDesc: '다른 키워드로 검색하거나 검색어를 지워 보세요.',
+    emptyPeriodDesc:
+      '고객 영수증이 출력될 때마다 브랜드별 판매 데이터가 자동으로 기록됩니다.',
+    colBrand: '브랜드명',
+    colProductsSold: '판매 상품 수',
+    colTx: '거래 건수',
+    colUnitsSellOut: '판매 수량',
+    colShare: '비중',
+    colTotalRevenue: '총 매출',
+    colDetails: '상세',
+    closeBtn: '닫기',
+    detailSkuBtn: 'SKU 상세',
+    skuHeading: (brand, count) => `${brand} 브랜드 판매 SKU 상세 (${count}개 SKU)`,
+    colProductName: '상품명',
+    colCategory: '카테고리',
+    colUnitsSold: '판매 수량',
+    sec2Title: '2. 고객 활동 현황',
+    kpiSessionsTitle: '총 앱 이용 수',
+    kpiSessionsDesc: '활성 고객 세션',
+    kpiSearchesTitle: '상품 검색 횟수',
+    kpiSearchesDesc: '검색된 키워드',
+    kpiViewsTitle: '상품 조회 횟수',
+    kpiViewsDesc: '상품 상세 클릭 수',
+    zeroSearchTitle: '검색 결과 없음 키워드',
+    zeroSearchEmpty: '해당 기간의 모든 고객 검색에서 일치하는 상품이 발견되었습니다.',
+    searchedCount: (n) => `${n}회 검색됨`,
+    sec3Title: '3. 앱 이용 고객 만족도',
+    totalRatingsLabel: '총 접수 평가 수',
+    avgRatingLabel: '평균 평점',
+    star3Label: '매우 만족 (별 3개)',
+    star2Label: '만족 (별 2개)',
+    star1Label: '아쉬움 (별 1개)',
+    sec4Title: '4. 상품 활동 보고서',
+    importantNoteLabel: '중요 안내:',
+    importantNoteBody1:
+      '아래 최다 조회 상품 데이터는 앱 내 상호작용 지표입니다. 브랜드별 실제 판매 실적은 위 ',
+    importantNoteRef: '1. 브랜드별 판매 보고서 (Sell-Out)',
+    importantNoteBody2: ' 섹션을 확인하세요.',
+    colProduct: '상품',
+    colStorePrice: '매장가',
+    colStock: '재고',
+    colViews: '조회수',
+  },
+  ja: {
+    filterTitles: {
+      today: '日次レポート（本日）',
+      week: '週次レポート（今週）',
+      month: '月次レポート（今月）',
+      custom: '指定日レポート',
+    },
+    customDateTitle: (date) => `日付 ${date}`,
+    loadError: '端末からダッシュボードレポートを読み込めませんでした。',
+    headerTitle: '店舗オーナーダッシュボード',
+    headerSubtitle:
+      '支店、スタッフアカウント、ブランド別売上（Sell-Out）、顧客満足度を管理します。',
+    tabToday: '日次',
+    tabWeek: '週次',
+    tabMonth: '月次',
+    tabCustom: '日付選択',
+    sec1Title: '1. ブランド別売上レポート（Sell-Out）',
+    sec1SubtitleSuffix: 'お客様レシートに基づくブランド別の販売数・売上集計',
+    searchPlaceholder: 'ブランド名または商品名を検索...',
+    kpiUnitsTitle: '総販売点数',
+    kpiUnitsDesc: '全ブランドの販売合計点数',
+    kpiRevenueTitle: '総売上金額',
+    kpiRevenueDesc: '対象期間の販売額',
+    kpiTxTitle: '総レシート件数',
+    kpiTxRegular: 'お客様の購入レシート',
+    kpiTopBrandTitle: '売れ筋トップブランド',
+    kpiTopBrandUnits: (n) => `${n}点販売`,
+    kpiTopBrandEmpty: 'まだ取引がありません',
+    emptySearchTitle: '一致するブランド・商品が見つかりません',
+    emptyPeriodTitle: (p) => `${p}のブランド売上データはまだありません`,
+    emptySearchDesc: '別のキーワードを試すか検索欄をクリアしてください。',
+    emptyPeriodDesc:
+      'お客様がレシートを印刷するたびにブランド別売上データが自動記録されます。',
+    colBrand: 'ブランド名',
+    colProductsSold: '販売商品数',
+    colTx: '取引件数',
+    colUnitsSellOut: '販売点数',
+    colShare: '割合',
+    colTotalRevenue: '総売上',
+    colDetails: '詳細',
+    closeBtn: '閉じる',
+    detailSkuBtn: 'SKU詳細',
+    skuHeading: (brand, count) => `${brand} ブランド売上SKU内訳（${count} SKU）`,
+    colProductName: '商品名',
+    colCategory: 'カテゴリー',
+    colUnitsSold: '販売数',
+    sec2Title: '2. お客様のアクティビティ',
+    kpiSessionsTitle: 'アプリ総利用回数',
+    kpiSessionsDesc: '有効な顧客セッション',
+    kpiSearchesTitle: '商品検索回数',
+    kpiSearchesDesc: '検索されたキーワード',
+    kpiViewsTitle: '商品閲覧回数',
+    kpiViewsDesc: '商品詳細のクリック数',
+    zeroSearchTitle: 'ヒットしなかった検索語',
+    zeroSearchEmpty: 'この期間の検索はすべて該当商品が見つかりました。',
+    searchedCount: (n) => `${n}回検索`,
+    sec3Title: '3. アプリに対する顧客満足度',
+    totalRatingsLabel: '総評価数',
+    avgRatingLabel: '平均評価',
+    star3Label: '非常に満足（3つ星）',
+    star2Label: 'まあまあ満足（2つ星）',
+    star1Label: '不満（1つ星）',
+    sec4Title: '4. 商品アクティビティレポート',
+    importantNoteLabel: '重要なお知らせ:',
+    importantNoteBody1:
+      '以下の閲覧数データはお使いのアプリ内操作統計のみを示しています。ブランド別の実売実績については、上の ',
+    importantNoteRef: '1. ブランド別売上レポート（Sell-Out）',
+    importantNoteBody2: ' をご覧ください。',
+    colProduct: '商品',
+    colStorePrice: '店舗価格',
+    colStock: '在庫',
+    colViews: '閲覧数',
+  },
+  ar: {
+    filterTitles: {
+      today: 'التقرير اليومي (اليوم)',
+      week: 'التقرير الأسبوعي (هذا الأسبوع)',
+      month: 'التقرير الشهري (هذا الشهر)',
+      custom: 'تقرير بتاريخ مخصص',
+    },
+    customDateTitle: (date) => `تاريخ ${date}`,
+    loadError: 'فشل تحميل تقرير لوحة التحكم من الجهاز.',
+    headerTitle: 'لوحة تحكم مالك المتجر',
+    headerSubtitle:
+      'إدارة الفروع وحسابات الموظفين ومبيعات كل علامة تجارية ورضا العملاء.',
+    tabToday: 'يومي',
+    tabWeek: 'أسبوعي',
+    tabMonth: 'شهري',
+    tabCustom: 'اختر تاريخًا',
+    sec1Title: '1. تقرير مبيعات العلامات التجارية (Sell-Out)',
+    sec1SubtitleSuffix: 'ملخص الوحدات المباعة والإيرادات لكل علامة تجارية من إيصالات العملاء',
+    searchPlaceholder: 'ابحث عن اسم العلامة أو المنتج...',
+    kpiUnitsTitle: 'إجمالي الوحدات المباعة',
+    kpiUnitsDesc: 'إجمالي القطع المباعة لجميع العلامات',
+    kpiRevenueTitle: 'إجمالي إيرادات المبيعات',
+    kpiRevenueDesc: 'قيمة المبيعات خلال هذه الفترة',
+    kpiTxTitle: 'إجمالي معاملات الإيصالات',
+    kpiTxRegular: 'إيصالات مشتريات العملاء',
+    kpiTopBrandTitle: 'العلامة الأكثر مبيعًا',
+    kpiTopBrandUnits: (n) => `${n} وحدة مباعة`,
+    kpiTopBrandEmpty: 'لا توجد معاملات بعد',
+    emptySearchTitle: 'لم يتم العثور على علامة تجارية أو منتج مطابق',
+    emptyPeriodTitle: (p) => `لا توجد بيانات مبيعات للعلامات في ${p}`,
+    emptySearchDesc: 'جرّب كلمة بحث أخرى أو امسح حقل البحث.',
+    emptyPeriodDesc:
+      'تُسجَّل بيانات مبيعات كل علامة تجارية تلقائيًا عند طباعة إيصال العميل.',
+    colBrand: 'اسم العلامة',
+    colProductsSold: 'المنتجات المباعة',
+    colTx: 'المعاملات',
+    colUnitsSellOut: 'الوحدات المباعة',
+    colShare: 'الحصة',
+    colTotalRevenue: 'إجمالي الإيرادات',
+    colDetails: 'التفاصيل',
+    closeBtn: 'إغلاق',
+    detailSkuBtn: 'تفاصيل SKU',
+    skuHeading: (brand, count) => `تفاصيل مبيعات SKU للعلامة ${brand} (${count} SKU)`,
+    colProductName: 'اسم المنتج',
+    colCategory: 'الفئة',
+    colUnitsSold: 'الوحدات المباعة',
+    sec2Title: '2. نشاط العملاء',
+    kpiSessionsTitle: 'إجمالي استخدامات التطبيق',
+    kpiSessionsDesc: 'جلسات العملاء النشطة',
+    kpiSearchesTitle: 'عمليات البحث عن المنتجات',
+    kpiSearchesDesc: 'الكلمات التي تم البحث عنها',
+    kpiViewsTitle: 'مرات عرض المنتجات',
+    kpiViewsDesc: 'نقرات تفاصيل المنتج',
+    zeroSearchTitle: 'عمليات بحث بدون نتائج',
+    zeroSearchEmpty: 'كل عمليات بحث العملاء في هذه الفترة عثرت على منتجات مطابقة.',
+    searchedCount: (n) => `بُحث ${n} مرة`,
+    sec3Title: '3. رضا العملاء عن التطبيق',
+    totalRatingsLabel: 'إجمالي التقييمات المستلمة',
+    avgRatingLabel: 'متوسط التقييم',
+    star3Label: 'راضٍ جدًا (3 نجوم)',
+    star2Label: 'راضٍ (نجمتان)',
+    star1Label: 'غير راضٍ (نجمة واحدة)',
+    sec4Title: '4. تقرير نشاط المنتجات',
+    importantNoteLabel: 'ملاحظة مهمة:',
+    importantNoteBody1:
+      'تعكس المنتجات الأكثر مشاهدة أدناه تفاعلات التطبيق فقط. للاطلاع على المبيعات الفعلية لكل علامة، راجع القسم ',
+    importantNoteRef: '1. تقرير مبيعات العلامات التجارية (Sell-Out)',
+    importantNoteBody2: ' أعلاه.',
+    colProduct: 'المنتج',
+    colStorePrice: 'سعر المتجر',
+    colStock: 'المخزون',
+    colViews: 'المشاهدات',
+  },
   pt: {
     filterTitles: {
       today: 'Relatório Diário (Hoje)',
@@ -515,8 +955,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   paymentSettingsSlot,
   passwordSettingsSlot,
 }) => {
-  const { language, tr, getCategoryName } = useI18n();
+  const { language, locale, tr, getCategoryName } = useI18n();
   const copy = OWNER_COPY[language] || OWNER_COPY.id;
+  const ex = OWNER_EXTRAS_COPY[language] || OWNER_EXTRAS_COPY.id;
   const [openSections, setOpenSections] = useState({
     billing: false,
     branches: false,
@@ -803,7 +1244,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleCaptureBranchGps = () => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setBranchMsg({ type: 'err', text: 'GPS tidak tersedia pada perangkat ini.' });
+      setBranchMsg({ type: 'err', text: ex.errGpsUnavailable });
       return;
     }
     setLocatingBranchGps(true);
@@ -817,7 +1258,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       () => {
         setBranchMsg({
           type: 'err',
-          text: 'Gagal mengambil lokasi GPS. Silakan isi koordinat manual.',
+          text: ex.errGpsCapture,
         });
         setLocatingBranchGps(false);
       },
@@ -832,11 +1273,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const lat = Number(branchLat.replace(',', '.'));
     const lng = Number(branchLng.replace(',', '.'));
     if (!branchLabel.trim() || !branchAddress.trim() || !branchCity.trim()) {
-      setBranchMsg({ type: 'err', text: 'Nama cabang, alamat, dan kota wajib diisi.' });
+      setBranchMsg({ type: 'err', text: ex.errBranchFieldsRequired });
       return;
     }
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-      setBranchMsg({ type: 'err', text: 'Koordinat lokasi cabang (Latitude & Longitude) wajib diisi valid.' });
+      setBranchMsg({ type: 'err', text: ex.errBranchCoordsInvalid });
       return;
     }
     setCreatingBranch(true);
@@ -857,9 +1298,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setBranchLat('');
       setBranchLng('');
       setShowBranchForm(false);
-      setBranchMsg({ type: 'ok', text: `Cabang "${newBranch.name}" berhasil ditambahkan.` });
+      setBranchMsg({ type: 'ok', text: ex.okBranchCreated(newBranch.name) });
     } catch (err: any) {
-      setBranchMsg({ type: 'err', text: err?.message || 'Gagal menambah cabang toko.' });
+      setBranchMsg({ type: 'err', text: err?.message ? tr(err.message) : ex.errBranchCreate });
     } finally {
       setCreatingBranch(false);
     }
@@ -872,7 +1313,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (staffName.trim().length < 2 || staffUserId.trim().length < 2 || staffPassword.length < 4) {
       setStaffMsg({
         type: 'err',
-        text: 'Nama (min 2 karakter), User ID (min 2 karakter), dan Password (min 4 karakter) wajib diisi.',
+        text: ex.errStaffFieldsRequired,
       });
       return;
     }
@@ -894,13 +1335,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setStaffUserId('');
       setStaffPassword('');
       setShowStaffForm(false);
-      const roleLabel = created.role === 'sprinter' ? 'Sprinter' : 'Pegawai / Kasir';
+      const roleLabel = created.role === 'sprinter' ? ex.roleSprinter : ex.roleKasir;
       setStaffMsg({
         type: 'ok',
-        text: `Akun ${roleLabel} "${created.name}" (${created.userId}) berhasil dibuat.`,
+        text: ex.okStaffCreated(roleLabel, created.name, created.userId),
       });
     } catch (err: any) {
-      setStaffMsg({ type: 'err', text: err?.message || 'Gagal membuat akun pegawai / Sprinter.' });
+      setStaffMsg({ type: 'err', text: err?.message ? tr(err.message) : ex.errStaffCreate });
     } finally {
       setSavingStaff(false);
     }
@@ -918,10 +1359,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
       setStaffMsg({
         type: 'ok',
-        text: `Akun "${acc.name}" ${nextActive ? 'diaktifkan kembali' : 'dinonaktifkan'}.`,
+        text: ex.okStaffStatusChanged(acc.name, nextActive),
       });
     } catch (err: any) {
-      setStaffMsg({ type: 'err', text: err?.message || 'Gagal mengubah status akun.' });
+      setStaffMsg({ type: 'err', text: err?.message ? tr(err.message) : ex.errStaffToggle });
     } finally {
       setTogglingStaffId(null);
     }
@@ -934,9 +1375,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       await dataRepository.deleteStoreStaffAccount(acc.id, staffToken);
       setStaffAccounts((prev) => prev.filter((s) => s.id !== acc.id));
-      setStaffMsg({ type: 'ok', text: `Akun "${acc.name}" dihapus.` });
+      setStaffMsg({ type: 'ok', text: ex.okStaffDeleted(acc.name) });
     } catch (err: any) {
-      setStaffMsg({ type: 'err', text: err?.message || 'Gagal menghapus akun pegawai.' });
+      setStaffMsg({ type: 'err', text: err?.message ? tr(err.message) : ex.errStaffDelete });
     } finally {
       setDeletingStaffId(null);
     }
@@ -972,13 +1413,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setSettlementNoteInput('');
       setBillingNotice({
         type: 'ok',
-        text: 'Konfirmasi pelunasan dikirim ke Pengembang untuk verifikasi.',
+        text: ex.okSettlementSent,
       });
       setBillingSyncNonce((n) => n + 1);
     } catch (err: any) {
       setBillingNotice({
         type: 'err',
-        text: err?.message || 'Gagal mengirim konfirmasi pelunasan.',
+        text: err?.message ? tr(err.message) : ex.errSettlementSent,
       });
     } finally {
       setConfirmingSettlement(false);
@@ -1061,24 +1502,24 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const billingStatusBadge = billingRecap ? (
     billingRecap.settlementStatus === 'pending_verification' ? (
       <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-200 text-[11px] font-bold text-amber-900">
-        Menunggu Verifikasi
+        {ex.badgePendingVerification}
       </span>
     ) : billingRecap.dueStatus === 'overdue' ? (
       <span className="px-2.5 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-[11px] font-bold text-rose-800">
-        Lewat {billingRecap.maxLateDays} Hari
+        {ex.badgeOverdue(billingRecap.maxLateDays)}
       </span>
     ) : billingRecap.totalTransactions === 0 ? (
       <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-        Lunas
+        {ex.badgeSettled}
       </span>
     ) : (
       <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-        Sisa {billingRecap.daysRemaining} Hari
+        {ex.badgeDaysLeft(billingRecap.daysRemaining)}
       </span>
     )
   ) : (
     <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-      {Math.max(1, branches.length)} Lokasi
+      {ex.badgeLocations(Math.max(1, branches.length))}
     </span>
   );
 
@@ -1090,22 +1531,27 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         onToggle={() => toggleSection('billing')}
         icon={<Wallet className="w-5 h-5" />}
         iconContainerClassName="bg-gradient-to-br from-[#E0F2FE] to-[#FEF3C7] border border-sky-200 text-[#0369A1]"
-        title="Biaya Aplikasi / Transaksi"
+        title={ex.billingTitle}
         badge={billingStatusBadge}
         summary={
           billingRecap
-            ? `${billingRecap.totalTransactions} Transaksi · Tagihan ${formatRupiah(billingRecap.totalServiceFee)} · ${billingRecap.branches.length} Lokasi`
+            ? ex.billingSummary(
+                billingRecap.totalTransactions,
+                formatRupiah(billingRecap.totalServiceFee),
+                billingRecap.branches.length
+              )
             : loadingBilling
-              ? 'Memuat rekap tagihan biaya aplikasi...'
-              : `${formatRupiah(feeConfig.totalFee)}/transaksi (Utama + Cabang)`
+              ? ex.billingSummaryLoading
+              : ex.billingSummaryRate(formatRupiah(feeConfig.totalFee))
         }
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-[#475569]">
-            Rekap transaksi masuk (Cash, Bank & E-Wallet) sebesar{' '}
-            <strong>{formatRupiah(feeConfig.totalFee)}/transaksi</strong> (Pengembang{' '}
-            {formatRupiah(feeConfig.developerShare)} + Keuntungan Toko{' '}
-            {formatRupiah(feeConfig.storeShare)}).
+            {ex.billingIntro(
+              formatRupiah(feeConfig.totalFee),
+              formatRupiah(feeConfig.developerShare),
+              formatRupiah(feeConfig.storeShare)
+            )}
           </p>
 
           <button
@@ -1115,7 +1561,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-60 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingBilling ? 'animate-spin' : ''}`} />
-            <span>Segarkan Tagihan</span>
+            <span>{ex.refreshBillingBtn}</span>
           </button>
         </div>
 
@@ -1143,26 +1589,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 )}
                 <span>
                   {billingRecap.dueStatus === 'overdue'
-                    ? `Peringatan: Melewati Batas ${billingRecap.maxLateDays} Hari (${billingRecap.daysElapsed} hari berjalan)`
+                    ? ex.dueOverdue(billingRecap.maxLateDays, billingRecap.daysElapsed)
                     : billingRecap.dueStatus === 'warning'
-                      ? `Mendekati Batas ${billingRecap.maxLateDays} Hari (Sisa ${billingRecap.daysRemaining} hari lagi)`
+                      ? ex.dueWarning(billingRecap.maxLateDays, billingRecap.daysRemaining)
                       : billingRecap.totalTransactions === 0
-                        ? 'Tidak ada tagihan biaya aplikasi berjalan'
-                        : `Batas Maksimal Pelunasan ${billingRecap.maxLateDays} Hari (${billingRecap.daysElapsed} / ${billingRecap.maxLateDays} hari · Sisa ${billingRecap.daysRemaining} hari)`}
+                        ? ex.dueNone
+                        : ex.dueNormal(
+                            billingRecap.maxLateDays,
+                            billingRecap.daysElapsed,
+                            billingRecap.daysRemaining
+                          )}
                 </span>
               </div>
 
               {billingRecap.oldestUnpaidAt && (
                 <span className="text-xs font-mono font-semibold opacity-80">
-                  Periode:{' '}
-                  {new Date(billingRecap.oldestUnpaidAt).toLocaleDateString('id-ID', {
+                  {ex.periodLabel}{' '}
+                  {new Date(billingRecap.oldestUnpaidAt).toLocaleDateString(locale, {
                     day: '2-digit',
                     month: 'short',
                     year: 'numeric',
                   })}
                   {billingRecap.latestUnpaidAt &&
                   billingRecap.latestUnpaidAt !== billingRecap.oldestUnpaidAt
-                    ? ` – ${new Date(billingRecap.latestUnpaidAt).toLocaleDateString('id-ID', {
+                    ? ` – ${new Date(billingRecap.latestUnpaidAt).toLocaleDateString(locale, {
                         day: '2-digit',
                         month: 'short',
                         year: 'numeric',
@@ -1214,55 +1664,55 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
-                  <span>Total Transaksi Order</span>
+                  <span>{ex.kpiTotalTxTitle}</span>
                   <Receipt className="w-4 h-4 text-[#0284C7]" />
                 </div>
                 <p className="font-mono text-2xl font-extrabold text-[#1E293B] tabular-nums">
                   {billingRecap.totalTransactions}
                 </p>
                 <p className="text-[11px] text-[#475569]">
-                  Cash: <strong>{billingRecap.cashCount}</strong> · Bank:{' '}
-                  <strong>{billingRecap.bankCount}</strong> · E-Wallet:{' '}
+                  {ex.cashLabel}: <strong>{billingRecap.cashCount}</strong> · {ex.bankLabel}:{' '}
+                  <strong>{billingRecap.bankCount}</strong> · {ex.ewalletLabel}:{' '}
                   <strong>{billingRecap.ewalletCount}</strong>
                 </p>
               </div>
 
               <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#0369A1]">
-                  <span>Total Biaya Aplikasi</span>
+                  <span>{ex.kpiTotalAppFeeTitle}</span>
                   <CreditCard className="w-4 h-4 text-[#0284C7]" />
                 </div>
                 <p className="font-mono text-2xl font-extrabold text-[#0369A1] tabular-nums">
                   {formatRupiah(billingRecap.totalServiceFee)}
                 </p>
                 <p className="text-[11px] text-[#475569]">
-                  {formatRupiah(feeConfig.totalFee)} × {billingRecap.totalTransactions} transaksi
+                  {ex.kpiPerTxMult(formatRupiah(feeConfig.totalFee), billingRecap.totalTransactions)}
                 </p>
               </div>
 
               <div className="rounded-2xl bg-[#FFFDF5] border border-amber-200 p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#92400E]">
-                  <span>Bagian Pengembang</span>
+                  <span>{ex.kpiDevShareTitle}</span>
                   <Banknote className="w-4 h-4 text-amber-600" />
                 </div>
                 <p className="font-mono text-2xl font-extrabold text-[#92400E] tabular-nums">
                   {formatRupiah(billingRecap.totalDeveloperShare)}
                 </p>
                 <p className="text-[11px] text-[#78350F]">
-                  {formatRupiah(feeConfig.developerShare)} / transaksi
+                  {ex.kpiPerTx(formatRupiah(feeConfig.developerShare))}
                 </p>
               </div>
 
               <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-emerald-800">
-                  <span>Keuntungan / Insentif Toko</span>
+                  <span>{ex.kpiStoreShareTitle}</span>
                   <Award className="w-4 h-4 text-emerald-600" />
                 </div>
                 <p className="font-mono text-2xl font-extrabold text-emerald-800 tabular-nums">
                   {formatRupiah(billingRecap.totalStoreShare)}
                 </p>
                 <p className="text-[11px] text-emerald-700">
-                  {formatRupiah(feeConfig.storeShare)} / transaksi
+                  {ex.kpiPerTx(formatRupiah(feeConfig.storeShare))}
                 </p>
               </div>
             </div>
@@ -1273,14 +1723,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <table className="w-full min-w-[700px] text-left border-collapse text-xs sm:text-sm">
                   <thead>
                     <tr className="bg-[#F0F9FF] border-b border-sky-200 text-xs font-bold text-[#1E293B]">
-                      <th className="py-2.5 px-3.5">Lokasi Toko / Cabang</th>
-                      <th className="py-2.5 px-3 text-right">Cash</th>
-                      <th className="py-2.5 px-3 text-right">Bank</th>
-                      <th className="py-2.5 px-3 text-right">E-Wallet</th>
-                      <th className="py-2.5 px-3 text-right">Total Tx</th>
-                      <th className="py-2.5 px-3.5 text-right">Biaya Aplikasi</th>
-                      <th className="py-2.5 px-3.5 text-right">Bagian Pengembang</th>
-                      <th className="py-2.5 px-3.5 text-right">Bagian Toko</th>
+                      <th className="py-2.5 px-3.5">{ex.thBranchLocation}</th>
+                      <th className="py-2.5 px-3 text-right">{ex.cashLabel}</th>
+                      <th className="py-2.5 px-3 text-right">{ex.bankLabel}</th>
+                      <th className="py-2.5 px-3 text-right">{ex.ewalletLabel}</th>
+                      <th className="py-2.5 px-3 text-right">{ex.thTotalTx}</th>
+                      <th className="py-2.5 px-3.5 text-right">{ex.thAppFee}</th>
+                      <th className="py-2.5 px-3.5 text-right">{ex.thDevShare}</th>
+                      <th className="py-2.5 px-3.5 text-right">{ex.thStoreShare}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-sky-100">
@@ -1289,7 +1739,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <td className="py-2.5 px-3.5 font-semibold text-[#1E293B]">
                           <span>{br.storeName}</span>
                           <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-600">
-                            {br.isBranch ? 'Cabang' : 'Utama'}
+                            {br.isBranch ? ex.badgeBranch : ex.badgeMain}
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
@@ -1326,15 +1776,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="space-y-1">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-extrabold">
                     <Clock className="w-3.5 h-3.5" />
-                    Menunggu Verifikasi Pelunasan oleh Pengembang
+                    {ex.statusPendingVerification}
                   </span>
                   <p className="text-xs text-[#475569]">
-                    Dikonfirmasi pada{' '}
+                    {ex.confirmedAtPrefix}{' '}
                     {billingRecap.settlement?.confirmedAt
-                      ? new Date(billingRecap.settlement.confirmedAt).toLocaleString('id-ID')
+                      ? new Date(billingRecap.settlement.confirmedAt).toLocaleString(locale)
                       : '-'}
                     {billingRecap.settlement?.ownerNote
-                      ? ` · Catatan: "${billingRecap.settlement.ownerNote}"`
+                      ? ` · ${ex.notePrefix} "${billingRecap.settlement.ownerNote}"`
                       : ''}
                   </p>
                 </div>
@@ -1342,12 +1792,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="space-y-0.5">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Lunas · Belum Ada Tagihan Baru
+                    {ex.statusSettledEmpty}
                   </span>
                   {billingRecap.settlement?.verifiedAt && (
                     <p className="text-xs text-[#475569]">
-                      Terakhir diverifikasi Pengembang pada{' '}
-                      {new Date(billingRecap.settlement.verifiedAt).toLocaleString('id-ID')}
+                      {ex.verifiedAtPrefix}{' '}
+                      {new Date(billingRecap.settlement.verifiedAt).toLocaleString(locale)}
                     </p>
                   )}
                 </div>
@@ -1355,13 +1805,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <>
                   <div className="flex-1 space-y-1">
                     <p className="text-xs font-bold text-[#1E293B]">
-                      Pelunasan Bagian Pengembang ({formatRupiah(billingRecap.totalDeveloperShare)})
+                      {ex.settlementTitle(formatRupiah(billingRecap.totalDeveloperShare))}
                     </p>
                     <input
                       type="text"
                       value={settlementNoteInput}
                       onChange={(e) => setSettlementNoteInput(e.target.value)}
-                      placeholder="Catatan transfer / referensi pelunasan (opsional)..."
+                      placeholder={ex.settlementPlaceholder}
                       maxLength={250}
                       className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm text-[#1E293B]"
                     />
@@ -1377,7 +1827,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     ) : (
                       <CheckCircle2 className="w-4 h-4" />
                     )}
-                    <span>Konfirmasi Pelunasan</span>
+                    <span>{ex.confirmSettlementBtn}</span>
                   </button>
                 </>
               )}
@@ -1394,25 +1844,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             onToggle={() => toggleSection('branches')}
             icon={<GitBranch className="w-5 h-5" />}
             iconContainerClassName="bg-[#E0F2FE] border border-sky-200 text-[#0284C7]"
-            title="Cabang Toko"
+            title={ex.branchesTitle}
             badge={
               <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-                {branches.length || 1} Lokasi
+                {ex.badgeLocations(branches.length || 1)}
               </span>
             }
-            summary={`Aktif sekarang: ${store.name}`}
+            summary={ex.branchesSummaryActive(store.name)}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-[#475569]">
-                Buka cabang baru & pindah kelola stok per cabang
-              </p>
+              <p className="text-xs text-[#475569]">{ex.branchesDesc}</p>
               <button
                 type="button"
                 onClick={() => setShowBranchForm((v) => !v)}
                 className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
               >
                 <Plus className="w-4 h-4" />
-                <span>{showBranchForm ? 'Tutup Form' : 'Tambah Cabang'}</span>
+                <span>{showBranchForm ? ex.closeFormBtn : ex.addBranchBtn}</span>
               </button>
             </div>
 
@@ -1436,20 +1884,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Nama / Label Cabang
+                      {ex.branchLabelInput}
                     </label>
                     <input
                       type="text"
                       required
                       value={branchLabel}
                       onChange={(e) => setBranchLabel(e.target.value)}
-                      placeholder="Contoh: Cabang Sudirman"
+                      placeholder={ex.branchLabelPlaceholder}
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Kategori Usaha
+                      {ex.branchCatInput}
                     </label>
                     <select
                       value={branchCategory}
@@ -1458,13 +1906,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     >
                       {categories.map((cat) => (
                         <option key={cat.id} value={cat.name}>
-                          {cat.name}
+                          {localizeBusinessCategoryName(cat.name, language)}
                         </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1E293B] mb-1">Provinsi</label>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                      {ex.branchProvInput}
+                    </label>
                     <select
                       value={branchProvince}
                       onChange={(e) => setBranchProvince(e.target.value)}
@@ -1479,14 +1929,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Kota / Kabupaten
+                      {ex.branchCityInput}
                     </label>
                     <input
                       type="text"
                       required
                       value={branchCity}
                       onChange={(e) => setBranchCity(e.target.value)}
-                      placeholder="Contoh: Jakarta Selatan"
+                      placeholder={ex.branchCityPlaceholder}
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
                     />
                   </div>
@@ -1494,21 +1944,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                    Alamat Cabang
+                    {ex.branchAddressInput}
                   </label>
                   <input
                     type="text"
                     required
                     value={branchAddress}
                     onChange={(e) => setBranchAddress(e.target.value)}
-                    placeholder="Jl. Raya..."
+                    placeholder={ex.branchAddressPlaceholder}
                     className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
                   />
                 </div>
 
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1E293B]">Lokasi GPS Cabang</span>
+                    <span className="text-xs font-bold text-[#1E293B]">{ex.branchGpsLabel}</span>
                     <button
                       type="button"
                       disabled={locatingBranchGps}
@@ -1520,7 +1970,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       ) : (
                         <Crosshair className="w-3.5 h-3.5" />
                       )}
-                      Ambil Lokasi Saat Ini (GPS)
+                      {ex.captureGpsBtn}
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1550,7 +2000,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {creatingBranch && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Simpan Cabang Baru
+                    {ex.saveBranchBtn}
                   </button>
                 </div>
               </form>
@@ -1558,7 +2008,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="space-y-2">
               {loadingBranches && branches.length === 0 ? (
-                <p className="text-xs text-[#475569] py-2">Memuat daftar cabang...</p>
+                <p className="text-xs text-[#475569] py-2">{ex.loadingBranches}</p>
               ) : (
                 (branches.length > 0 ? branches : [store]).map((branch) => {
                   const isCurrent = branch.id === storeId;
@@ -1578,13 +2028,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             {branch.name}
                           </span>
                           <span className="px-2 py-0.5 rounded-full bg-white border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-                            {branch.isBranch ? 'Cabang' : 'Pusat'}
+                            {branch.isBranch ? ex.badgeBranch : ex.badgeHQ}
                           </span>
                         </div>
                         <p className="text-xs text-[#475569] mt-0.5">
-                          {[branch.city, branch.province, branch.businessCategory]
+                          {[
+                            branch.city,
+                            branch.province,
+                            localizeBusinessCategoryName(branch.businessCategory, language),
+                          ]
                             .filter(Boolean)
-                            .join(' · ') || 'Lokasi toko'}
+                            .join(' · ') || ex.storeLocFallback}
                         </p>
                       </div>
                       {onSwitchStore && !isCurrent ? (
@@ -1593,11 +2047,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           onClick={() => onSwitchStore(branch)}
                           className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white border border-sky-200 hover:bg-[#F0F9FF] text-xs font-bold text-[#0369A1] cursor-pointer"
                         >
-                          Kelola Cabang Ini
+                          {ex.manageBranchBtn}
                         </button>
                       ) : (
                         <span className="text-xs font-extrabold text-emerald-700 px-2.5">
-                          Sedang Dibuka
+                          {ex.currentlyOpenLabel}
                         </span>
                       )}
                     </div>
@@ -1613,39 +2067,37 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             onToggle={() => toggleSection('staff')}
             icon={<UserCheck className="w-5 h-5" />}
             iconContainerClassName="bg-[#ECFDF5] border border-emerald-200 text-emerald-700"
-            title="Akun Sprinter & Pegawai"
+            title={ex.staffTitle}
             badge={
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                {staffAccounts.length} Akun
+                {ex.badgeAccounts(staffAccounts.length)}
               </span>
             }
-            summary={`${sprinterCount} Sprinter · ${kasirCount} Kasir / Pegawai`}
+            summary={ex.staffSummary(sprinterCount, kasirCount)}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-[#475569]">
-                Jumlah akun Sprinter dan Kasir tidak dibatasi dalam 1 toko. Sprinter bertugas menyiapkan barang ke kasir.
-              </p>
+              <p className="text-xs text-[#475569]">{ex.staffDesc}</p>
               <button
                 type="button"
                 onClick={() => setShowStaffForm((v) => !v)}
                 className="min-h-[40px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer btn-pastel-spring"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>{showStaffForm ? 'Tutup Form' : 'Tambah Akun'}</span>
+                <span>{showStaffForm ? ex.closeFormBtn : ex.addAccountBtn}</span>
               </button>
             </div>
 
             {staffAccounts.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 {([
-                  { id: 'all', label: `Semua (${staffAccounts.length})` },
+                  { id: 'all', label: ex.filterAll(staffAccounts.length) },
                   {
                     id: 'sprinter',
-                    label: `Sprinter (${staffAccounts.filter((a) => a.role === 'sprinter').length})`,
+                    label: ex.filterSprinter(staffAccounts.filter((a) => a.role === 'sprinter').length),
                   },
                   {
                     id: 'staff',
-                    label: `Kasir / Pegawai (${staffAccounts.filter((a) => a.role !== 'sprinter').length})`,
+                    label: ex.filterStaff(staffAccounts.filter((a) => a.role !== 'sprinter').length),
                   },
                 ] as const).map((tab) => (
                   <button
@@ -1683,7 +2135,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               >
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                    Pilih Peran Akun
+                    {ex.chooseRoleLabel}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
@@ -1695,13 +2147,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           : 'bg-white text-[#1E293B] border-sky-200 hover:bg-emerald-50'
                       }`}
                     >
-                      <span className="block text-xs font-extrabold">Sprinter (Penyiap Barang)</span>
+                      <span className="block text-xs font-extrabold">{ex.sprinterRoleTitle}</span>
                       <span
                         className={`block text-[11px] ${
                           staffRole === 'sprinter' ? 'text-emerald-100' : 'text-[#64748B]'
                         }`}
                       >
-                        Hanya akses Orderan Masuk & checklist kategori
+                        {ex.sprinterRoleDesc}
                       </span>
                     </button>
                     <button
@@ -1713,13 +2165,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           : 'bg-white text-[#1E293B] border-sky-200 hover:bg-sky-50'
                       }`}
                     >
-                      <span className="block text-xs font-extrabold">Kasir / Pegawai Toko</span>
+                      <span className="block text-xs font-extrabold">{ex.kasirRoleTitle}</span>
                       <span
                         className={`block text-[11px] ${
                           staffRole === 'staff' ? 'text-sky-100' : 'text-[#64748B]'
                         }`}
                       >
-                        Akses portal kasir, katalog, stok & cetak struk
+                        {ex.kasirRoleDesc}
                       </span>
                     </button>
                   </div>
@@ -1728,7 +2180,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      {staffRole === 'sprinter' ? 'Nama Sprinter' : 'Nama Pegawai / Kasir'}
+                      {staffRole === 'sprinter' ? ex.sprinterNameLabel : ex.staffNameLabel}
                     </label>
                     <input
                       type="text"
@@ -1736,14 +2188,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       value={staffName}
                       onChange={(e) => setStaffName(e.target.value)}
                       placeholder={
-                        staffRole === 'sprinter' ? 'Contoh: Andi Sprinter' : 'Contoh: Budi Kasir'
+                        staffRole === 'sprinter' ? ex.sprinterNamePh : ex.staffNamePh
                       }
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm text-[#1E293B]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Tugas di Cabang / Toko
+                      {ex.assignBranchLabel}
                     </label>
                     <select
                       value={staffTargetStoreId}
@@ -1759,7 +2211,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      User ID Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
+                      {staffRole === 'sprinter' ? ex.sprinterUidLabel : ex.staffUidLabel}
                     </label>
                     <input
                       type="text"
@@ -1767,14 +2219,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       value={staffUserId}
                       onChange={(e) => setStaffUserId(e.target.value)}
                       placeholder={
-                        staffRole === 'sprinter' ? 'Contoh: sprinter_andi' : 'Contoh: kasir_budi'
+                        staffRole === 'sprinter' ? ex.sprinterUidPh : ex.staffUidPh
                       }
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                      Password Login {staffRole === 'sprinter' ? 'Sprinter' : 'Pegawai'}
+                      {staffRole === 'sprinter' ? ex.sprinterPassLabel : ex.staffPassLabel}
                     </label>
                     <input
                       type="text"
@@ -1782,7 +2234,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       minLength={4}
                       value={staffPassword}
                       onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="Minimal 4 karakter"
+                      placeholder={ex.min4CharsPh}
                       className="w-full min-h-[42px] px-3.5 rounded-xl border border-sky-200 bg-white text-sm font-mono text-[#1E293B]"
                     />
                   </div>
@@ -1794,7 +2246,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {savingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    {staffRole === 'sprinter' ? 'Simpan Akun Sprinter' : 'Simpan Akun Pegawai'}
+                    {staffRole === 'sprinter' ? ex.saveSprinterBtn : ex.saveStaffBtn}
                   </button>
                 </div>
               </form>
@@ -1802,11 +2254,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             <div className="space-y-2">
               {loadingStaff && staffAccounts.length === 0 ? (
-                <p className="text-xs text-[#475569] py-2">Memuat daftar akun...</p>
+                <p className="text-xs text-[#475569] py-2">{ex.loadingStaff}</p>
               ) : staffAccounts.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-sky-200 bg-[#F8FAFC] p-4 text-xs text-[#475569]">
-                  Belum ada akun Sprinter atau pegawai tambahan. Klik <strong>Tambah Akun</strong> di atas
-                  untuk membuat akun Sprinter sebanyak yang dibutuhkan.
+                  {ex.emptyStaffText}
                 </div>
               ) : (
                 staffAccounts
@@ -1842,7 +2293,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   : 'bg-sky-50 border-sky-200 text-sky-700'
                               }`}
                             >
-                              {isSprinter ? 'Sprinter' : 'Kasir / Pegawai'}
+                              {isSprinter ? ex.roleSprinter : ex.roleKasir}
                             </span>
                             <span
                               className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
@@ -1851,11 +2302,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   : 'bg-rose-100 text-rose-700'
                               }`}
                             >
-                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
+                              {acc.isActive ? ex.statusActive : ex.statusInactive}
                             </span>
                           </div>
                           <p className="text-xs text-[#475569] mt-0.5">
-                            User ID: <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
+                            {ex.userIdPrefix} <span className="font-mono font-bold">{acc.userId}</span> ·{' '}
                             {targetBranch}
                           </p>
                         </div>
@@ -1871,7 +2322,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             }`}
                           >
                             <Power className="w-3.5 h-3.5" />
-                            {acc.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                            {acc.isActive ? ex.deactivateBtn : ex.activateBtn}
                           </button>
                           <button
                             type="button"
@@ -1880,7 +2331,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             className="min-h-[36px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            Hapus
+                            {ex.deleteBtn}
                           </button>
                         </div>
                       </div>
@@ -1910,9 +2361,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
         summary={
           report
-            ? `${report.brandSalesSummary.totalTransactions} Tx · ${report.brandSalesSummary.totalUnitsSold} Unit · ${formatRupiah(report.brandSalesSummary.totalRevenue)}`
+            ? ex.salesSummaryText(
+                report.brandSalesSummary.totalTransactions,
+                report.brandSalesSummary.totalUnitsSold,
+                formatRupiah(report.brandSalesSummary.totalRevenue)
+              )
             : loading
-              ? 'Memuat laporan penjualan...'
+              ? ex.salesSummaryLoading
               : copy.sec1SubtitleSuffix
         }
       >
@@ -2153,10 +2608,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
         summary={
           report
-            ? `${report.consumerActivity.totalAppSessions} Sesi · ${report.consumerActivity.totalSearches} Pencarian · ${report.consumerActivity.totalProductViews} Dilihat`
+            ? ex.activitySummaryText(
+                report.consumerActivity.totalAppSessions,
+                report.consumerActivity.totalSearches,
+                report.consumerActivity.totalProductViews
+              )
             : loading
-              ? 'Memuat aktivitas konsumen...'
-              : 'Pantau sesi, pencarian & klik produk'
+              ? ex.activitySummaryLoading
+              : ex.activitySummaryDesc
         }
       >
         {renderPeriodFilterBar()}
@@ -2245,10 +2704,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
         summary={
           report
-            ? `${report.satisfaction.totalRatings} Penilaian · Rata-rata ${report.satisfaction.averageRating.toFixed(2)} / 3.00`
+            ? ex.satisfactionSummaryText(
+                report.satisfaction.totalRatings,
+                report.satisfaction.averageRating.toFixed(2)
+              )
             : loading
-              ? 'Memuat kepuasan konsumen...'
-              : 'Lihat rating pengalaman belanja konsumen'
+              ? ex.satisfactionSummaryLoading
+              : ex.satisfactionSummaryDesc
         }
       >
         {renderPeriodFilterBar()}
@@ -2332,16 +2794,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         badge={
           report ? (
             <span className="px-2.5 py-0.5 rounded-full bg-[#F0F9FF] border border-sky-200 text-[11px] font-bold text-[#0369A1]">
-              {report.productReport.length} Produk
+              {ex.productBadgeCount(report.productReport.length)}
             </span>
           ) : undefined
         }
         summary={
           report && report.productReport[0]
-            ? `Paling banyak dilihat: ${report.productReport[0].name} (${report.productReport[0].viewCount}x)`
+            ? ex.productMostViewed(report.productReport[0].name, report.productReport[0].viewCount)
             : loading
-              ? 'Memuat aktivitas produk...'
-              : 'Interaksi dan jumlah produk dilihat konsumen'
+              ? ex.productSummaryLoading
+              : ex.productSummaryDesc
         }
       >
         {loading && !report && (

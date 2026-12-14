@@ -1,14 +1,28 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   DEFAULT_LANGUAGE,
+  LANGUAGE_MANUAL_KEY,
   LANGUAGE_OPTIONS,
   LANGUAGE_STORAGE_KEY,
   LOCALE_BY_LANGUAGE,
-  getStoredLanguage,
+  getDirectionForLanguage,
   isAppLanguage,
   type AppLanguage,
   type LanguageOption,
 } from './types';
+import {
+  fetchDetectedCountryFromServer,
+  hasManualLanguageSelection,
+  resolveInitialLanguage,
+} from './detectCountryLanguage';
 import {
   CATEGORY_TRANSLATIONS,
   COMMON_DICT,
@@ -20,7 +34,7 @@ import { PORTALS_DICT } from './dictionaries/portals';
 import { translateDynamicMessage } from './dictionaries/dynamicMessages';
 import { resolveCategoryName } from '../constants/categories';
 
-const ALL_DICTIONARIES: Record<string, Record<AppLanguage, string>> = {
+const ALL_DICTIONARIES: Record<string, Partial<Record<AppLanguage, string>> & { id: string; en: string }> = {
   ...COMMON_DICT,
   ...CONSUMER_DICT,
   ...PORTALS_DICT,
@@ -32,10 +46,12 @@ interface I18nContextValue {
   language: AppLanguage;
   setLanguage: (lang: AppLanguage) => void;
   locale: string;
+  dir: 'ltr' | 'rtl';
+  isRtl: boolean;
   languageOption: LanguageOption;
   options: LanguageOption[];
   t: (key: string, vars?: TranslationVars) => string;
-  tr: (rawText: string) => string;
+  tr: (rawText: string, vars?: TranslationVars) => string;
   getCategoryName: (slug: string, fallback?: string) => string;
   getCategorySubtitle: (slug: string, fallback?: string) => string;
   getPriorityLabel: (id: string, fallback?: string) => string;
@@ -55,23 +71,47 @@ function interpolate(template: string, vars?: TranslationVars): string {
 }
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<AppLanguage>(() => getStoredLanguage());
+  const [language, setLanguageState] = useState<AppLanguage>(() => resolveInitialLanguage());
+  const manualOverrideRef = useRef<boolean>(hasManualLanguageSelection());
 
   const setLanguage = useCallback((nextLang: AppLanguage) => {
     if (!isAppLanguage(nextLang)) return;
+    manualOverrideRef.current = true;
     setLanguageState(nextLang);
     try {
       window.localStorage.setItem(LANGUAGE_STORAGE_KEY, nextLang);
+      window.localStorage.setItem(LANGUAGE_MANUAL_KEY, '1');
     } catch {
       // Ignore storage quota / privacy mode errors
     }
   }, []);
 
   useEffect(() => {
+    if (manualOverrideRef.current || hasManualLanguageSelection()) return;
+    let active = true;
+    void fetchDetectedCountryFromServer().then((detected) => {
+      if (!active || !detected || manualOverrideRef.current || hasManualLanguageSelection()) {
+        return;
+      }
+      setLanguageState(detected);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const dir = getDirectionForLanguage(language);
+  const isRtl = dir === 'rtl';
+
+  useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = language;
+      document.documentElement.dir = dir;
+      if (document.body) {
+        document.body.dir = dir;
+      }
     }
-  }, [language]);
+  }, [language, dir]);
 
   const locale = LOCALE_BY_LANGUAGE[language] || LOCALE_BY_LANGUAGE[DEFAULT_LANGUAGE];
   const languageOption =
@@ -81,14 +121,17 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (key: string, vars?: TranslationVars): string => {
       const entry = ALL_DICTIONARIES[key];
       if (!entry) return key;
-      const raw = entry[language] || entry[DEFAULT_LANGUAGE] || key;
+      const raw = entry[language] || entry[DEFAULT_LANGUAGE] || entry.id || key;
       return interpolate(raw, vars);
     },
     [language]
   );
 
   const tr = useCallback(
-    (rawText: string): string => translateDynamicMessage(rawText, language),
+    (rawText: string, vars?: TranslationVars): string => {
+      const translated = translateDynamicMessage(rawText, language);
+      return interpolate(translated, vars);
+    },
     [language]
   );
 
@@ -98,7 +141,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (explicit) return explicit;
       const entry = CATEGORY_TRANSLATIONS[slug];
       if (entry) {
-        const translated = (entry[language] || entry[DEFAULT_LANGUAGE])?.name;
+        const translated = (entry[language] || entry[DEFAULT_LANGUAGE] || entry.id)?.name;
         if (translated) return translated;
       }
       return resolveCategoryName(slug) || slug;
@@ -112,7 +155,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (explicit) return explicit;
       const entry = CATEGORY_TRANSLATIONS[slug];
       if (!entry) return '';
-      return (entry[language] || entry[DEFAULT_LANGUAGE])?.subtitle || '';
+      return (entry[language] || entry[DEFAULT_LANGUAGE] || entry.id)?.subtitle || '';
     },
     [language]
   );
@@ -121,7 +164,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (id: string, fallback = '') => {
       const entry = PRIORITY_TRANSLATIONS[id];
       if (!entry) return fallback || id;
-      return entry[language] || entry[DEFAULT_LANGUAGE] || fallback || id;
+      return entry[language] || entry[DEFAULT_LANGUAGE] || entry.id || fallback || id;
     },
     [language]
   );
@@ -130,7 +173,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (tier: 'GOLD' | 'PLATINUM' | 'PREMIUM') => {
       const entry = TIER_TRANSLATIONS[tier];
       if (!entry) return { label: tier, tag: '' };
-      return entry[language] || entry[DEFAULT_LANGUAGE];
+      return entry[language] || entry[DEFAULT_LANGUAGE] || entry.id;
     },
     [language]
   );
@@ -170,6 +213,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       language,
       setLanguage,
       locale,
+      dir,
+      isRtl,
       languageOption,
       options: LANGUAGE_OPTIONS,
       t,
@@ -185,6 +230,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       language,
       setLanguage,
       locale,
+      dir,
+      isRtl,
       languageOption,
       t,
       tr,

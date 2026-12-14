@@ -38,6 +38,78 @@ const PWA_LABELS = {
       'Tap the top-right three-dot menu → Add to Home screen / Install app.',
     okBtn: 'Got It',
   },
+  de: {
+    installShort: 'Installieren',
+    deviceBtn: 'App installieren',
+    guideTitle: 'Duluin auf Android & Windows installieren',
+    winTitle: 'Auf Windows-PC (Chrome / Edge):',
+    winDesc:
+      'Klicken Sie rechts in der Adressleiste auf das Installieren-Symbol oder im Dreipunkt-Menü auf „Duluin installieren“.',
+    mobTitle: 'Auf Smartphone / Tablet / Android TV (Chrome):',
+    mobDesc:
+      'Tippen Sie oben rechts auf das Dreipunkt-Menü → Zum Startbildschirm hinzufügen / App installieren.',
+    okBtn: 'Verstanden',
+  },
+  vi: {
+    installShort: 'Cài đặt',
+    deviceBtn: 'Cài vào thiết bị',
+    guideTitle: 'Cài đặt Duluin trên Android & Windows',
+    winTitle: 'Trên máy tính Windows (Chrome / Edge):',
+    winDesc:
+      'Nhấn biểu tượng Cài đặt ở cuối thanh địa chỉ, hoặc mở menu ba chấm → Cài đặt Duluin.',
+    mobTitle: 'Trên điện thoại / máy tính bảng / Android TV (Chrome):',
+    mobDesc:
+      'Chạm menu ba chấm góc trên bên phải → Thêm vào Màn hình chính / Cài đặt ứng dụng.',
+    okBtn: 'Đã hiểu',
+  },
+  tl: {
+    installShort: 'I-install',
+    deviceBtn: 'I-install sa Device',
+    guideTitle: 'I-install ang Duluin sa Android & Windows',
+    winTitle: 'Sa Windows PC (Chrome / Edge):',
+    winDesc:
+      'I-click ang icon ng Install sa kanang dulo ng address bar, o buksan ang tatlong-tuldok na menu → Install Duluin.',
+    mobTitle: 'Sa Phone / Tablet / Android TV (Chrome):',
+    mobDesc:
+      'I-tap ang tatlong-tuldok na menu sa itaas kanan → Add to Home screen / Install app.',
+    okBtn: 'Nakuha Ko',
+  },
+  ko: {
+    installShort: '설치',
+    deviceBtn: '기기에 설치',
+    guideTitle: 'Android 및 Windows에 Duluin 설치하기',
+    winTitle: 'Windows PC (Chrome / Edge):',
+    winDesc:
+      '주소창 오른쪽 끝의 설치 아이콘을 클릭하거나 점 세 개 메뉴 → Duluin 설치를 선택하세요.',
+    mobTitle: '휴대폰 / 태블릿 / Android TV (Chrome):',
+    mobDesc:
+      '오른쪽 상단 점 세 개 메뉴를 탭 → 홈 화면에 추가 / 앱 설치를 선택하세요.',
+    okBtn: '확인',
+  },
+  ja: {
+    installShort: '導入',
+    deviceBtn: '端末にインストール',
+    guideTitle: 'Android・Windows に Duluin をインストール',
+    winTitle: 'Windows PC（Chrome / Edge）：',
+    winDesc:
+      'アドレスバー右端のインストールアイコンをクリックするか、右上のメニュー →「Duluin をインストール」を選択してください。',
+    mobTitle: 'スマホ / タブレット / Android TV（Chrome）：',
+    mobDesc:
+      '右上の三点メニューをタップ →「ホーム画面に追加 / アプリをインストール」を選択してください。',
+    okBtn: 'わかりました',
+  },
+  ar: {
+    installShort: 'تثبيت',
+    deviceBtn: 'تثبيت على الجهاز',
+    guideTitle: 'تثبيت Duluin على Android و Windows',
+    winTitle: 'على كمبيوتر Windows (Chrome / Edge):',
+    winDesc:
+      'انقر على أيقونة التثبيت في نهاية شريط العنوان، أو افتح قائمة النقاط الثلاث ← تثبيت Duluin.',
+    mobTitle: 'على الهاتف / الجهاز اللوحي / Android TV (Chrome):',
+    mobDesc:
+      'اضغط على قائمة النقاط الثلاث أعلى اليمين ← الإضافة إلى الشاشة الرئيسية / تثبيت التطبيق.',
+    okBtn: 'حسنًا',
+  },
   pt: {
     installShort: 'Instalar',
     deviceBtn: 'Instalar App',

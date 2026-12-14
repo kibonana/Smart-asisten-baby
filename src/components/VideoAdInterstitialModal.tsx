@@ -52,6 +52,102 @@ const VIDEO_AD_LABELS = {
     tapSkipHint: 'Tap "Skip Ad" to continue',
     waitHint: (s: number) => `Please wait ${s}s`,
   },
+  de: {
+    dialogAria: 'Video-Werbung',
+    loadFail: 'Dieses Werbevideo konnte auf diesem Gerät nicht geladen werden.',
+    continueShopping: 'Weiter zum Einkauf →',
+    adPrefix: 'Anzeige ·',
+    sponsorAd: 'Gesponserte Anzeige',
+    unmuteAria: 'Ton aktivieren',
+    muteAria: 'Ton stummschalten',
+    unmuteLabel: 'Ton an',
+    soundOnLabel: 'Ton aktiv',
+    skipCountdown: (s: number) => `Überspringen in ${s}s`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} von ${total}`,
+    storeAdBar: 'Geschäfts-Werbevideo',
+    tapSkipHint: 'Tippen Sie auf „Werbung überspringen“',
+    waitHint: (s: number) => `Bitte warten (${s}s)`,
+  },
+  vi: {
+    dialogAria: 'Quảng cáo video',
+    loadFail: 'Không thể tải video quảng cáo trên thiết bị này.',
+    continueShopping: 'Tiếp tục mua sắm →',
+    adPrefix: 'Quảng cáo ·',
+    sponsorAd: 'Quảng cáo tài trợ',
+    unmuteAria: 'Bật âm thanh quảng cáo',
+    muteAria: 'Tắt tiếng quảng cáo',
+    unmuteLabel: 'Bật tiếng',
+    soundOnLabel: 'Đã bật tiếng',
+    skipCountdown: (s: number) => `Bỏ qua sau ${s}s`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} / ${total}`,
+    storeAdBar: 'Video quảng cáo cửa hàng',
+    tapSkipHint: 'Nhấn "Bỏ qua quảng cáo" để tiếp tục',
+    waitHint: (s: number) => `Vui lòng chờ ${s}s`,
+  },
+  tl: {
+    dialogAria: 'Patalastas na Video',
+    loadFail: 'Hindi ma-load ang video ad na ito sa device.',
+    continueShopping: 'Magpatuloy sa Pamimili →',
+    adPrefix: 'Ad ·',
+    sponsorAd: 'Sponsored Ad',
+    unmuteAria: 'I-on ang tunog ng ad',
+    muteAria: 'I-mute ang tunog ng ad',
+    unmuteLabel: 'I-on ang Tunog',
+    soundOnLabel: 'May Tunog',
+    skipCountdown: (s: number) => `Mag-skip sa ${s}s`,
+    playlistCount: (curr: number, total: number) => `Video ${curr} ng ${total}`,
+    storeAdBar: 'Video Ad ng Tindahan',
+    tapSkipHint: 'I-tap ang "Laktawan ang Ad" para magpatuloy',
+    waitHint: (s: number) => `Maghintay ng ${s}s`,
+  },
+  ko: {
+    dialogAria: '동영상 광고',
+    loadFail: '이 기기에서 광고 동영상을 불러올 수 없습니다.',
+    continueShopping: '쇼핑 계속하기 →',
+    adPrefix: '광고 ·',
+    sponsorAd: '스폰서 광고',
+    unmuteAria: '광고 소리 켜기',
+    muteAria: '광고 음소거',
+    unmuteLabel: '소리 켜기',
+    soundOnLabel: '소리 켜짐',
+    skipCountdown: (s: number) => `${s}초 후 건너뛰기`,
+    playlistCount: (curr: number, total: number) => `동영상 ${curr} / ${total}`,
+    storeAdBar: '매장 홍보 영상',
+    tapSkipHint: '계속하려면 "광고 건너뛰기"를 누르세요',
+    waitHint: (s: number) => `${s}초만 기다려 주세요`,
+  },
+  ja: {
+    dialogAria: '動画広告',
+    loadFail: 'この端末では広告動画を読み込めません。',
+    continueShopping: 'お買い物へ進む →',
+    adPrefix: '広告 ·',
+    sponsorAd: 'スポンサー広告',
+    unmuteAria: '広告の音声をオンにする',
+    muteAria: '広告をミュートする',
+    unmuteLabel: '音声をオン',
+    soundOnLabel: '音声オン',
+    skipCountdown: (s: number) => `あと${s}秒でスキップ`,
+    playlistCount: (curr: number, total: number) => `動画 ${curr} / ${total}`,
+    storeAdBar: '店舗プロモーション動画',
+    tapSkipHint: '「広告をスキップ」をタップして続行',
+    waitHint: (s: number) => `しばらくお待ちください（${s}秒）`,
+  },
+  ar: {
+    dialogAria: 'إعلان فيديو',
+    loadFail: 'تعذر تحميل فيديو الإعلان على هذا الجهاز.',
+    continueShopping: 'متابعة التسوق ←',
+    adPrefix: 'إعلان ·',
+    sponsorAd: 'إعلان ممول',
+    unmuteAria: 'تشغيل صوت الإعلان',
+    muteAria: 'كتم صوت الإعلان',
+    unmuteLabel: 'تشغيل الصوت',
+    soundOnLabel: 'الصوت مفعّل',
+    skipCountdown: (s: number) => `تخطي خلال ${s} ث`,
+    playlistCount: (curr: number, total: number) => `فيديو ${curr} من ${total}`,
+    storeAdBar: 'فيديو إعلان المتجر',
+    tapSkipHint: 'اضغط "تخطي الإعلان" للمتابعة',
+    waitHint: (s: number) => `يرجى الانتظار ${s} ث`,
+  },
   pt: {
     dialogAria: 'Anúncio em Vídeo',
     loadFail: 'Não foi possível carregar o vídeo neste dispositivo.',
@@ -99,12 +195,13 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
   open,
   videos,
   skipDelaySeconds,
-  contextLabel = 'Sponsor Duluin',
+  contextLabel,
   onVideoShown,
   onComplete,
 }) => {
   const { language, t } = useI18n();
   const ui = VIDEO_AD_LABELS[language] || VIDEO_AD_LABELS.id;
+  const resolvedContextLabel = contextLabel || ui.sponsorAd;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const completedRef = useRef(false);
   const mutedRef = useRef(false);
@@ -427,7 +524,7 @@ export const VideoAdInterstitialModal: React.FC<VideoAdInterstitialModalProps> =
               </span>
             </span>
             <p className="text-[11px] 2xl:text-xs text-white/80 font-medium pl-0.5 truncate">
-              {contextLabel}
+              {resolvedContextLabel}
             </p>
           </div>
 

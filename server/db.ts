@@ -1784,6 +1784,85 @@ export function deleteStorePermanently(storeId: number): boolean {
   return info.changes > 0;
 }
 
+export function ensureCloudStoreInLocalDb(input: {
+  id: number;
+  storeCode?: string;
+  userId?: string;
+  ownerUserId?: string;
+  name?: string;
+  ownerName?: string;
+  address?: string;
+  province?: string;
+  city?: string;
+  businessCategory?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  parentStoreId?: number | null;
+  isBranch?: boolean;
+  branchLabel?: string;
+  isActive?: boolean;
+  isTrial?: boolean;
+  adMode?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}): StorePublicInfo | null {
+  const storeId = Number(input.id);
+  if (!Number.isInteger(storeId) || storeId <= 0) return null;
+
+  const existing = getStoreById(storeId);
+  if (existing) return existing;
+
+  const cleanName = String(input.name || `Toko #${storeId}`).trim().slice(0, 140) || `Toko #${storeId}`;
+  const cleanAddress = String(input.address || '').trim().slice(0, 300);
+  const baseCode = String(input.storeCode || `DLN-${storeId}`).trim().slice(0, 60) || `DLN-${storeId}`;
+  const baseUserId = String(input.userId || `store_${storeId}`).trim().slice(0, 80) || `store_${storeId}`;
+  const ownerUserId = String(input.ownerUserId || '').trim().slice(0, 80);
+  const nowIso = new Date().toISOString();
+
+  const codeTaken = db.prepare(`SELECT id FROM stores WHERE store_code = ?`).get(baseCode);
+  const userTaken = db.prepare(`SELECT id FROM stores WHERE user_id = ?`).get(baseUserId);
+  const storeCode = codeTaken ? `${baseCode}-${storeId}` : baseCode;
+  const userId = userTaken ? `${baseUserId}__${storeId}` : baseUserId;
+
+  try {
+    db.prepare(
+      `INSERT OR IGNORE INTO stores (
+         id, store_code, user_id, owner_user_id, name, owner_name, address, province, city,
+         business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
+         name_normalized, address_normalized, staff_password_hash, owner_password_hash,
+         is_active, is_registered, is_trial, ad_mode, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 1, ?, ?, ?, ?)`
+    ).run(
+      storeId,
+      storeCode,
+      userId,
+      ownerUserId,
+      cleanName,
+      String(input.ownerName || '').trim().slice(0, 120),
+      cleanAddress,
+      String(input.province || '').trim().slice(0, 100),
+      String(input.city || '').trim().slice(0, 100),
+      String(input.businessCategory || '').trim().slice(0, 100),
+      parseCoordinate(input.latitude),
+      parseCoordinate(input.longitude),
+      input.parentStoreId && Number(input.parentStoreId) > 0 ? Number(input.parentStoreId) : null,
+      input.isBranch ? 1 : 0,
+      String(input.branchLabel || '').trim().slice(0, 120),
+      normalizeStoreIdentity(cleanName),
+      normalizeStoreIdentity(cleanAddress),
+      input.isActive === false ? 0 : 1,
+      input.isTrial ? 1 : 0,
+      input.adMode === 'store' ? 'store' : 'developer',
+      input.createdAt || nowIso,
+      input.updatedAt || nowIso
+    );
+  } catch {
+    // Ignore race condition on concurrent hydration
+  }
+
+  return getStoreById(storeId);
+}
+
 // --- DEVELOPER BUSINESS CATEGORIES (KATEGORI USAHA) ---
 
 export function listBusinessCategories(): BusinessCategoryRecord[] {

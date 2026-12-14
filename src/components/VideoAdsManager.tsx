@@ -43,6 +43,9 @@ import {
 } from '../types';
 import { normalizeAdBrandKey } from '../utils/adBrandUtils';
 import { dispatchLocalStoreSync } from '../utils/storeSync';
+import { useI18n } from '../i18n/I18nContext';
+import { VIDEO_ADS_COPY } from '../i18n/dictionaries/videoAds';
+import { localizeBusinessCategoryName } from '../i18n/businessCategories';
 
 const MAX_DEVELOPER_AD_SLOTS = 200;
 
@@ -179,6 +182,9 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
   onUnauthorized,
   onAdsChanged,
 }) => {
+  const { language, tr } = useI18n();
+  const copy = VIDEO_ADS_COPY[language] || VIDEO_ADS_COPY.en;
+
   const [mediaTab, setMediaTab] = useState<'video' | 'banner'>('video');
   const [videos, setVideos] = useState<AdVideoRecord[]>([]);
   const [banners, setBanners] = useState<AdBannerRecord[]>([]);
@@ -339,7 +345,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     if (!file) return;
     setMessage(null);
     if (file.size > 100 * 1024 * 1024) {
-      setMessage({ type: 'err', text: `Video Slot ${slot}: Ukuran file maksimal 100 MB.` });
+      setMessage({ type: 'err', text: copy.errMaxVideoSize(slot) });
       return;
     }
 
@@ -348,11 +354,11 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     try {
       const dur = await readVideoDurationSeconds(file);
       if (dur > 180.5) {
-        throw new Error('Durasi video iklan maksimal 3 menit (180 detik).');
+        throw new Error(copy.errMaxVideoDuration);
       }
 
       const draft = getDraft('video', slot);
-      const bName = draft.brandName.trim() || `Sponsor Slot ${slot}`;
+      const bName = draft.brandName.trim() || copy.defaultSponsorName(slot);
       const bKey = normalizeAdBrandKey(undefined, bName);
       const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = new Date().toISOString();
@@ -381,7 +387,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         if (parsed.isJson) {
           if (!res.ok || !parsed.data?.video) {
-            throw new Error(parsed.data?.error || 'Gagal mengunggah video iklan.');
+            throw new Error(parsed.data?.error ? tr(parsed.data.error) : copy.errUploadVideo);
           }
           uploaded = parsed.data.video;
         }
@@ -431,10 +437,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       }
 
       setVideos((prev) => [...prev.filter((v) => v.slotNumber !== slot), record].sort((a, b) => a.slotNumber - b.slotNumber));
-      setMessage({ type: 'ok', text: `Video Slot ${slot} (${bName}) berhasil aktif.` });
+      setMessage({ type: 'ok', text: copy.okVideoUploaded(slot, bName) });
       onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message || 'Gagal mengunggah video iklan.' });
+      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errUploadVideo });
     } finally {
       setBusyKey(null);
     }
@@ -444,7 +450,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     if (!file) return;
     setMessage(null);
     if (file.size > 15 * 1024 * 1024) {
-      setMessage({ type: 'err', text: `Banner Slot ${slot}: Ukuran gambar maksimal 15 MB.` });
+      setMessage({ type: 'err', text: copy.errMaxBannerSize(slot) });
       return;
     }
 
@@ -452,7 +458,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
     setBusyKey(key);
     try {
       const draft = getDraft('banner', slot);
-      const bName = draft.brandName.trim() || `Sponsor Slot ${slot}`;
+      const bName = draft.brandName.trim() || copy.defaultSponsorName(slot);
       const bKey = normalizeAdBrandKey(undefined, bName);
       const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
       const now = new Date().toISOString();
@@ -480,7 +486,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         }
         if (parsed.isJson) {
           if (!res.ok || !parsed.data?.banner) {
-            throw new Error(parsed.data?.error || 'Gagal mengunggah banner iklan.');
+            throw new Error(parsed.data?.error ? tr(parsed.data.error) : copy.errUploadBanner);
           }
           uploaded = parsed.data.banner;
         }
@@ -524,10 +530,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       }
 
       setBanners((prev) => [...prev.filter((b) => b.slotNumber !== slot), record].sort((a, b) => a.slotNumber - b.slotNumber));
-      setMessage({ type: 'ok', text: `Banner Slot ${slot} (${bName}) berhasil aktif.` });
+      setMessage({ type: 'ok', text: copy.okBannerUploaded(slot, bName) });
       onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message || 'Gagal mengunggah banner iklan.' });
+      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errUploadBanner });
     } finally {
       setBusyKey(null);
     }
@@ -540,12 +546,12 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         ? videos.find((v) => v.slotNumber === slot)
         : banners.find((b) => b.slotNumber === slot);
     if (!existing) {
-      setMessage({ type: 'err', text: `Unggah media untuk Slot ${slot} terlebih dahulu.` });
+      setMessage({ type: 'err', text: copy.errUploadMediaFirst(slot) });
       return;
     }
 
     const draft = getDraft(kind, slot);
-    const bName = draft.brandName.trim() || existing.brandName || `Sponsor Slot ${slot}`;
+    const bName = draft.brandName.trim() || existing.brandName || copy.defaultSponsorName(slot);
     const bKey = normalizeAdBrandKey(existing.brandKey, bName);
     const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
 
@@ -602,10 +608,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         );
       }
 
-      setMessage({ type: 'ok', text: `Target iklan Slot ${slot} berhasil disimpan.` });
+      setMessage({ type: 'ok', text: copy.okTargetSaved(slot) });
       onAdsChangedRef.current?.();
     } catch (err: any) {
-      setMessage({ type: 'err', text: err?.message || 'Gagal menyimpan target iklan.' });
+      setMessage({ type: 'err', text: err?.message ? tr(err.message) : copy.errSaveTarget });
     } finally {
       setBusyKey(null);
     }
@@ -644,7 +650,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
         await deleteDevAdBannerFromDevice(slot, bKey).catch(() => {});
         setBanners((prev) => prev.filter((b) => b.slotNumber !== slot));
       }
-      setMessage({ type: 'ok', text: `${kind === 'video' ? 'Video' : 'Banner'} Slot ${slot} dihapus.` });
+      setMessage({ type: 'ok', text: copy.okSlotDeleted(kind, slot) });
       onAdsChangedRef.current?.();
     } finally {
       setBusyKey(null);
@@ -684,7 +690,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             }`}
           >
             <Video className="w-4 h-4" />
-            <span>Iklan Video ({videos.length}/{videoSlotCount})</span>
+            <span>{copy.videoTab(videos.length, videoSlotCount)}</span>
           </button>
 
           <button
@@ -697,7 +703,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             }`}
           >
             <ImageIcon className="w-4 h-4" />
-            <span>Iklan Banner ({banners.length}/{bannerSlotCount})</span>
+            <span>{copy.bannerTab(banners.length, bannerSlotCount)}</span>
           </button>
         </div>
       </div>
@@ -722,7 +728,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       {loading && videos.length === 0 && banners.length === 0 ? (
         <div className="py-10 text-center text-sm text-[#475569]">
           <Loader2 className="w-6 h-6 animate-spin text-[#0284C7] mx-auto mb-2" />
-          Memuat slot iklan Pengembang...
+          {copy.loadingSlots}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -737,11 +743,13 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             const hasMedia = Boolean(videoRec || bannerRec);
 
             const targetSummaryParts = [
-              draft.targetCategory || 'Semua Kategori',
-              draft.targetProvince || 'Semua Provinsi',
+              draft.targetCategory
+                ? localizeBusinessCategoryName(draft.targetCategory, language)
+                : copy.allCategories,
+              draft.targetProvince || copy.allProvinces,
               draft.targetCity || '',
               draft.targetStoreIds.length > 0
-                ? `${draft.targetStoreIds.length} Toko Pilihan`
+                ? copy.nSelectedStores(draft.targetStoreIds.length)
                 : '',
             ].filter(Boolean);
 
@@ -762,14 +770,17 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                       </span>
                       <div>
                         <h3 className="font-display font-extrabold text-sm text-[#1E293B]">
-                          {mediaTab === 'video' ? `Video Iklan Slot ${slot}` : `Banner Iklan Slot ${slot}`}
+                          {mediaTab === 'video' ? copy.videoSlotTitle(slot) : copy.bannerSlotTitle(slot)}
                         </h3>
                         <p className="text-[11px] text-[#475569]">
                           {videoRec
-                            ? `Aktif · ${videoRec.durationSeconds}d · ${formatBytes(videoRec.fileSizeBytes)}`
+                            ? copy.activeVideoMeta(
+                                videoRec.durationSeconds,
+                                formatBytes(videoRec.fileSizeBytes)
+                              )
                             : bannerRec
-                              ? `Aktif · ${formatBytes(bannerRec.fileSizeBytes)}`
-                              : 'Slot kosong · siap unggah'}
+                              ? copy.activeBannerMeta(formatBytes(bannerRec.fileSizeBytes))
+                              : copy.emptySlotMeta}
                         </p>
                       </div>
                     </div>
@@ -780,7 +791,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                       className="min-h-[34px] px-3 py-1 rounded-full bg-white border border-sky-200 hover:bg-[#E0F2FE] text-xs font-bold text-[#0369A1] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <MapPin className="w-3.5 h-3.5" />
-                      <span>{isTargetOpen ? 'Tutup Target' : 'Atur Target'}</span>
+                      <span>{isTargetOpen ? copy.closeTarget : copy.setTarget}</span>
                     </button>
                   </div>
 
@@ -796,7 +807,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                   {bannerRec && (
                     <img
                       src={bannerRec.imageUrl}
-                      alt={`Banner Slot ${slot}`}
+                      alt={copy.bannerSlotTitle(slot)}
                       className="w-full h-36 object-contain rounded-2xl bg-white border border-sky-200 p-1"
                     />
                   )}
@@ -804,20 +815,20 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                   {/* Quick Sponsor Name + Target Summary */}
                   <div>
                     <label className="block text-[11px] font-bold text-[#475569] mb-1">
-                      Nama Sponsor / Brand (Opsional)
+                      {copy.brandLabel}
                     </label>
                     <input
                       type="text"
                       value={draft.brandName}
                       onChange={(e) => setDraftField(mediaTab, slot, { brandName: e.target.value })}
-                      placeholder="Contoh: Promo Akhir Pekan"
+                      placeholder={copy.brandPlaceholder}
                       className="w-full min-h-[40px] px-3.5 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm text-[#1E293B]"
                     />
                   </div>
 
                   <div className="rounded-2xl bg-white border border-sky-100 px-3 py-2 text-[11px] text-[#475569] flex flex-wrap items-center gap-1.5">
                     <Tag className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
-                    <span className="font-semibold text-[#1E293B]">Target:</span>
+                    <span className="font-semibold text-[#1E293B]">{copy.targetPrefix}</span>
                     <span>{targetSummaryParts.join(' · ')}</span>
                   </div>
 
@@ -827,7 +838,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-[11px] font-bold text-[#1E293B] mb-1">
-                            Kategori Jenis Toko
+                            {copy.categoryLabel}
                           </label>
                           <select
                             value={draft.targetCategory}
@@ -836,10 +847,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                             }
                             className="w-full min-h-[38px] px-2.5 rounded-xl border border-sky-200 bg-[#F8FAFC] text-xs text-[#1E293B]"
                           >
-                            <option value="">Semua Kategori Usaha</option>
+                            <option value="">{copy.allCategories}</option>
                             {businessCategories.map((cat) => (
                               <option key={cat.id} value={cat.name}>
-                                {cat.name}
+                                {localizeBusinessCategoryName(cat.name, language)}
                               </option>
                             ))}
                           </select>
@@ -847,7 +858,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
 
                         <div>
                           <label className="block text-[11px] font-bold text-[#1E293B] mb-1">
-                            Provinsi Target
+                            {copy.provinceLabel}
                           </label>
                           <select
                             value={draft.targetProvince}
@@ -856,7 +867,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                             }
                             className="w-full min-h-[38px] px-2.5 rounded-xl border border-sky-200 bg-[#F8FAFC] text-xs text-[#1E293B]"
                           >
-                            <option value="">Semua Provinsi</option>
+                            <option value="">{copy.allProvinces}</option>
                             {INDONESIA_PROVINCES.map((p) => (
                               <option key={p} value={p}>
                                 {p}
@@ -868,7 +879,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
 
                       <div>
                         <label className="block text-[11px] font-bold text-[#1E293B] mb-1">
-                          Kota / Kabupaten Target (Kosongkan untuk semua kota)
+                          {copy.cityLabel}
                         </label>
                         <input
                           type="text"
@@ -876,7 +887,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                           onChange={(e) =>
                             setDraftField(mediaTab, slot, { targetCity: e.target.value })
                           }
-                          placeholder="Contoh: Bandung"
+                          placeholder={copy.cityPlaceholder}
                           className="w-full min-h-[38px] px-3 rounded-xl border border-sky-200 bg-[#F8FAFC] text-xs text-[#1E293B]"
                         />
                       </div>
@@ -885,7 +896,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                         <div>
                           <p className="text-[11px] font-bold text-[#1E293B] mb-1.5 flex items-center gap-1">
                             <Store className="w-3.5 h-3.5 text-[#0284C7]" />
-                            Toko Spesifik (Opsional · kosong = semua toko sesuai filter)
+                            {copy.specificStoresLabel}
                           </p>
                           <div className="max-h-32 overflow-y-auto rounded-xl border border-sky-100 bg-[#F8FAFC] p-2 space-y-1">
                             {stores.map((st) => {
@@ -921,7 +932,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                             className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                           >
                             <Save className="w-3.5 h-3.5" />
-                            Simpan Target
+                            {copy.saveTargetBtn}
                           </button>
                         </div>
                       )}
@@ -943,14 +954,14 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                     )}
                     <span>
                       {isBusy
-                        ? 'Mengunggah...'
+                        ? copy.uploadingBtn
                         : hasMedia
                           ? mediaTab === 'video'
-                            ? 'Ganti Video'
-                            : 'Ganti Banner'
+                            ? copy.replaceVideoBtn
+                            : copy.replaceBannerBtn
                           : mediaTab === 'video'
-                            ? 'Upload Video'
-                            : 'Upload Banner'}
+                            ? copy.uploadVideoBtn
+                            : copy.uploadBannerBtn}
                     </span>
                     <input
                       type="file"
@@ -981,7 +992,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
                       className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Hapus
+                      {copy.deleteBtn}
                     </button>
                   )}
                 </div>
@@ -994,8 +1005,10 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
       {/* Dynamic Add Slot Button (up to 200 slots) */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-sky-100">
         <p className="text-xs text-[#475569]">
-          Menampilkan {mediaTab === 'video' ? videoSlotCount : bannerSlotCount} slot aktif (maksimal{' '}
-          {MAX_DEVELOPER_AD_SLOTS} slot).
+          {copy.activeSlotsSummary(
+            mediaTab === 'video' ? videoSlotCount : bannerSlotCount,
+            MAX_DEVELOPER_AD_SLOTS
+          )}
         </p>
         {(mediaTab === 'video' ? videoSlotCount : bannerSlotCount) < MAX_DEVELOPER_AD_SLOTS && (
           <button
@@ -1010,7 +1023,7 @@ export const VideoAdsManager: React.FC<VideoAdsManagerProps> = ({
             className="min-h-[44px] px-5 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-300 text-[#0369A1] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer btn-pastel-spring"
           >
             <Plus className="w-4 h-4" />
-            Tambah Slot Iklan
+            {copy.addSlotBtn}
           </button>
         )}
       </div>

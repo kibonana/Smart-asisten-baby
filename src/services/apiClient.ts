@@ -133,3 +133,124 @@ export async function safeFetchJson<T = Record<string, unknown>>(
     }
   }
 }
+
+function extractMessageFromRawJson(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+    if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
+      return parsed.reason.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts raw errors (JSON payloads, FirestoreErrorInfo JSON strings, HTML pages,
+ * network/fetch failures, or Web Bluetooth / GATT DOMExceptions) into clean,
+ * non-technical user-facing Indonesian copy.
+ */
+export function toFriendlyErrorMessage(
+  err: unknown,
+  fallback = 'Terjadi kendala sementara. Silakan coba lagi.'
+): string {
+  let raw = '';
+  if (typeof err === 'string') {
+    raw = err.trim();
+  } else if (err instanceof Error) {
+    raw = (err.message || '').trim();
+  } else if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      raw = obj.error.trim();
+    } else if (typeof obj.message === 'string' && obj.message.trim()) {
+      raw = obj.message.trim();
+    }
+  }
+
+  if (!raw) return fallback;
+
+  if (looksLikeHtmlPayload(raw)) {
+    return 'Layanan server sedang tidak tersedia. Data tetap tersimpan di perangkat ini.';
+  }
+
+  const extracted = extractMessageFromRawJson(raw);
+  if (extracted) {
+    raw = extracted;
+  } else if (raw.startsWith('{') || raw.startsWith('[')) {
+    return fallback;
+  }
+
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission-denied') ||
+    lower.includes('permission_denied')
+  ) {
+    return 'Sinkronisasi server tertunda sementara. Perubahan tetap diproses di perangkat.';
+  }
+
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed') ||
+    lower.includes('econnrefused') ||
+    lower.includes('aborterror') ||
+    lower.includes('the operation was aborted') ||
+    lower.includes('err_internet_disconnected')
+  ) {
+    return 'Koneksi ke server sedang terputus. Periksa jaringan internet Anda lalu coba lagi.';
+  }
+
+  if (lower.includes('unexpected token') && lower.includes('json')) {
+    return 'Respons server tidak sesuai format. Silakan muat ulang atau coba lagi.';
+  }
+
+  if (lower.includes('user cancelled') || lower.includes('user canceled') || lower.includes('chooser')) {
+    return 'Pemilihan perangkat Bluetooth dibatalkan.';
+  }
+
+  if (
+    lower.includes('gatt') ||
+    lower.includes('bluetooth') ||
+    lower.includes('characteristic') ||
+    lower.includes('notconnectederror')
+  ) {
+    if (lower.includes('disconnected') || lower.includes('not connected') || lower.includes('no longer in range')) {
+      return 'Koneksi printer Bluetooth terputus. Pastikan printer menyala lalu hubungkan ulang.';
+    }
+    if (lower.includes('not supported') || lower.includes('notsupportederror')) {
+      return 'Peramban ini belum mendukung Web Bluetooth. Gunakan Chrome atau cetak melalui browser.';
+    }
+    return 'Printer Bluetooth belum merespons. Pastikan printer menyala dan dekat, atau gunakan Cetak Browser.';
+  }
+
+  if (
+    lower.includes('firebaseerror') ||
+    lower.includes('authinfo') ||
+    lower.includes('operationtype') ||
+    lower.includes('sqlite') ||
+    lower.includes('syntaxerror')
+  ) {
+    return fallback;
+  }
+
+  if (raw.length > 220) {
+    return `${raw.slice(0, 217).trim()}...`;
+  }
+
+  return raw;
+}
+

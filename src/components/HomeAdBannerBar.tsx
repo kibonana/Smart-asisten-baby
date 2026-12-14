@@ -121,7 +121,7 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners, store
               <button
                 type="button"
                 onClick={handlePrev}
-                aria-label="Prev"
+                aria-label={t('common.back')}
                 className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center transition-opacity opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer shadow-sm btn-pastel-spring"
               >
                 <ChevronLeft className="w-5 h-5" />
@@ -130,7 +130,7 @@ export const HomeAdBannerBar: React.FC<HomeAdBannerBarProps> = ({ banners, store
               <button
                 type="button"
                 onClick={handleNext}
-                aria-label="Next"
+                aria-label={t('ad.bannerTag')}
                 className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white border border-sky-200 text-[#1E293B] flex items-center justify-center transition-opacity opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer shadow-sm btn-pastel-spring"
               >
                 <ChevronRight className="w-5 h-5" />

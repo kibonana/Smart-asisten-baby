@@ -1975,7 +1975,7 @@ export const dataRepository = {
     };
 
     const localRes = await saveDeviceSaleOrder(orderRecord);
-    const savedLocal = localRes.order || orderRecord;
+    let savedLocal = localRes.order || orderRecord;
 
     const existingLs = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
       (o) => Number(o.store_id ?? o.storeId) === sid
@@ -1985,13 +1985,18 @@ export const dataRepository = {
       ...existingLs.filter((o) => o.receiptNumber !== savedLocal.receiptNumber),
     ].slice(0, 500);
     safeWriteLocalStorageJson(getOrdersStorageKey(sid), deduped);
+    dispatchLocalStoreSync('orders', sid, savedLocal.receiptNumber);
 
     let syncedToServer = false;
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
-      await createOrderInFirestore(sid, savedLocal, activeStore);
-      if (isOnlineBrowser()) {
-        syncedToServer = true;
+      try {
+        await createOrderInFirestore(sid, savedLocal, activeStore);
+        if (isOnlineBrowser()) {
+          syncedToServer = true;
+        }
+      } catch {
+        // Keep moving so Express API & local storage still persist the order reliably
       }
     }
 
@@ -2002,7 +2007,27 @@ export const dataRepository = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(savedLocal),
         });
-        if (res.ok) syncedToServer = true;
+        if (res.ok) {
+          syncedToServer = true;
+          const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord }>(res);
+          if (parsed.isJson && parsed.data?.order) {
+            const remoteSynced = await upsertDeviceSaleOrder({
+              ...parsed.data.order,
+              storeId: sid,
+              store_id: sid,
+            }).catch(() => parsed.data!.order!);
+            savedLocal = remoteSynced;
+            const refreshedLs = safeReadLocalStorageJson<SalesOrderRecord[]>(
+              getOrdersStorageKey(sid),
+              []
+            ).filter((o) => Number(o.store_id ?? o.storeId) === sid);
+            safeWriteLocalStorageJson(
+              getOrdersStorageKey(sid),
+              [remoteSynced, ...refreshedLs.filter((o) => o.receiptNumber !== remoteSynced.receiptNumber)].slice(0, 500)
+            );
+            dispatchLocalStoreSync('orders', sid, remoteSynced.receiptNumber);
+          }
+        }
       } catch {
         // Offline safe: local storage keeps the incoming order queued for staff
       }
@@ -2141,7 +2166,24 @@ export const dataRepository = {
       .filter((o) => Number(o.store_id ?? o.storeId) === sid && o.receiptNumber)
       .map((o) => ({ ...o, storeId: sid, store_id: sid }));
     await syncDeviceOrdersSnapshot(sid, normalized).catch(() => {});
-    safeWriteLocalStorageJson(getOrdersStorageKey(sid), normalized.slice(0, 500));
+
+    const remoteSet = new Set(normalized.map((o) => o.receiptNumber.trim()));
+    const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+    const existingLs = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
+      (o) => Number(o.store_id ?? o.storeId) === sid && o.receiptNumber
+    );
+    const preservedLocal = existingLs.filter((o) => {
+      if (remoteSet.has(o.receiptNumber.trim())) return false;
+      const isActive =
+        o.status === 'incoming' || o.status === 'preparing' || o.status === 'ready_for_pickup';
+      const createdMs = Date.parse(o.createdAt || '');
+      const isRecent = !Number.isNaN(createdMs) && createdMs >= cutoffMs;
+      return isActive || isRecent;
+    });
+    safeWriteLocalStorageJson(
+      getOrdersStorageKey(sid),
+      [...normalized, ...preservedLocal].slice(0, 500)
+    );
   },
   claimOrderForSprinter: async (
     storeId: number,
@@ -2197,14 +2239,18 @@ export const dataRepository = {
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-      const fsOrder = await claimOrderInFirestore(
-        sid,
-        cleanReceipt,
-        sprinter,
-        updated || localMatch,
-        activeStore
-      );
-      if (fsOrder && !updated) updated = fsOrder;
+      try {
+        const fsOrder = await claimOrderInFirestore(
+          sid,
+          cleanReceipt,
+          sprinter,
+          updated || localMatch,
+          activeStore
+        );
+        if (fsOrder && !updated) updated = fsOrder;
+      } catch {
+        // Keep local/Express claim resilient even if Firestore write fails temporarily
+      }
     }
 
     if (!updated) {
@@ -2238,6 +2284,7 @@ export const dataRepository = {
       getOrdersStorageKey(sid),
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
     );
+    dispatchLocalStoreSync('orders', sid, cleanReceipt);
     return persisted;
   },
   updateOrderItemPrepStatus: async (
@@ -2345,7 +2392,11 @@ export const dataRepository = {
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-      await updateOrderItemPrepInFirestore(sid, cleanReceipt, updated, activeStore);
+      try {
+        await updateOrderItemPrepInFirestore(sid, cleanReceipt, updated, activeStore);
+      } catch {
+        // Keep local/Express update resilient even if Firestore write fails temporarily
+      }
     }
 
     const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
@@ -2353,6 +2404,7 @@ export const dataRepository = {
       getOrdersStorageKey(sid),
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
     );
+    dispatchLocalStoreSync('orders', sid, cleanReceipt);
     return persisted;
   },
   completeSprinterOrderReady: async (
@@ -2473,7 +2525,11 @@ export const dataRepository = {
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-      await completeOrderReadyInFirestore(sid, cleanReceipt, updated, activeStore);
+      try {
+        await completeOrderReadyInFirestore(sid, cleanReceipt, updated, activeStore);
+      } catch {
+        // Keep local/Express ready completion resilient even if Firestore write fails temporarily
+      }
     }
 
     const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
@@ -2481,6 +2537,7 @@ export const dataRepository = {
       getOrdersStorageKey(sid),
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
     );
+    dispatchLocalStoreSync('orders', sid, cleanReceipt);
     return persisted;
   },
   cancelConsumerOrder: async (
@@ -2546,11 +2603,15 @@ export const dataRepository = {
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-      await cancelOrderInFirestore(
-        sid,
-        cleanReceipt,
-        options?.reason || 'Dibatalkan oleh konsumen'
-      );
+      try {
+        await cancelOrderInFirestore(
+          sid,
+          cleanReceipt,
+          options?.reason || 'Dibatalkan oleh konsumen'
+        );
+      } catch {
+        // Offline/sync safe
+      }
     }
 
     const cancelledOrder: SalesOrderRecord = {
@@ -2581,6 +2642,7 @@ export const dataRepository = {
       getOrdersStorageKey(sid),
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
     );
+    dispatchLocalStoreSync('orders', sid, cleanReceipt);
     return persisted;
   },
   listConsumerTrackedOrders: async (options: {
@@ -2751,14 +2813,18 @@ export const dataRepository = {
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
     if (isStoreSyncEligible(sid, activeStore)) {
-      await markOrderPrintedInFirestore(
-        sid,
-        cleanReceipt,
-        cleanPrinter,
-        updated?.printedAt || printedAt,
-        updated || options.orderFallback,
-        activeStore
-      );
+      try {
+        await markOrderPrintedInFirestore(
+          sid,
+          cleanReceipt,
+          cleanPrinter,
+          updated?.printedAt || printedAt,
+          updated || options.orderFallback,
+          activeStore
+        );
+      } catch {
+        // Offline/sync safe
+      }
     }
 
     const token = options.staffToken;
@@ -2803,6 +2869,7 @@ export const dataRepository = {
                 500
               )
             );
+            dispatchLocalStoreSync('orders', sid, cleanReceipt);
             return remoteSynced;
           }
         }
@@ -2811,6 +2878,7 @@ export const dataRepository = {
       }
     }
 
+    dispatchLocalStoreSync('orders', sid, cleanReceipt);
     return updated;
   },
   listOrderHistory: async (

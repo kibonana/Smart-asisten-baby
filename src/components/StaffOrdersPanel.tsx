@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatRupiah } from '../constants/categories';
+import { toFriendlyErrorMessage } from '../services/apiClient';
 import { dataRepository } from '../services/dataRepository';
 import type { OrderHistoryPeriod, SalesOrderRecord, StorePublicInfo } from '../types';
 import {
@@ -84,6 +85,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: string;
     processingBtn: string;
     printReceiptBtn: string;
+    reprintReceiptBtn: string;
+    reprintBrowserOkMsg: (receiptNo: string) => string;
     printingBtn: string;
     fallbackTitle: string;
     fallbackOrderPrefix: string;
@@ -172,6 +175,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: 'Total Transaksi',
     processingBtn: 'Memproses...',
     printReceiptBtn: 'Cetak Struk',
+    reprintReceiptBtn: 'Cetak Ulang Struk',
+    reprintBrowserOkMsg: (receiptNo) => `Struk ${receiptNo} dicetak ulang melalui browser.`,
     printingBtn: 'Mencetak...',
     fallbackTitle: 'Preview & Cetak Struk Cadangan',
     fallbackOrderPrefix: 'Order',
@@ -281,6 +286,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: '交易总额',
     processingBtn: '处理中...',
     printReceiptBtn: '打印小票',
+    reprintReceiptBtn: '重打小票',
+    reprintBrowserOkMsg: (receiptNo) => `订单 ${receiptNo} 小票已通过浏览器重打。`,
     printingBtn: '打印中...',
     fallbackTitle: '备用小票预览与打印',
     fallbackOrderPrefix: '订单',
@@ -384,6 +391,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: 'Transaction Total',
     processingBtn: 'Processing...',
     printReceiptBtn: 'Print Receipt',
+    reprintReceiptBtn: 'Reprint Receipt',
+    reprintBrowserOkMsg: (receiptNo) => `Receipt ${receiptNo} reprinted via browser.`,
     printingBtn: 'Printing...',
     fallbackTitle: 'Receipt Preview & Fallback Print',
     fallbackOrderPrefix: 'Order',
@@ -453,6 +462,678 @@ const ORDERS_COPY: Record<
     simulateWebhookOkMsg: (receiptNo) =>
       `Sandbox webhook PAID succeeded for order ${receiptNo}.`,
   },
+  de: {
+    disconnectedMsg: 'Bluetooth-Druckerverbindung getrennt.',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: 'Beispielkunde',
+    sampleProduct: 'Speiseöl 1L',
+    sampleTitle: 'Beispiel-Kassenbon',
+    printerTitle: 'Kassendrucker verbinden',
+    statusLabel: 'Status',
+    connected: 'Verbunden',
+    notConnected: 'Nicht verbunden',
+    deviceLabel: 'Gerät',
+    readyToPrint: (device) => `Bereit zum direkten Belegdruck auf ${device}.`,
+    btReadyDesc:
+      'Bluetooth-Thermodrucker (58mm/80mm) per Web Bluetooth API verbinden oder Browserdruck / Beleg-Simulation nutzen.',
+    btUnsupportedDesc:
+      'Dieser Browser/dieses Gerät unterstützt kein direktes Web Bluetooth. Beim Klick auf Beleg drucken öffnet sich automatisch die Browserdruck-Vorschau.',
+    previewReceiptBtn: 'Belegformat-Vorschau',
+    disconnectPrinterBtn: 'Drucker trennen',
+    connectingBtn: 'Verbinde...',
+    connectPrinterBtn: 'Drucker verbinden',
+    previewModalTitle: 'Kassenbon-Formatvorschau',
+    previewModalDesc: 'Browserdruck / Simulations-Fallback für Geräte ohne Bluetooth',
+    closePreviewAria: 'Belegvorschau schließen',
+    testBrowserPrintBtn: 'Browser-Testdruck',
+    closeBtn: 'Schließen',
+    reviewOrderSub: 'Eingegangene Bestellung prüfen',
+    historyDetailSub: 'Details aus Bestellverlauf',
+    defaultCustomer: 'Ladenkunde',
+    closeDetailAria: 'Bestelldetails schließen',
+    customerNameLabel: 'Kundenname',
+    phoneLabel: 'Telefonnummer',
+    paymentStatusLabel: 'Zahlungsstatus',
+    orderTimeLabel: 'Bestelleingang (24 Std.)',
+    printedAtLabel: 'Gedruckt',
+    itemDetailsTitle: (count) => `Artikelübersicht (${count} Artikel)`,
+    subtotalLabel: 'Artikel-Zwischensumme',
+    serviceFeeLabel: 'App-Servicegebühr',
+    totalTransactionLabel: 'Gesamtbetrag',
+    processingBtn: 'Wird verarbeitet...',
+    printReceiptBtn: 'Beleg drucken',
+    reprintReceiptBtn: 'Beleg nachdrucken',
+    reprintBrowserOkMsg: (receiptNo) => `Beleg ${receiptNo} über Browser nachgedruckt.`,
+    printingBtn: 'Druckt...',
+    fallbackTitle: 'Belegvorschau & Ersatzdruck',
+    fallbackOrderPrefix: 'Bestellung',
+    closeFallbackAria: 'Ersatzdruck-Fenster schließen',
+    fallbackInstruction: (customer) => ({
+      before: 'Wählen Sie unten eine Druckmethode, um die Bestellung von ',
+      middle: `${customer} abzuschließen und in den `,
+      after: ' zu verschieben:',
+    }),
+    historyTitleWord: 'Bestellverlauf',
+    printViaBrowserBtn: 'Über Browser drucken',
+    confirmSimBtn: 'Beleg-Simulation bestätigen',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} Bestellung ${receiptNo} in den Bestellverlauf verschoben.`,
+    prepPrintErr: 'Beim Vorbereiten des Belegdrucks ist ein Problem aufgetreten.',
+    browserPrintedMsg: (receiptNo) =>
+      `Beleg ${receiptNo} über Browser gedruckt und in den Bestellverlauf verschoben.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Bestellung ${receiptNo} bestätigt (Beleg-Simulation) und in den Bestellverlauf verschoben.`,
+    incomingOrdersHeader: (storeName) => `Eingehende Bestellungen · ${storeName}`,
+    incomingDesc: {
+      p1: 'Aktive Kundenbestellungen dieses Geschäfts. Nach abgeschlossenem Belegdruck wechselt die Bestellung automatisch in den ',
+      b1: 'Bestellverlauf',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Aktualisieren (${count})`,
+    loadingIncoming: 'Lade eingehende Bestellungen...',
+    emptyIncomingTitle: 'Aktuell keine eingehenden Bestellungen',
+    emptyIncomingDesc: {
+      p1: 'Sobald ein Kunde eine Bestellung über ',
+      b1: 'Bestellung absenden',
+      p2: ' abschickt, erscheint sie automatisch hier.',
+    },
+    itemsUnit: 'Artikel',
+    reviewOrderBtn: 'Bestellung prüfen',
+    loadHistoryErr: 'Bestellverlauf-Archiv konnte nicht geladen werden.',
+    periodDaily: 'Täglich',
+    periodWeekly: 'Wöchentlich',
+    periodMonthly: 'Monatlich',
+    historyHeader: (storeName) => `Bestellverlauf · ${storeName}`,
+    historySubtitle:
+      'Internes Archiv aller Bestellungen mit gedrucktem Beleg. Klicken Sie auf eine Zeile für Artikeldetails und 24-Stunden-Zeitstempel.',
+    refreshHistoryAria: 'Bestellverlauf aktualisieren',
+    refreshShortBtn: 'Aktualisieren',
+    orderCountLabel: (periodLabel) => `Bestellungen gesamt (${periodLabel})`,
+    totalTxValueLabel: 'Gesamt-Transaktionswert',
+    loadingHistory: 'Lade Bestellverlauf...',
+    emptyHistoryTitle: 'Noch keine gedruckten Bestellungen in diesem Zeitraum',
+    emptyHistoryDesc: {
+      p1: 'Bestellungen aus ',
+      b1: 'Eingehende Bestellungen',
+      p2: ', deren Beleg gedruckt wurde, erscheinen automatisch hier.',
+    },
+    viewDetailArrow: 'Details ansehen →',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Bezahlt',
+    payStatusWaitingOnline: 'Wartet auf Zahlung',
+    payStatusFailed: 'Fehlgeschlagen',
+    unpaidPrintBlockedShort: 'Bitte vor dem Drucken Online-Zahlung abwarten.',
+    unpaidPrintBlockedDesc:
+      'Diese Online-Bestellung wartet noch auf Zahlungsbestätigung, bevor der Beleg gedruckt werden kann.',
+    verifyPaymentBtn: 'Als bezahlt bestätigen',
+    verifyingPaymentBtn: 'Wird bestätigt...',
+    simulateWebhookBtn: 'Bezahlt-Webhook simulieren (Test)',
+    simulatingWebhookBtn: 'Simuliere...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Zahlung für Bestellung ${receiptNo} bestätigt und bereit zum Verpacken.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Test-Webhook BEZAHLT erfolgreich für Bestellung ${receiptNo}.`,
+  },
+  vi: {
+    disconnectedMsg: 'Đã ngắt kết nối máy in Bluetooth.',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: 'Khách hàng mẫu',
+    sampleProduct: 'Dầu ăn 1L',
+    sampleTitle: 'Mẫu hóa đơn cửa hàng',
+    printerTitle: 'Kết nối máy in thu ngân',
+    statusLabel: 'Trạng thái',
+    connected: 'Đã kết nối',
+    notConnected: 'Chưa kết nối',
+    deviceLabel: 'Thiết bị',
+    readyToPrint: (device) => `Sẵn sàng in hóa đơn trực tiếp tới ${device}.`,
+    btReadyDesc:
+      'Kết nối máy in nhiệt Bluetooth (58mm/80mm) qua Web Bluetooth API hoặc dùng In trình duyệt / Mô phỏng hóa đơn.',
+    btUnsupportedDesc:
+      'Trình duyệt/thiết bị này chưa hỗ trợ Web Bluetooth trực tiếp. Khi nhấn In hóa đơn, hệ thống tự mở Xem trước & In trình duyệt.',
+    previewReceiptBtn: 'Xem mẫu hóa đơn',
+    disconnectPrinterBtn: 'Ngắt máy in',
+    connectingBtn: 'Đang kết nối...',
+    connectPrinterBtn: 'Kết nối máy in',
+    previewModalTitle: 'Xem trước mẫu hóa đơn thu ngân',
+    previewModalDesc: 'Phương án in trình duyệt / mô phỏng cho thiết bị không có Bluetooth',
+    closePreviewAria: 'Đóng xem trước hóa đơn',
+    testBrowserPrintBtn: 'In thử qua trình duyệt',
+    closeBtn: 'Đóng',
+    reviewOrderSub: 'Kiểm tra đơn hàng mới',
+    historyDetailSub: 'Chi tiết lịch sử đơn hàng',
+    defaultCustomer: 'Khách cửa hàng',
+    closeDetailAria: 'Đóng chi tiết đơn',
+    customerNameLabel: 'Tên khách hàng',
+    phoneLabel: 'Số điện thoại',
+    paymentStatusLabel: 'Trạng thái thanh toán',
+    orderTimeLabel: 'Thời gian nhận đơn (24 giờ)',
+    printedAtLabel: 'Đã in lúc',
+    itemDetailsTitle: (count) => `Chi tiết mặt hàng (${count} món)`,
+    subtotalLabel: 'Tạm tính hàng hóa',
+    serviceFeeLabel: 'Phí dịch vụ ứng dụng',
+    totalTransactionLabel: 'Tổng giao dịch',
+    processingBtn: 'Đang xử lý...',
+    printReceiptBtn: 'In hóa đơn',
+    reprintReceiptBtn: 'In lại hóa đơn',
+    reprintBrowserOkMsg: (receiptNo) => `Đã in lại hóa đơn ${receiptNo} qua trình duyệt.`,
+    printingBtn: 'Đang in...',
+    fallbackTitle: 'Xem trước & In hóa đơn dự phòng',
+    fallbackOrderPrefix: 'Đơn',
+    closeFallbackAria: 'Đóng hộp thoại in dự phòng',
+    fallbackInstruction: (customer) => ({
+      before: 'Chọn một cách in bên dưới để hoàn tất đơn của ',
+      middle: `${customer} và chuyển sang `,
+      after: ':',
+    }),
+    historyTitleWord: 'Lịch sử đơn hàng',
+    printViaBrowserBtn: 'In qua trình duyệt',
+    confirmSimBtn: 'Xác nhận mô phỏng hóa đơn',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} Đơn ${receiptNo} đã chuyển sang Lịch sử đơn hàng.`,
+    prepPrintErr: 'Đã xảy ra sự cố khi chuẩn bị in hóa đơn.',
+    browserPrintedMsg: (receiptNo) =>
+      `Hóa đơn ${receiptNo} đã in qua trình duyệt và chuyển sang Lịch sử đơn hàng.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Đơn ${receiptNo} đã được xác nhận (Mô phỏng) và chuyển sang Lịch sử đơn hàng.`,
+    incomingOrdersHeader: (storeName) => `Đơn hàng mới · ${storeName}`,
+    incomingDesc: {
+      p1: 'Danh sách đơn đang hoạt động từ khách của cửa hàng. Sau khi in hóa đơn xong, đơn tự động chuyển sang ',
+      b1: 'Lịch sử đơn hàng',
+      p2: '.',
+    },
+    refreshBtn: (count) => `Tải lại (${count})`,
+    loadingIncoming: 'Đang tải danh sách đơn mới...',
+    emptyIncomingTitle: 'Hiện chưa có đơn hàng mới nào',
+    emptyIncomingDesc: {
+      p1: 'Khi khách gửi đơn qua nút ',
+      b1: 'Gửi đơn hàng',
+      p2: ', đơn sẽ tự động hiển thị tại đây.',
+    },
+    itemsUnit: 'món',
+    reviewOrderBtn: 'Xem đơn hàng',
+    loadHistoryErr: 'Không thể tải kho lưu trữ lịch sử đơn hàng.',
+    periodDaily: 'Hằng ngày',
+    periodWeekly: 'Hằng tuần',
+    periodMonthly: 'Hằng tháng',
+    historyHeader: (storeName) => `Lịch sử đơn hàng · ${storeName}`,
+    historySubtitle:
+      'Kho lưu trữ nội bộ các đơn đã in hóa đơn. Nhấn vào từng dòng để xem chi tiết món và giờ 24h đầy đủ.',
+    refreshHistoryAria: 'Tải lại lịch sử đơn hàng',
+    refreshShortBtn: 'Làm mới',
+    orderCountLabel: (periodLabel) => `Số đơn hàng (${periodLabel})`,
+    totalTxValueLabel: 'Tổng giá trị giao dịch',
+    loadingHistory: 'Đang tải lịch sử đơn hàng...',
+    emptyHistoryTitle: 'Chưa có đơn nào in xong trong kỳ này',
+    emptyHistoryDesc: {
+      p1: 'Các đơn từ mục ',
+      b1: 'Đơn hàng mới',
+      p2: ' sau khi in xong hóa đơn sẽ tự động lưu tại đây.',
+    },
+    viewDetailArrow: 'Xem chi tiết →',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Đã thanh toán',
+    payStatusWaitingOnline: 'Chờ thanh toán',
+    payStatusFailed: 'Thất bại',
+    unpaidPrintBlockedShort: 'Vui lòng chờ thanh toán trực tuyến hoàn tất trước khi in.',
+    unpaidPrintBlockedDesc:
+      'Đơn trực tuyến này đang chờ thanh toán. Chức năng in hóa đơn sẽ mở sau khi xác nhận đã trả tiền.',
+    verifyPaymentBtn: 'Xác nhận đã thanh toán',
+    verifyingPaymentBtn: 'Đang xác minh...',
+    simulateWebhookBtn: 'Mô phỏng Webhook đã trả (Thử)',
+    simulatingWebhookBtn: 'Đang mô phỏng...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Đã xác nhận thanh toán đơn ${receiptNo} và sẵn sàng đóng gói.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Mô phỏng webhook ĐÃ THANH TOÁN thành công cho đơn ${receiptNo}.`,
+  },
+  tl: {
+    disconnectedMsg: 'Nadiskonekta ang koneksyon ng Bluetooth printer.',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: 'Halimbawang Mamimili',
+    sampleProduct: 'Mantika 1L',
+    sampleTitle: 'Halimbawang Resibo ng Tindahan',
+    printerTitle: 'Ikonekta ang Printer ng Kahera',
+    statusLabel: 'Status',
+    connected: 'Nakakonekta',
+    notConnected: 'Hindi Nakakonekta',
+    deviceLabel: 'Device',
+    readyToPrint: (device) => `Handa nang mag-print ng resibo nang direkta sa ${device}.`,
+    btReadyDesc:
+      'Ikonekta ang Bluetooth thermal printer (58mm/80mm) gamit ang Web Bluetooth API, o gumamit ng Browser Print / Receipt Simulation.',
+    btUnsupportedDesc:
+      'Hindi pa sinusuportahan ng browser/device na ito ang direktang Web Bluetooth. Kapag pinindot ang I-print ang Resibo, awtomatikong magbubukas ang Browser Print / Simulation.',
+    previewReceiptBtn: 'Tingnan ang Format ng Resibo',
+    disconnectPrinterBtn: 'Idiskonekta ang Printer',
+    connectingBtn: 'Kumokonekta...',
+    connectPrinterBtn: 'Ikonekta ang Printer',
+    previewModalTitle: 'Preview ng Format ng Resibo sa Kahera',
+    previewModalDesc: 'Browser print / simulation fallback para sa non-Bluetooth device',
+    closePreviewAria: 'Isara ang preview ng resibo',
+    testBrowserPrintBtn: 'Test Print sa Browser',
+    closeBtn: 'Isara',
+    reviewOrderSub: 'Suriin ang Pumasok na Order',
+    historyDetailSub: 'Detalye ng Kasaysayan ng Order',
+    defaultCustomer: 'Mamimili ng Tindahan',
+    closeDetailAria: 'Isara ang detalye ng order',
+    customerNameLabel: 'Pangalan ng Mamimili',
+    phoneLabel: 'Numero ng Telepono',
+    paymentStatusLabel: 'Status ng Pagbabayad',
+    orderTimeLabel: 'Oras ng Pagpasok ng Order (24 Oras)',
+    printedAtLabel: 'Nai-print',
+    itemDetailsTitle: (count) => `Detalye ng mga Gamit (${count} item)`,
+    subtotalLabel: 'Subtotal ng Gamit',
+    serviceFeeLabel: 'Bayad sa Serbisyo ng App',
+    totalTransactionLabel: 'Kabuuang Transaksyon',
+    processingBtn: 'Pinoproseso...',
+    printReceiptBtn: 'I-print ang Resibo',
+    reprintReceiptBtn: 'I-print Muli ang Resibo',
+    reprintBrowserOkMsg: (receiptNo) => `Muling nai-print ang resibong ${receiptNo} sa browser.`,
+    printingBtn: 'Nagpi-print...',
+    fallbackTitle: 'Preview at Fallback Print ng Resibo',
+    fallbackOrderPrefix: 'Order',
+    closeFallbackAria: 'Isara ang modal ng backup print',
+    fallbackInstruction: (customer) => ({
+      before: 'Pumili ng isa sa mga paraan ng pag-print sa ibaba para tapusin ang order ni ',
+      middle: `${customer} at ilipat ito sa `,
+      after: ':',
+    }),
+    historyTitleWord: 'Kasaysayan ng Order',
+    printViaBrowserBtn: 'I-print via Browser',
+    confirmSimBtn: 'Kumpirmahin ang Simulation ng Resibo',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} Ang Order ${receiptNo} ay inilipat sa Kasaysayan ng Order.`,
+    prepPrintErr: 'Nagkaroon ng problema habang inihahanda ang pag-print ng resibo.',
+    browserPrintedMsg: (receiptNo) =>
+      `Nai-print ang resibong ${receiptNo} sa browser at inilipat sa Kasaysayan ng Order.`,
+    simConfirmedMsg: (receiptNo) =>
+      `Nakumpirma ang Order ${receiptNo} (Simulation) at inilipat sa Kasaysayan ng Order.`,
+    incomingOrdersHeader: (storeName) => `Mga Pumasok na Order · ${storeName}`,
+    incomingDesc: {
+      p1: 'Listahan ng mga aktibong order mula sa mga mamimili. Pagkatapos mag-print ng resibo, awtomatikong lilipat sa ',
+      b1: 'Kasaysayan ng Order',
+      p2: '.',
+    },
+    refreshBtn: (count) => `I-reload (${count})`,
+    loadingIncoming: 'Nilo-load ang mga pumasok na order...',
+    emptyIncomingTitle: 'Wala pang pumasok na order sa ngayon',
+    emptyIncomingDesc: {
+      p1: 'Kapag nagsumite ng order ang mamimili gamit ang ',
+      b1: 'Isumite ang Order',
+      p2: ', awtomatiko itong lalabas dito.',
+    },
+    itemsUnit: 'gamit',
+    reviewOrderBtn: 'Suriin ang Order',
+    loadHistoryErr: 'Nabigong i-load ang kasaysayan ng mga order.',
+    periodDaily: 'Araw-araw',
+    periodWeekly: 'Lingguhan',
+    periodMonthly: 'Buwanan',
+    historyHeader: (storeName) => `Kasaysayan ng Order · ${storeName}`,
+    historySubtitle:
+      'Panloob na arkibo ng mga order na nai-print na ang resibo. Pindutin ang linya upang makita ang detalye at kumpletong oras.',
+    refreshHistoryAria: 'I-reload ang kasaysayan ng order',
+    refreshShortBtn: 'I-refresh',
+    orderCountLabel: (periodLabel) => `Bilang ng Order (${periodLabel})`,
+    totalTxValueLabel: 'Kabuuang Halaga ng Transaksyon',
+    loadingHistory: 'Nilo-load ang kasaysayan ng order...',
+    emptyHistoryTitle: 'Wala pang natapos i-print na order sa panahong ito',
+    emptyHistoryDesc: {
+      p1: 'Mga order mula sa tab na ',
+      b1: 'Mga Pumasok na Order',
+      p2: ' na nai-print na ang resibo ay awtomatikong pupunta rito.',
+    },
+    viewDetailArrow: 'Tingnan ang Detalye →',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'Bayad Na',
+    payStatusWaitingOnline: 'Naghihintay ng Bayad',
+    payStatusFailed: 'Nabigo',
+    unpaidPrintBlockedShort: 'Hintaying matapos ang online payment bago mag-print.',
+    unpaidPrintBlockedDesc:
+      'Naghihintay pa ng kumpirmasyon ng bayad ang online order na ito bago mabuksan ang pag-print ng resibo.',
+    verifyPaymentBtn: 'Kumpirmahin na Bayad Na',
+    verifyingPaymentBtn: 'Bineberipika...',
+    simulateWebhookBtn: 'I-simulate ang Paid Webhook (Test)',
+    simulatingWebhookBtn: 'Sinisimulate...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `Nakumpirma ang bayad ng order ${receiptNo} at handa nang ibalot.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `Matagumpay ang test webhook na BAYAD NA para sa order ${receiptNo}.`,
+  },
+  ko: {
+    disconnectedMsg: '블루투스 프린터 연결이 해제되었습니다.',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: '샘플 고객',
+    sampleProduct: '식용유 1L',
+    sampleTitle: '매장 영수증 샘플',
+    printerTitle: '카운터 프린터 연결',
+    statusLabel: '상태',
+    connected: '연결됨',
+    notConnected: '연결 안 됨',
+    deviceLabel: '기기',
+    readyToPrint: (device) => `${device}(으)로 바로 영수증을 인쇄할 준비가 되었습니다.`,
+    btReadyDesc:
+      'Web Bluetooth API로 블루투스 열전사 프린터(58mm/80mm)를 연결하거나 브라우저 인쇄 / 영수증 시뮬레이션을 사용하세요.',
+    btUnsupportedDesc:
+      '이 브라우저/기기는 직접 Web Bluetooth를 지원하지 않습니다. 영수증 인쇄를 누르면 자동으로 브라우저 인쇄 / 시뮬레이션 창이 열립니다.',
+    previewReceiptBtn: '영수증 양식 미리보기',
+    disconnectPrinterBtn: '프린터 연결 해제',
+    connectingBtn: '연결 중...',
+    connectPrinterBtn: '프린터 연결',
+    previewModalTitle: '카운터 영수증 양식 미리보기',
+    previewModalDesc: '블루투스 미지원 기기용 브라우저 인쇄 / 시뮬레이션 대체 방식',
+    closePreviewAria: '영수증 미리보기 닫기',
+    testBrowserPrintBtn: '브라우저 테스트 인쇄',
+    closeBtn: '닫기',
+    reviewOrderSub: '신규 주문 검토',
+    historyDetailSub: '주문 내역 상세',
+    defaultCustomer: '매장 고객',
+    closeDetailAria: '주문 상세 닫기',
+    customerNameLabel: '고객 성함',
+    phoneLabel: '연락처',
+    paymentStatusLabel: '결제 상태',
+    orderTimeLabel: '주문 접수 시간 (24시간)',
+    printedAtLabel: '인쇄 일시',
+    itemDetailsTitle: (count) => `상품 상세 (${count}개 품목)`,
+    subtotalLabel: '상품 소계',
+    serviceFeeLabel: '앱 서비스 수수료',
+    totalTransactionLabel: '총 결제 금액',
+    processingBtn: '처리 중...',
+    printReceiptBtn: '영수증 인쇄',
+    reprintReceiptBtn: '영수증 재인쇄',
+    reprintBrowserOkMsg: (receiptNo) => `영수증 ${receiptNo}을(를) 브라우저로 재인쇄했습니다.`,
+    printingBtn: '인쇄 중...',
+    fallbackTitle: '영수증 미리보기 및 대체 인쇄',
+    fallbackOrderPrefix: '주문',
+    closeFallbackAria: '대체 인쇄 창 닫기',
+    fallbackInstruction: (customer) => ({
+      before: '아래 인쇄 방법 중 하나를 선택하여 ',
+      middle: `${customer} 고객님의 주문을 완료하고 `,
+      after: '(으)로 이동하세요:',
+    }),
+    historyTitleWord: '주문 내역',
+    printViaBrowserBtn: '브라우저로 인쇄',
+    confirmSimBtn: '영수증 시뮬레이션 확인',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} 주문 ${receiptNo}이(가) 주문 내역으로 이동되었습니다.`,
+    prepPrintErr: '영수증 인쇄를 준비하는 중 문제가 발생했습니다.',
+    browserPrintedMsg: (receiptNo) =>
+      `영수증 ${receiptNo}이(가) 브라우저로 인쇄되어 주문 내역으로 이동되었습니다.`,
+    simConfirmedMsg: (receiptNo) =>
+      `주문 ${receiptNo}이(가) 확인되어(시뮬레이션) 주문 내역으로 이동되었습니다.`,
+    incomingOrdersHeader: (storeName) => `접수된 주문 · ${storeName}`,
+    incomingDesc: {
+      p1: '이 매장의 활성 고객 주문 목록입니다. 영수증 인쇄가 완료되면 주문은 자동으로 ',
+      b1: '주문 내역',
+      p2: '(으)로 이동합니다.',
+    },
+    refreshBtn: (count) => `새로고침 (${count})`,
+    loadingIncoming: '접수된 주문 목록 불러오는 중...',
+    emptyIncomingTitle: '현재 접수된 주문이 없습니다',
+    emptyIncomingDesc: {
+      p1: '고객이 ',
+      b1: '주문 접수하기',
+      p2: ' 버튼을 통해 주문을 보내면 자동으로 여기에 표시됩니다.',
+    },
+    itemsUnit: '개',
+    reviewOrderBtn: '주문 확인',
+    loadHistoryErr: '주문 내역 기록을 불러오지 못했습니다.',
+    periodDaily: '일간',
+    periodWeekly: '주간',
+    periodMonthly: '월간',
+    historyHeader: (storeName) => `주문 내역 · ${storeName}`,
+    historySubtitle:
+      '영수증 인쇄가 완료된 내부 주문 보관함입니다. 행을 클릭하여 상세 품목과 24시간 접수 시각을 확인하세요.',
+    refreshHistoryAria: '주문 내역 새로고침',
+    refreshShortBtn: '새로고침',
+    orderCountLabel: (periodLabel) => `주문 건수 (${periodLabel})`,
+    totalTxValueLabel: '총 거래 금액',
+    loadingHistory: '주문 내역 불러오는 중...',
+    emptyHistoryTitle: '해당 기간에 인쇄 완료된 주문이 없습니다',
+    emptyHistoryDesc: {
+      p1: '',
+      b1: '접수된 주문',
+      p2: ' 탭에서 영수증 인쇄를 마친 주문은 자동으로 이 보관함에 저장됩니다.',
+    },
+    viewDetailArrow: '상세 보기 →',
+    payStatusCash: 'Cash',
+    payStatusPaid: '결제 완료',
+    payStatusWaitingOnline: '결제 대기 중',
+    payStatusFailed: '실패',
+    unpaidPrintBlockedShort: '온라인 결제가 완료된 후 영수증을 인쇄해 주세요.',
+    unpaidPrintBlockedDesc:
+      '이 온라인 주문은 아직 결제 대기 중입니다. 결제가 확인되면 영수증 인쇄가 활성화됩니다.',
+    verifyPaymentBtn: '결제 완료 확인',
+    verifyingPaymentBtn: '확인 중...',
+    simulateWebhookBtn: '결제 완료 웹훅 시뮬레이션 (테스트)',
+    simulatingWebhookBtn: '시뮬레이션 중...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `주문 ${receiptNo}의 결제가 확인되었으며 포장 준비가 완료되었습니다.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `주문 ${receiptNo}의 테스트 결제 웹훅이 성공했습니다.`,
+  },
+  ja: {
+    disconnectedMsg: 'Bluetoothプリンターの接続を切断しました。',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: 'サンプルお客様',
+    sampleProduct: '食用油 1L',
+    sampleTitle: '店舗レシートサンプル',
+    printerTitle: 'レジプリンター接続',
+    statusLabel: 'ステータス',
+    connected: '接続済み',
+    notConnected: '未接続',
+    deviceLabel: 'デバイス',
+    readyToPrint: (device) => `${device} へ直接レシートを印刷できます。`,
+    btReadyDesc:
+      'Web Bluetooth API でBluetoothサーマルプリンター（58mm/80mm）を接続するか、ブラウザ印刷／レシートシミュレーションをご利用ください。',
+    btUnsupportedDesc:
+      'このブラウザ／端末は直接の Web Bluetooth に未対応です。レシート印刷を押すと自動的にブラウザ印刷・プレビュー画面が開きます。',
+    previewReceiptBtn: 'レシート形式をプレビュー',
+    disconnectPrinterBtn: 'プリンター切断',
+    connectingBtn: '接続中...',
+    connectPrinterBtn: 'プリンター接続',
+    previewModalTitle: 'レジレシート形式プレビュー',
+    previewModalDesc: 'Bluetooth非対応端末向けのブラウザ印刷／シミュレーション代替',
+    closePreviewAria: 'レシートプレビューを閉じる',
+    testBrowserPrintBtn: 'ブラウザでテスト印刷',
+    closeBtn: '閉じる',
+    reviewOrderSub: '受信注文の確認',
+    historyDetailSub: '注文履歴の詳細',
+    defaultCustomer: '店舗のお客様',
+    closeDetailAria: '注文詳細を閉じる',
+    customerNameLabel: 'お客様名',
+    phoneLabel: '電話番号',
+    paymentStatusLabel: 'お支払い状況',
+    orderTimeLabel: '注文受信時刻（24時間）',
+    printedAtLabel: '印刷日時',
+    itemDetailsTitle: (count) => `商品内訳（${count}点）`,
+    subtotalLabel: '商品小計',
+    serviceFeeLabel: 'アプリサービス料',
+    totalTransactionLabel: '取引合計',
+    processingBtn: '処理中...',
+    printReceiptBtn: 'レシート印刷',
+    reprintReceiptBtn: 'レシート再印刷',
+    reprintBrowserOkMsg: (receiptNo) => `レシート ${receiptNo} をブラウザで再印刷しました。`,
+    printingBtn: '印刷中...',
+    fallbackTitle: 'レシートプレビュー＆代替印刷',
+    fallbackOrderPrefix: '注文',
+    closeFallbackAria: '代替印刷モーダルを閉じる',
+    fallbackInstruction: (customer) => ({
+      before: '以下の印刷方法のいずれかを選んで、',
+      middle: `${customer} 様のご注文を完了し、`,
+      after: 'へ移動してください:',
+    }),
+    historyTitleWord: '注文履歴',
+    printViaBrowserBtn: 'ブラウザで印刷',
+    confirmSimBtn: 'レシートシミュレーション確定',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} 注文 ${receiptNo} を注文履歴へ移動しました。`,
+    prepPrintErr: 'レシート印刷の準備中に問題が発生しました。',
+    browserPrintedMsg: (receiptNo) =>
+      `レシート ${receiptNo} をブラウザ印刷し、注文履歴へ移動しました。`,
+    simConfirmedMsg: (receiptNo) =>
+      `注文 ${receiptNo} を確定（シミュレーション）し、注文履歴へ移動しました。`,
+    incomingOrdersHeader: (storeName) => `新規注文 · ${storeName}`,
+    incomingDesc: {
+      p1: '当店舗のお客様からの有効な注文一覧です。レシート印刷が完了すると、注文は自動的に ',
+      b1: '注文履歴',
+      p2: ' へ移動します。',
+    },
+    refreshBtn: (count) => `再読み込み (${count})`,
+    loadingIncoming: '新規注文を読み込み中...',
+    emptyIncomingTitle: '現在、新規注文はありません',
+    emptyIncomingDesc: {
+      p1: 'お客様が ',
+      b1: '注文を送信',
+      p2: ' ボタンから注文すると、自動的にここへ表示されます。',
+    },
+    itemsUnit: '点',
+    reviewOrderBtn: '注文を確認',
+    loadHistoryErr: '注文履歴アーカイブの読み込みに失敗しました。',
+    periodDaily: '日次',
+    periodWeekly: '週次',
+    periodMonthly: '月次',
+    historyHeader: (storeName) => `注文履歴 · ${storeName}`,
+    historySubtitle:
+      'レシート印刷済みの社内注文アーカイブです。各行をクリックして商品詳細と24時間時刻を確認できます。',
+    refreshHistoryAria: '注文履歴を更新',
+    refreshShortBtn: '更新',
+    orderCountLabel: (periodLabel) => `注文件数（${periodLabel}）`,
+    totalTxValueLabel: '合計取引金額',
+    loadingHistory: '注文履歴を読み込み中...',
+    emptyHistoryTitle: 'この期間に印刷済みの注文はまだありません',
+    emptyHistoryDesc: {
+      p1: '',
+      b1: '新規注文',
+      p2: ' タブでレシート印刷が完了した注文は自動的にここへ保存されます。',
+    },
+    viewDetailArrow: '詳細を見る →',
+    payStatusCash: 'Cash',
+    payStatusPaid: '支払い済み',
+    payStatusWaitingOnline: '支払い待ち',
+    payStatusFailed: '失敗',
+    unpaidPrintBlockedShort: '印刷する前にオンライン決済の完了をお待ちください。',
+    unpaidPrintBlockedDesc:
+      'このオンライン注文はまだ支払い待ちです。支払いが確認されるとレシート印刷が可能になります。',
+    verifyPaymentBtn: '支払い済みに確定',
+    verifyingPaymentBtn: '確認中...',
+    simulateWebhookBtn: '支払い済みWebhookテスト',
+    simulatingWebhookBtn: '実行中...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `注文 ${receiptNo} のお支払いが確認され、梱包準備完了です。`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `注文 ${receiptNo} の支払い済みテストWebhookが成功しました。`,
+  },
+  ar: {
+    disconnectedMsg: 'تم قطع اتصال طابعة البلوتوث.',
+    sampleStoreName: 'Duluin',
+    sampleCustomer: 'عميل تجريبي',
+    sampleProduct: 'زيت طهي 1 لتر',
+    sampleTitle: 'نموذج إيصال المتجر',
+    printerTitle: 'توصيل طابعة الصندوق',
+    statusLabel: 'الحالة',
+    connected: 'متصلة',
+    notConnected: 'غير متصلة',
+    deviceLabel: 'الجهاز',
+    readyToPrint: (device) => `جاهزة لطباعة الإيصالات مباشرة إلى ${device}.`,
+    btReadyDesc:
+      'وصّل طابعة بلوتوث حرارية (58mm/80mm) عبر Web Bluetooth API، أو استخدم بديل الطباعة عبر المتصفح / محاكاة الإيصال.',
+    btUnsupportedDesc:
+      'هذا المتصفح/الجهاز لا يدعم Web Bluetooth المباشر بعد. عند الضغط على طباعة الإيصال ستفتح معاينة وطباعة المتصفح تلقائيًا.',
+    previewReceiptBtn: 'معاينة شكل الإيصال',
+    disconnectPrinterBtn: 'فصل الطابعة',
+    connectingBtn: 'جارٍ التوصيل...',
+    connectPrinterBtn: 'توصيل الطابعة',
+    previewModalTitle: 'معاينة تنسيق إيصال الصندوق',
+    previewModalDesc: 'بديل الطباعة عبر المتصفح / المحاكاة للأجهزة غير الداعمة للبلوتوث',
+    closePreviewAria: 'إغلاق معاينة الإيصال',
+    testBrowserPrintBtn: 'اختبار طباعة المتصفح',
+    closeBtn: 'إغلاق',
+    reviewOrderSub: 'مراجعة الطلب الوارد',
+    historyDetailSub: 'تفاصيل سجل الطلبات',
+    defaultCustomer: 'عميل المتجر',
+    closeDetailAria: 'إغلاق تفاصيل الطلب',
+    customerNameLabel: 'اسم العميل',
+    phoneLabel: 'رقم الهاتف',
+    paymentStatusLabel: 'حالة الدفع',
+    orderTimeLabel: 'وقت وصول الطلب (24 ساعة)',
+    printedAtLabel: 'طُبع في',
+    itemDetailsTitle: (count) => `تفاصيل الأصناف (${count} أصناف)`,
+    subtotalLabel: 'المجموع الفرعي للأصناف',
+    serviceFeeLabel: 'رسوم خدمة التطبيق',
+    totalTransactionLabel: 'إجمالي المعاملة',
+    processingBtn: 'جارٍ المعالجة...',
+    printReceiptBtn: 'طباعة الإيصال',
+    reprintReceiptBtn: 'إعادة طباعة الإيصال',
+    reprintBrowserOkMsg: (receiptNo) => `تمت إعادة طباعة الإيصال ${receiptNo} عبر المتصفح.`,
+    printingBtn: 'جارٍ الطباعة...',
+    fallbackTitle: 'معاينة والطباعة البديلة للإيصال',
+    fallbackOrderPrefix: 'طلب',
+    closeFallbackAria: 'إغلاق نافذة الطباعة البديلة',
+    fallbackInstruction: (customer) => ({
+      before: 'اختر إحدى طرق الطباعة أدناه لإتمام طلب ',
+      middle: `${customer} ونقله إلى `,
+      after: ':',
+    }),
+    historyTitleWord: 'سجل الطلبات',
+    printViaBrowserBtn: 'الطباعة عبر المتصفح',
+    confirmSimBtn: 'تأكيد محاكاة الإيصال',
+    movedToHistoryMsg: (base, receiptNo) =>
+      `${base} تم نقل الطلب ${receiptNo} إلى سجل الطلبات.`,
+    prepPrintErr: 'حدثت مشكلة أثناء تجهيز طباعة الإيصال.',
+    browserPrintedMsg: (receiptNo) =>
+      `تمت طباعة الإيصال ${receiptNo} عبر المتصفح ونقله إلى سجل الطلبات.`,
+    simConfirmedMsg: (receiptNo) =>
+      `تم تأكيد الطلب ${receiptNo} (محاكاة الإيصال) ونقله إلى سجل الطلبات.`,
+    incomingOrdersHeader: (storeName) => `الطلبات الواردة · ${storeName}`,
+    incomingDesc: {
+      p1: 'قائمة الطلبات النشطة من عملاء هذا المتجر. بعد إتمام طباعة الإيصال، ينتقل الطلب تلقائيًا إلى ',
+      b1: 'سجل الطلبات',
+      p2: '.',
+    },
+    refreshBtn: (count) => `تحديث (${count})`,
+    loadingIncoming: 'جارٍ تحميل الطلبات الواردة...',
+    emptyIncomingTitle: 'لا توجد طلبات واردة حاليًا',
+    emptyIncomingDesc: {
+      p1: 'عندما يرسل العميل طلبًا عبر زر ',
+      b1: 'إرسال الطلب',
+      p2: '، سيظهر هنا تلقائيًا.',
+    },
+    itemsUnit: 'أصناف',
+    reviewOrderBtn: 'مراجعة الطلب',
+    loadHistoryErr: 'فشل تحميل أرشيف سجل الطلبات.',
+    periodDaily: 'يومي',
+    periodWeekly: 'أسبوعي',
+    periodMonthly: 'شهري',
+    historyHeader: (storeName) => `سجل الطلبات · ${storeName}`,
+    historySubtitle:
+      'أرشيف داخلي للطلبات التي تم طباعة إيصالاتها. اضغط على أي صف لعرض تفاصيل الأصناف والتوقيت بنظام 24 ساعة.',
+    refreshHistoryAria: 'تحديث سجل الطلبات',
+    refreshShortBtn: 'تحديث',
+    orderCountLabel: (periodLabel) => `عدد الطلبات (${periodLabel})`,
+    totalTxValueLabel: 'إجمالي قيمة المعاملات',
+    loadingHistory: 'جارٍ تحميل سجل الطلبات...',
+    emptyHistoryTitle: 'لا توجد طلبات مطبوعة في هذه الفترة بعد',
+    emptyHistoryDesc: {
+      p1: 'الطلبات من تبويب ',
+      b1: 'الطلبات الواردة',
+      p2: ' التي تمت طباعة إيصالاتها تنتقل تلقائيًا إلى هذا الأرشيف.',
+    },
+    viewDetailArrow: 'عرض التفاصيل ←',
+    payStatusCash: 'Cash',
+    payStatusPaid: 'مدفوع',
+    payStatusWaitingOnline: 'بانتظار الدفع',
+    payStatusFailed: 'فشل',
+    unpaidPrintBlockedShort: 'انتظر إتمام الدفع الإلكتروني قبل الطباعة.',
+    unpaidPrintBlockedDesc:
+      'هذا الطلب الإلكتروني ما زال بانتظار الدفع. تتفعّل الطباعة فور تأكيد الدفع.',
+    verifyPaymentBtn: 'تأكيد أنه مدفوع',
+    verifyingPaymentBtn: 'جارٍ التحقق...',
+    simulateWebhookBtn: 'محاكاة Webhook مدفوع (اختبار)',
+    simulatingWebhookBtn: 'جارٍ المحاكاة...',
+    verifyPaymentOkMsg: (receiptNo) =>
+      `تم تأكيد دفع الطلب ${receiptNo} وهو جاهز للتجهيز.`,
+    simulateWebhookOkMsg: (receiptNo) =>
+      `نجحت محاكاة إشعار الدفع للطلب ${receiptNo}.`,
+  },
   pt: {
     disconnectedMsg: 'Ligação à impressora Bluetooth terminada.',
     sampleStoreName: 'Duluin',
@@ -493,6 +1174,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: 'Total da Transação',
     processingBtn: 'A processar...',
     printReceiptBtn: 'Imprimir Recibo',
+    reprintReceiptBtn: 'Reimprimir Recibo',
+    reprintBrowserOkMsg: (receiptNo) => `Recibo ${receiptNo} reimpresso no navegador.`,
     printingBtn: 'A imprimir...',
     fallbackTitle: 'Pré-visualização e Impressão Alternativa',
     fallbackOrderPrefix: 'Pedido',
@@ -547,9 +1230,9 @@ const ORDERS_COPY: Record<
       p2: ' com recibo impresso passam automaticamente para este arquivo.',
     },
     viewDetailArrow: 'Ver Detalhes →',
-    payStatusCash: 'Cash',
-    payStatusPaid: 'Sudah Dibayar',
-    payStatusWaitingOnline: 'Menunggu Pembayaran',
+    payStatusCash: 'Dinheiro',
+    payStatusPaid: 'Pago',
+    payStatusWaitingOnline: 'Aguardando Pagamento',
     payStatusFailed: 'Falhou',
     unpaidPrintBlockedShort: 'Aguarde pagamento online antes de imprimir.',
     unpaidPrintBlockedDesc:
@@ -601,6 +1284,8 @@ const ORDERS_COPY: Record<
     totalTransactionLabel: 'Jumlah Transaksi',
     processingBtn: 'Memproses...',
     printReceiptBtn: 'Cetak Resit',
+    reprintReceiptBtn: 'Cetak Semula Resit',
+    reprintBrowserOkMsg: (receiptNo) => `Resit ${receiptNo} dicetak semula melalui pelayar.`,
     printingBtn: 'Mencetak...',
     fallbackTitle: 'Pratonton & Cetak Resit Sandaran',
     fallbackOrderPrefix: 'Pesanan',
@@ -723,38 +1408,334 @@ function getOrderPaymentMeta(
   };
 }
 
-function getOrderPrepMeta(order: SalesOrderRecord): {
+interface OrdersPrepCopy {
+  readyCashierWithSprinter: (name: string) => string;
+  readyCashierPriority: string;
+  preparingBy: (name: string) => string;
+  doneWithSprinter: (name: string) => string;
+  donePrintedCashier: string;
+  waitingSprinterClaim: string;
+  notClaimedYet: string;
+  defaultSprinter: string;
+  sprinterPrepStatusLabel: string;
+  emptyItemsShort: (count: number) => string;
+  emptyItemsZero: (count: number) => string;
+  itemEmptyBadge: string;
+  itemAvailableBadge: string;
+  itemEmptyParen: string;
+  orderNumberPrefix: string;
+  timeSuffix: string;
+  moreItemsCount: (count: number) => string;
+  subtotalShort: string;
+  totalShort: string;
+  receiptTitle: (receiptNo: string) => string;
+  printerBrowserLabel: string;
+  printerSimLabel: string;
+}
+
+const ORDERS_PREP_COPY: Record<AppLanguage, OrdersPrepCopy> = {
+  id: {
+    readyCashierWithSprinter: (n) => `Siap Diambil Kasir · ${n}`,
+    readyCashierPriority: 'Siap Diambil Kasir (Jalur Prioritas)',
+    preparingBy: (n) => `Sedang disiapkan oleh ${n}`,
+    doneWithSprinter: (n) => `Selesai · Disiapkan ${n}`,
+    donePrintedCashier: 'Selesai Dicetak Kasir',
+    waitingSprinterClaim: 'Menunggu Sprinter mengambil pesanan',
+    notClaimedYet: 'Belum diambil',
+    defaultSprinter: 'Sprinter Toko',
+    sprinterPrepStatusLabel: 'Status Penyiapan Sprinter',
+    emptyItemsShort: (c) => ` · ${c} barang kosong`,
+    emptyItemsZero: (c) => ` · ${c} barang kosong (Rp 0)`,
+    itemEmptyBadge: '· Barang Kosong',
+    itemAvailableBadge: '· Tersedia',
+    itemEmptyParen: '(KOSONG)',
+    orderNumberPrefix: 'Order #',
+    timeSuffix: ' WIB',
+    moreItemsCount: (c) => `, +${c} item`,
+    subtotalShort: 'Subtotal',
+    totalShort: 'Total',
+    receiptTitle: (r) => `Struk ${r}`,
+    printerBrowserLabel: 'Cetak Browser',
+    printerSimLabel: 'Simulasi Struk Digital',
+  },
+  en: {
+    readyCashierWithSprinter: (n) => `Ready at Cashier · ${n}`,
+    readyCashierPriority: 'Ready at Cashier (Priority Lane)',
+    preparingBy: (n) => `Being prepared by ${n}`,
+    doneWithSprinter: (n) => `Completed · Prepared by ${n}`,
+    donePrintedCashier: 'Printed by Cashier',
+    waitingSprinterClaim: 'Waiting for Sprinter to claim order',
+    notClaimedYet: 'Not claimed yet',
+    defaultSprinter: 'Store Sprinter',
+    sprinterPrepStatusLabel: 'Sprinter Preparation Status',
+    emptyItemsShort: (c) => ` · ${c} out of stock`,
+    emptyItemsZero: (c) => ` · ${c} out of stock (Rp 0)`,
+    itemEmptyBadge: '· Out of Stock',
+    itemAvailableBadge: '· Available',
+    itemEmptyParen: '(EMPTY)',
+    orderNumberPrefix: 'Order #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} more`,
+    subtotalShort: 'Subtotal',
+    totalShort: 'Total',
+    receiptTitle: (r) => `Receipt ${r}`,
+    printerBrowserLabel: 'Browser Print',
+    printerSimLabel: 'Digital Receipt Simulation',
+  },
+  de: {
+    readyCashierWithSprinter: (n) => `Abholbereit an Kasse · ${n}`,
+    readyCashierPriority: 'Abholbereit an Kasse (Prioritätsspur)',
+    preparingBy: (n) => `Wird vorbereitet von ${n}`,
+    doneWithSprinter: (n) => `Fertig · Vorbereitet von ${n}`,
+    donePrintedCashier: 'An Kasse gedruckt',
+    waitingSprinterClaim: 'Wartet auf Übernahme durch Sprinter',
+    notClaimedYet: 'Noch nicht übernommen',
+    defaultSprinter: 'Markt-Sprinter',
+    sprinterPrepStatusLabel: 'Sprinter-Vorbereitungsstatus',
+    emptyItemsShort: (c) => ` · ${c} nicht vorrätig`,
+    emptyItemsZero: (c) => ` · ${c} nicht vorrätig (Rp 0)`,
+    itemEmptyBadge: '· Nicht vorrätig',
+    itemAvailableBadge: '· Verfügbar',
+    itemEmptyParen: '(LEER)',
+    orderNumberPrefix: 'Bestellung #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} weitere`,
+    subtotalShort: 'Zwischensumme',
+    totalShort: 'Gesamt',
+    receiptTitle: (r) => `Bon ${r}`,
+    printerBrowserLabel: 'Browser-Druck',
+    printerSimLabel: 'Digitale Bon-Simulation',
+  },
+  vi: {
+    readyCashierWithSprinter: (n) => `Sẵn sàng tại thu ngân · ${n}`,
+    readyCashierPriority: 'Sẵn sàng tại thu ngân (Làn ưu tiên)',
+    preparingBy: (n) => `Đang được chuẩn bị bởi ${n}`,
+    doneWithSprinter: (n) => `Hoàn tất · Chuẩn bị bởi ${n}`,
+    donePrintedCashier: 'Thu ngân đã in',
+    waitingSprinterClaim: 'Đang chờ Sprinter nhận đơn',
+    notClaimedYet: 'Chưa nhận',
+    defaultSprinter: 'Sprinter Cửa hàng',
+    sprinterPrepStatusLabel: 'Trạng thái chuẩn bị Sprinter',
+    emptyItemsShort: (c) => ` · ${c} hết hàng`,
+    emptyItemsZero: (c) => ` · ${c} hết hàng (Rp 0)`,
+    itemEmptyBadge: '· Hết hàng',
+    itemAvailableBadge: '· Có sẵn',
+    itemEmptyParen: '(HẾT)',
+    orderNumberPrefix: 'Đơn #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} món`,
+    subtotalShort: 'Tạm tính',
+    totalShort: 'Tổng cộng',
+    receiptTitle: (r) => `Hóa đơn ${r}`,
+    printerBrowserLabel: 'In qua trình duyệt',
+    printerSimLabel: 'Mô phỏng hóa đơn điện tử',
+  },
+  tl: {
+    readyCashierWithSprinter: (n) => `Handa na sa Kahera · ${n}`,
+    readyCashierPriority: 'Handa na sa Kahera (Priority Lane)',
+    preparingBy: (n) => `Inihahanda ni ${n}`,
+    doneWithSprinter: (n) => `Tapos na · Inihanda ni ${n}`,
+    donePrintedCashier: 'Na-print ng Kahera',
+    waitingSprinterClaim: 'Naghihintay ng Sprinter na kukuha ng order',
+    notClaimedYet: 'Hindi pa kinukuha',
+    defaultSprinter: 'Sprinter ng Tindahan',
+    sprinterPrepStatusLabel: 'Katayuan ng Paghahanda ng Sprinter',
+    emptyItemsShort: (c) => ` · ${c} walang stock`,
+    emptyItemsZero: (c) => ` · ${c} walang stock (Rp 0)`,
+    itemEmptyBadge: '· Walang Stock',
+    itemAvailableBadge: '· Available',
+    itemEmptyParen: '(UBOS)',
+    orderNumberPrefix: 'Order #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} pa`,
+    subtotalShort: 'Subtotal',
+    totalShort: 'Kabuuan',
+    receiptTitle: (r) => `Resibo ${r}`,
+    printerBrowserLabel: 'Browser Print',
+    printerSimLabel: 'Digital Receipt Simulation',
+  },
+  ko: {
+    readyCashierWithSprinter: (n) => `계산대 준비 완료 · ${n}`,
+    readyCashierPriority: '계산대 준비 완료 (우선 레인)',
+    preparingBy: (n) => `${n}님이 준비 중`,
+    doneWithSprinter: (n) => `완료 · ${n} 준비`,
+    donePrintedCashier: '계산대 출력 완료',
+    waitingSprinterClaim: '스프린터 수락 대기 중',
+    notClaimedYet: '미배정',
+    defaultSprinter: '매장 스프린터',
+    sprinterPrepStatusLabel: '스프린터 준비 상태',
+    emptyItemsShort: (c) => ` · 품절 ${c}건`,
+    emptyItemsZero: (c) => ` · 품절 ${c}건 (Rp 0)`,
+    itemEmptyBadge: '· 품절',
+    itemAvailableBadge: '· 있음',
+    itemEmptyParen: '(품절)',
+    orderNumberPrefix: '주문 #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, 외 ${c}건`,
+    subtotalShort: '소계',
+    totalShort: '합계',
+    receiptTitle: (r) => `영수증 ${r}`,
+    printerBrowserLabel: '브라우저 인쇄',
+    printerSimLabel: '디지털 영수증 시뮬레이션',
+  },
+  ja: {
+    readyCashierWithSprinter: (n) => `レジ受取可能 · ${n}`,
+    readyCashierPriority: 'レジ受取可能（優先レーン）',
+    preparingBy: (n) => `${n} が準備中`,
+    doneWithSprinter: (n) => `完了 · ${n} 準備`,
+    donePrintedCashier: 'レジ印刷完了',
+    waitingSprinterClaim: 'スプリンターの引き受け待ち',
+    notClaimedYet: '未引き受け',
+    defaultSprinter: '店舗スプリンター',
+    sprinterPrepStatusLabel: 'スプリンター準備状況',
+    emptyItemsShort: (c) => ` · 欠品 ${c}点`,
+    emptyItemsZero: (c) => ` · 欠品 ${c}点 (Rp 0)`,
+    itemEmptyBadge: '· 在庫切れ',
+    itemAvailableBadge: '· 在庫あり',
+    itemEmptyParen: '(欠品)',
+    orderNumberPrefix: '注文 #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `、他 ${c}点`,
+    subtotalShort: '小計',
+    totalShort: '合計',
+    receiptTitle: (r) => `レシート ${r}`,
+    printerBrowserLabel: 'ブラウザ印刷',
+    printerSimLabel: 'デジタルレシート',
+  },
+  ar: {
+    readyCashierWithSprinter: (n) => `جاهز عند الكاشير · ${n}`,
+    readyCashierPriority: 'جاهز عند الكاشير (المسار السريع)',
+    preparingBy: (n) => `قيد التجهيز بواسطة ${n}`,
+    doneWithSprinter: (n) => `مكتمل · جهّزه ${n}`,
+    donePrintedCashier: 'تمت الطباعة عند الكاشير',
+    waitingSprinterClaim: 'بانتظار استلام المُجهز للطلب',
+    notClaimedYet: 'لم يُستلم بعد',
+    defaultSprinter: 'مُجهز المتجر',
+    sprinterPrepStatusLabel: 'حالة تجهيز المُجهز',
+    emptyItemsShort: (c) => ` · ${c} غير متوفر`,
+    emptyItemsZero: (c) => ` · ${c} غير متوفر (Rp 0)`,
+    itemEmptyBadge: '· غير متوفر',
+    itemAvailableBadge: '· متوفر',
+    itemEmptyParen: '(ناقص)',
+    orderNumberPrefix: 'طلب #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `، +${c} أصناف`,
+    subtotalShort: 'المجموع الفرعي',
+    totalShort: 'الإجمالي',
+    receiptTitle: (r) => `إيصال ${r}`,
+    printerBrowserLabel: 'طباعة المتصفح',
+    printerSimLabel: 'محاكاة الإيصال الرقمي',
+  },
+  zh: {
+    readyCashierWithSprinter: (n) => `收银台待取 · ${n}`,
+    readyCashierPriority: '收银台待取（优先通道）',
+    preparingBy: (n) => `正由 ${n} 拣货准备`,
+    doneWithSprinter: (n) => `已完成 · 由 ${n} 备货`,
+    donePrintedCashier: '收银台已打印小票',
+    waitingSprinterClaim: '等待拣货员接单',
+    notClaimedYet: '暂未接单',
+    defaultSprinter: '门店拣货员',
+    sprinterPrepStatusLabel: '拣货员备货状态',
+    emptyItemsShort: (c) => ` · ${c} 件缺货`,
+    emptyItemsZero: (c) => ` · ${c} 件缺货 (Rp 0)`,
+    itemEmptyBadge: '· 缺货',
+    itemAvailableBadge: '· 有货',
+    itemEmptyParen: '(缺货)',
+    orderNumberPrefix: '订单 #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `，另有 ${c} 项`,
+    subtotalShort: '小计',
+    totalShort: '总计',
+    receiptTitle: (r) => `小票 ${r}`,
+    printerBrowserLabel: '浏览器打印',
+    printerSimLabel: '电子小票模拟',
+  },
+  pt: {
+    readyCashierWithSprinter: (n) => `Pronto no Caixa · ${n}`,
+    readyCashierPriority: 'Pronto no Caixa (Fila Prioritária)',
+    preparingBy: (n) => `Sendo separado por ${n}`,
+    doneWithSprinter: (n) => `Concluído · Separado por ${n}`,
+    donePrintedCashier: 'Impresso no Caixa',
+    waitingSprinterClaim: 'Aguardando Sprinter assumir o pedido',
+    notClaimedYet: 'Ainda não assumido',
+    defaultSprinter: 'Sprinter da Loja',
+    sprinterPrepStatusLabel: 'Status da Separação (Sprinter)',
+    emptyItemsShort: (c) => ` · ${c} em falta`,
+    emptyItemsZero: (c) => ` · ${c} em falta (Rp 0)`,
+    itemEmptyBadge: '· Sem Estoque',
+    itemAvailableBadge: '· Disponível',
+    itemEmptyParen: '(FALTA)',
+    orderNumberPrefix: 'Pedido #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} itens`,
+    subtotalShort: 'Subtotal',
+    totalShort: 'Total',
+    receiptTitle: (r) => `Recibo ${r}`,
+    printerBrowserLabel: 'Impressão no Navegador',
+    printerSimLabel: 'Simulação de Recibo Digital',
+  },
+  ms: {
+    readyCashierWithSprinter: (n) => `Sedia di Kaunter · ${n}`,
+    readyCashierPriority: 'Sedia di Kaunter (Laluan Keutamaan)',
+    preparingBy: (n) => `Sedang disiapkan oleh ${n}`,
+    doneWithSprinter: (n) => `Selesai · Disiapkan ${n}`,
+    donePrintedCashier: 'Selesai Dicetak Juruwang',
+    waitingSprinterClaim: 'Menunggu Sprinter mengambil pesanan',
+    notClaimedYet: 'Belum diambil',
+    defaultSprinter: 'Sprinter Kedai',
+    sprinterPrepStatusLabel: 'Status Penyediaan Sprinter',
+    emptyItemsShort: (c) => ` · ${c} barang kosong`,
+    emptyItemsZero: (c) => ` · ${c} barang kosong (Rp 0)`,
+    itemEmptyBadge: '· Stok Habis',
+    itemAvailableBadge: '· Tersedia',
+    itemEmptyParen: '(KOSONG)',
+    orderNumberPrefix: 'Pesanan #',
+    timeSuffix: '',
+    moreItemsCount: (c) => `, +${c} lagi`,
+    subtotalShort: 'Subjumlah',
+    totalShort: 'Jumlah',
+    receiptTitle: (r) => `Resit ${r}`,
+    printerBrowserLabel: 'Cetak Pelayar',
+    printerSimLabel: 'Simulasi Resit Digital',
+  },
+};
+
+function getOrderPrepMeta(
+  order: SalesOrderRecord,
+  language: AppLanguage
+): {
   label: string;
   textClass: string;
   badgeClass: string;
   emptyCount: number;
   sprinterLabel: string;
 } {
+  const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
   const emptyCount = order.items.filter((it) => it.prepStatus === 'empty').length;
   const sprinterName = (order.assignedSprinterName || '').trim();
   if (order.status === 'ready_for_pickup') {
     return {
       label: sprinterName
-        ? `Siap Diambil Kasir · ${sprinterName}`
-        : 'Siap Diambil Kasir (Jalur Prioritas)',
+        ? prepCopy.readyCashierWithSprinter(sprinterName)
+        : prepCopy.readyCashierPriority,
       textClass: 'text-emerald-700',
       badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       emptyCount,
-      sprinterLabel: sprinterName || 'Sprinter Toko',
+      sprinterLabel: sprinterName || prepCopy.defaultSprinter,
     };
   }
   if (order.status === 'preparing') {
     return {
-      label: `Sedang disiapkan oleh ${sprinterName || 'Sprinter Toko'}`,
+      label: prepCopy.preparingBy(sprinterName || prepCopy.defaultSprinter),
       textClass: 'text-[#0369A1]',
       badgeClass: 'bg-sky-50 text-[#0369A1] border-sky-200',
       emptyCount,
-      sprinterLabel: sprinterName || 'Sprinter Toko',
+      sprinterLabel: sprinterName || prepCopy.defaultSprinter,
     };
   }
   if (order.status === 'printed') {
     return {
-      label: sprinterName ? `Selesai · Disiapkan ${sprinterName}` : 'Selesai Dicetak Kasir',
+      label: sprinterName ? prepCopy.doneWithSprinter(sprinterName) : prepCopy.donePrintedCashier,
       textClass: 'text-slate-600',
       badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
       emptyCount,
@@ -762,11 +1743,11 @@ function getOrderPrepMeta(order: SalesOrderRecord): {
     };
   }
   return {
-    label: 'Menunggu Sprinter mengambil pesanan',
+    label: prepCopy.waitingSprinterClaim,
     textClass: 'text-amber-700',
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
     emptyCount,
-    sprinterLabel: 'Belum diambil',
+    sprinterLabel: prepCopy.notClaimedYet,
   };
 }
 
@@ -1055,6 +2036,7 @@ interface OrderDetailModalProps {
   canVerifyOnlinePayment?: boolean;
   onClose: () => void;
   onPrintOrder?: (order: SalesOrderRecord) => void;
+  onReprintOrder?: (order: SalesOrderRecord) => void;
   onVerifyOnlinePayment?: (order: SalesOrderRecord) => void;
   onSimulateWebhookPayment?: (order: SalesOrderRecord) => void;
 }
@@ -1069,16 +2051,18 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   canVerifyOnlinePayment = false,
   onClose,
   onPrintOrder,
+  onReprintOrder,
   onVerifyOnlinePayment,
   onSimulateWebhookPayment,
 }) => {
   const { language } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
+  const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
   if (!order) return null;
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const payMeta = getOrderPaymentMeta(order, copy);
-  const prepMeta = getOrderPrepMeta(order);
+  const prepMeta = getOrderPrepMeta(order, language);
 
   return (
     <div
@@ -1158,11 +2142,11 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
             <div className="sm:col-span-2 pt-2 border-t border-sky-200/70 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#475569]">
-                Status Penyiapan Sprinter
+                {prepCopy.sprinterPrepStatusLabel}
               </span>
               <span className={`text-xs font-extrabold ${prepMeta.textClass}`}>
                 {prepMeta.label}
-                {prepMeta.emptyCount > 0 ? ` · ${prepMeta.emptyCount} barang kosong` : ''}
+                {prepMeta.emptyCount > 0 ? prepCopy.emptyItemsShort(prepMeta.emptyCount) : ''}
               </span>
             </div>
           </div>
@@ -1191,12 +2175,12 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                         <p className="text-xs font-semibold text-[#0284C7]">{item.brand}</p>
                         {isEmpty && (
                           <span className="text-[11px] font-black text-rose-700">
-                            · Barang Kosong
+                            {prepCopy.itemEmptyBadge}
                           </span>
                         )}
                         {isReady && (
                           <span className="text-[11px] font-bold text-emerald-700">
-                            · Tersedia
+                            {prepCopy.itemAvailableBadge}
                           </span>
                         )}
                       </div>
@@ -1322,6 +2306,21 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   <Printer className="w-4 h-4" />
                 )}
                 {printing ? copy.processingBtn : copy.printReceiptBtn}
+              </button>
+            )}
+            {mode === 'history' && onReprintOrder && (
+              <button
+                type="button"
+                disabled={printing}
+                onClick={() => onReprintOrder(order)}
+                className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-sky-300 text-[#1E293B] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_8px_18px_rgba(125,211,252,0.32)] btn-pastel-spring"
+              >
+                {printing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Printer className="w-4 h-4" />
+                )}
+                {printing ? copy.printingBtn : copy.reprintReceiptBtn}
               </button>
             )}
           </div>
@@ -1464,6 +2463,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 }) => {
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
+  const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
   const [reviewOrder, setReviewOrder] = useState<SalesOrderRecord | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState<string | null>(null);
   const [verifyingReceipt, setVerifyingReceipt] = useState<string | null>(null);
@@ -1526,10 +2526,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
       );
       onOrderPaymentUpdated?.(updatedOrder, copy.verifyPaymentOkMsg(order.receiptNumber));
-    } catch (err: any) {
+    } catch (err: unknown) {
       onNotice?.({
         type: 'err',
-        text: tr(err?.message || copy.prepPrintErr),
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
       });
     } finally {
       setVerifyingReceipt(null);
@@ -1555,10 +2555,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
       );
       onOrderPaymentUpdated?.(updatedOrder, copy.simulateWebhookOkMsg(order.receiptNumber));
-    } catch (err: any) {
+    } catch (err: unknown) {
       onNotice?.({
         type: 'err',
-        text: tr(err?.message || copy.prepPrintErr),
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
       });
     } finally {
       setSimulatingReceipt(null);
@@ -1593,10 +2593,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         reasonMessage: printRes.message,
         receiptLines: printRes.receiptLines,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       onNotice?.({
         type: 'err',
-        text: tr(err?.message || copy.prepPrintErr),
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
       });
     } finally {
       setPrintingReceipt(null);
@@ -1609,13 +2609,18 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     try {
       triggerHiddenIframePrint(
         fallbackState.receiptLines,
-        `Struk ${fallbackState.order.receiptNumber}`
+        prepCopy.receiptTitle(fallbackState.order.receiptNumber)
       );
       await finalizeOrderPrinted(
         fallbackState.order,
-        'Cetak Browser',
+        prepCopy.printerBrowserLabel,
         copy.browserPrintedMsg(fallbackState.order.receiptNumber)
       );
+    } catch (err: unknown) {
+      onNotice?.({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
+      });
     } finally {
       setCompletingFallback(false);
     }
@@ -1627,9 +2632,14 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     try {
       await finalizeOrderPrinted(
         fallbackState.order,
-        'Simulasi Struk Digital',
+        prepCopy.printerSimLabel,
         copy.simConfirmedMsg(fallbackState.order.receiptNumber)
       );
+    } catch (err: unknown) {
+      onNotice?.({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
+      });
     } finally {
       setCompletingFallback(false);
     }
@@ -1700,7 +2710,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
             const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
             const isPrintingThis = printingReceipt === order.receiptNumber;
             const payMeta = getOrderPaymentMeta(order, copy);
-            const prepMeta = getOrderPrepMeta(order);
+            const prepMeta = getOrderPrepMeta(order, language);
             const feeAmount = Number(order.serviceFee ?? order.priorityFee ?? 0);
             const itemPreviewText =
               order.items.length > 0
@@ -1708,10 +2718,14 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     .slice(0, 3)
                     .map((it) =>
                       it.prepStatus === 'empty'
-                        ? `${it.productName} (KOSONG)`
+                        ? `${it.productName} ${prepCopy.itemEmptyParen}`
                         : `${it.productName}${it.quantity > 1 ? ` (${it.quantity}x)` : ''}`
                     )
-                    .join(', ')}${order.items.length > 3 ? `, +${order.items.length - 3} item` : ''}`
+                    .join(', ')}${
+                    order.items.length > 3
+                      ? prepCopy.moreItemsCount(order.items.length - 3)
+                      : ''
+                  }`
                 : `${itemCount} ${copy.itemsUnit}`;
             return (
               <article
@@ -1723,13 +2737,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
                     <span className="font-display font-extrabold text-[#1E293B]">
-                      Order #{order.receiptNumber}
+                      {prepCopy.orderNumberPrefix}
+                      {order.receiptNumber}
                     </span>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
                     <span className="font-mono text-xs text-slate-500 tabular-nums">
-                      {format24HourTime(order.createdAt)} WIB
+                      {format24HourTime(order.createdAt)}
+                      {prepCopy.timeSuffix}
                     </span>
                   </div>
 
@@ -1750,9 +2766,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   </p>
                   <p className={`text-xs font-extrabold ${prepMeta.textClass}`}>
                     {prepMeta.label}
-                    {prepMeta.emptyCount > 0
-                      ? ` · ${prepMeta.emptyCount} barang kosong (Rp 0)`
-                      : ''}
+                    {prepMeta.emptyCount > 0 ? prepCopy.emptyItemsZero(prepMeta.emptyCount) : ''}
                   </p>
                   <p className="flex items-start gap-2 text-slate-600">
                     <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
@@ -1768,10 +2782,11 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
 
                 <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
                   <p className="text-xs text-slate-600 font-medium tabular-nums">
-                    Subtotal: {formatRupiah(order.subtotalAmount)}
-                    {feeAmount > 0 ? ` + Biaya Layanan: ${formatRupiah(feeAmount)}` : ''} →{' '}
+                    {prepCopy.subtotalShort}: {formatRupiah(order.subtotalAmount)}
+                    {feeAmount > 0 ? ` + ${copy.serviceFeeLabel}: ${formatRupiah(feeAmount)}` : ''}{' '}
+                    →{' '}
                     <strong className="text-[#1E293B]">
-                      Total: {formatRupiah(order.totalAmount)}
+                      {prepCopy.totalShort}: {formatRupiah(order.totalAmount)}
                     </strong>
                   </p>
 
@@ -1860,6 +2875,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
 }) => {
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
+  const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
   const periodOptions: Array<{ id: OrderHistoryPeriod; label: string }> = [
     { id: 'daily', label: copy.periodDaily },
     { id: 'weekly', label: copy.periodWeekly },
@@ -1873,6 +2889,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
   });
   const [loading, setLoading] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<SalesOrderRecord | null>(null);
+  const [reprinting, setReprinting] = useState(false);
 
   const loadHistory = useCallback(
     async (selectedPeriod: OrderHistoryPeriod) => {
@@ -1884,10 +2901,10 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
         });
         setOrders(res.orders);
         setSummary(res.summary);
-      } catch (err: any) {
+      } catch (err: unknown) {
         onNotice?.({
           type: 'err',
-          text: tr(err?.message || copy.loadHistoryErr),
+          text: tr(toFriendlyErrorMessage(err, copy.loadHistoryErr)),
         });
       } finally {
         setLoading(false);
@@ -1895,6 +2912,39 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
     },
     [copy.loadHistoryErr, onNotice, staffToken, store.id, tr]
   );
+
+  const handleReprintHistoryOrder = async (order: SalesOrderRecord) => {
+    if (reprinting) return;
+    setReprinting(true);
+    try {
+      const payload = salesOrderToReceiptPayload(order, store.name);
+      const printRes = await connectAndPrintBluetoothReceipt(payload);
+      if (printRes.ok && printRes.mode === 'bluetooth') {
+        onNotice?.({
+          type: 'ok',
+          text: tr(printRes.message),
+        });
+        return;
+      }
+      const started = triggerHiddenIframePrint(
+        printRes.receiptLines,
+        prepCopy.receiptTitle(order.receiptNumber)
+      );
+      onNotice?.({
+        type: started ? 'ok' : 'err',
+        text: started
+          ? copy.reprintBrowserOkMsg(order.receiptNumber)
+          : tr(printRes.message || copy.prepPrintErr),
+      });
+    } catch (err: unknown) {
+      onNotice?.({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.prepPrintErr)),
+      });
+    } finally {
+      setReprinting(false);
+    }
+  };
 
   useEffect(() => {
     loadHistory(period);
@@ -2059,7 +3109,9 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
         order={selectedOrder}
         storeName={store.name}
         mode="history"
+        printing={reprinting}
         onClose={() => setSelectedOrder(null)}
+        onReprintOrder={handleReprintHistoryOrder}
       />
     </section>
   );

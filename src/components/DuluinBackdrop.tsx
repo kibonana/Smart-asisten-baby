@@ -1,4 +1,20 @@
 import React from 'react';
+import { useI18n } from '../i18n/I18nContext';
+import type { AppLanguage } from '../i18n/types';
+
+const QUEUE_SIGN_COPY: Record<AppLanguage, { regular: string; priority: string }> = {
+  id: { regular: 'Antrean Biasa', priority: 'Jalur Prioritas' },
+  en: { regular: 'Regular Queue', priority: 'Priority Lane' },
+  de: { regular: 'Normale Kasse', priority: 'Prioritätsspur' },
+  vi: { regular: 'Xếp hàng thường', priority: 'Làn ưu tiên' },
+  tl: { regular: 'Karaniwang Pila', priority: 'Priority Lane' },
+  ko: { regular: '일반 대기줄', priority: '우선 패스트트랙' },
+  ja: { regular: '通常レジ列', priority: '優先レーン' },
+  ar: { regular: 'طابور عادي', priority: 'مسار الأولوية' },
+  zh: { regular: '普通结账队列', priority: '优先通道' },
+  pt: { regular: 'Fila Normal', priority: 'Via Prioritária' },
+  ms: { regular: 'Barisan Biasa', priority: 'Laluan Keutamaan' },
+};
 
 const ShelfUnit: React.FC<{ x: number; y: number; scale?: number; tint?: 'rose' | 'mint' }> = ({
   x,
@@ -82,131 +98,136 @@ const QueueShopper: React.FC<{
 /** Shared architectural supermarket scene (used both as subtle app backdrop and clean hero centerpiece on login) */
 export const SupermarketQueueIllustration: React.FC<{ className?: string }> = ({
   className = 'w-full h-full',
-}) => (
-  <svg
-    className={className}
-    viewBox="0 0 900 420"
-    preserveAspectRatio="xMidYMid slice"
-    xmlns="http://www.w3.org/2000/svg"
-  >
-    <defs>
-      <linearGradient id="splitWallGrad" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0%" stopColor="#FFF1F2" />
-        <stop offset="48%" stopColor="#F8FAFC" />
-        <stop offset="100%" stopColor="#ECFDF5" />
-      </linearGradient>
-      <linearGradient id="floorTileGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.45" />
-        <stop offset="100%" stopColor="#F8FAFC" stopOpacity="0.95" />
-      </linearGradient>
-    </defs>
+}) => {
+  const { language } = useI18n();
+  const sign = QUEUE_SIGN_COPY[language] || QUEUE_SIGN_COPY.id;
 
-    {/* Store interior wall & ceiling */}
-    <rect width="900" height="420" fill="url(#splitWallGrad)" />
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 900 420"
+      preserveAspectRatio="xMidYMid slice"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <linearGradient id="splitWallGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#FFF1F2" />
+          <stop offset="48%" stopColor="#F8FAFC" />
+          <stop offset="100%" stopColor="#ECFDF5" />
+        </linearGradient>
+        <linearGradient id="floorTileGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#F8FAFC" stopOpacity="0.95" />
+        </linearGradient>
+      </defs>
 
-    {/* Ceiling perspective & LED panels */}
-    <g opacity="0.55">
-      <line x1="450" y1="0" x2="450" y2="165" stroke="#CBD5E1" strokeWidth="1.5" />
-      <line x1="180" y1="0" x2="340" y2="165" stroke="#CBD5E1" strokeWidth="1.2" />
-      <line x1="720" y1="0" x2="560" y2="165" stroke="#CBD5E1" strokeWidth="1.2" />
-      <rect x="190" y="28" width="90" height="16" rx="4" fill="#FFFFFF" />
-      <rect x="330" y="54" width="76" height="14" rx="4" fill="#FFFFFF" />
-      <rect x="494" y="54" width="76" height="14" rx="4" fill="#FFFFFF" />
-      <rect x="620" y="28" width="90" height="16" rx="4" fill="#FFFFFF" />
-    </g>
+      {/* Store interior wall & ceiling */}
+      <rect width="900" height="420" fill="url(#splitWallGrad)" />
 
-    {/* Perspective floor */}
-    <polygon points="0,245 900,245 900,420 0,420" fill="url(#floorTileGrad)" />
-    <g stroke="#CBD5E1" strokeWidth="1" opacity="0.5">
-      <line x1="0" y1="245" x2="900" y2="245" />
-      <line x1="0" y1="290" x2="900" y2="290" />
-      <line x1="0" y1="345" x2="900" y2="345" />
-      <line x1="450" y1="245" x2="450" y2="420" />
-      <line x1="320" y1="245" x2="120" y2="420" />
-      <line x1="580" y1="245" x2="780" y2="420" />
-    </g>
-
-    {/* Left & right supermarket shelves */}
-    <ShelfUnit x={12} y={82} scale={0.92} tint="rose" />
-    <ShelfUnit x={148} y={108} scale={0.74} tint="rose" />
-    <ShelfUnit x={650} y={108} scale={0.74} tint="mint" />
-    <ShelfUnit x={762} y={82} scale={0.92} tint="mint" />
-
-    {/* ======================================================= */}
-    {/* LEFT SIDE: ANTREAN BIASA (LONG RED QUEUE)               */}
-    {/* ======================================================= */}
-    <g>
-      {/* Red Cashier Counter */}
-      <g transform="translate(260, 178)">
-        <circle cx="88" cy="22" r="10" fill="#FDBA74" />
-        <rect x="76" y="34" width="24" height="32" rx="6" fill="#B91C1C" />
-        {/* Counter body */}
-        <polygon points="0,56 128,44 128,96 0,116" fill="#F87171" stroke="#DC2626" strokeWidth="2" />
-        <polygon points="0,56 128,44 146,50 18,64" fill="#FEE2E2" />
-        <rect x="28" y="34" width="24" height="20" rx="3" fill="#1E293B" />
-        {/* Signboard "Antrean Biasa" */}
-        <line x1="74" y1="-22" x2="74" y2="48" stroke="#DC2626" strokeWidth="3" />
-        <rect x="14" y="-44" width="122" height="26" rx="7" fill="#DC2626" />
-        <text x="75" y="-26" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="800" fontFamily="sans-serif">
-          Antrean Biasa
-        </text>
+      {/* Ceiling perspective & LED panels */}
+      <g opacity="0.55">
+        <line x1="450" y1="0" x2="450" y2="165" stroke="#CBD5E1" strokeWidth="1.5" />
+        <line x1="180" y1="0" x2="340" y2="165" stroke="#CBD5E1" strokeWidth="1.2" />
+        <line x1="720" y1="0" x2="560" y2="165" stroke="#CBD5E1" strokeWidth="1.2" />
+        <rect x="190" y="28" width="90" height="16" rx="4" fill="#FFFFFF" />
+        <rect x="330" y="54" width="76" height="14" rx="4" fill="#FFFFFF" />
+        <rect x="494" y="54" width="76" height="14" rx="4" fill="#FFFFFF" />
+        <rect x="620" y="28" width="90" height="16" rx="4" fill="#FFFFFF" />
       </g>
 
-      {/* Long line of 6 shoppers waiting (front to back) */}
-      <QueueShopper x={392} y={196} shirt="#D97706" pants="#475569" scale={0.72} />
-      <QueueShopper x={338} y={208} shirt="#DC2626" pants="#334155" scale={0.78} />
-      <QueueShopper x={278} y={220} shirt="#B91C1C" hair="#78350F" pants="#1E293B" scale={0.85} />
-      <QueueShopper x={228} y={232} shirt="#7F1D1D" pants="#334155" scale={0.92} />
-      <QueueShopper x={176} y={244} shirt="#EA580C" hair="#92400E" pants="#334155" scale={0.98} />
-      <QueueShopper x={122} y={258} shirt="#DC2626" pants="#1E293B" hasBasket scale={1.06} />
-    </g>
-
-    {/* ======================================================= */}
-    {/* RIGHT SIDE: JALUR PRIORITAS DULUIN (1 SHOPPER, GREEN)   */}
-    {/* ======================================================= */}
-    <g>
-      {/* Green Priority Floor Path */}
-      <polygon points="528,266 544,266 648,420 622,420" fill="#10B981" opacity="0.82" />
-
-      {/* Green Cashier Counter */}
-      <g transform="translate(596, 178)">
-        {/* Smiling Cashier */}
-        <circle cx="88" cy="20" r="11" fill="#FDBA74" />
-        <path d="M77 18 C77 8, 99 8, 99 18 Z" fill="#1E293B" />
-        <rect x="74" y="33" width="28" height="36" rx="8" fill="#0284C7" />
-        {/* Counter body */}
-        <polygon points="10,48 166,68 166,126 10,96" fill="#34D399" stroke="#059669" strokeWidth="2.5" />
-        <polygon points="10,48 166,68 186,60 30,42" fill="#ECFDF5" />
-        {/* POS screen */}
-        <rect x="44" y="28" width="26" height="20" rx="3" fill="#0F172A" />
-        {/* Traffic light (Green lit) */}
-        <line x1="12" y1="-26" x2="12" y2="54" stroke="#475569" strokeWidth="3.5" />
-        <rect x="1" y="-42" width="22" height="52" rx="6" fill="#1E293B" />
-        <circle cx="12" cy="-30" r="5" fill="#7F1D1D" opacity="0.45" />
-        <circle cx="12" cy="-16" r="5" fill="#78350F" opacity="0.45" />
-        <circle cx="12" cy="-2" r="5.5" fill="#22C55E" />
-        {/* Signboard "Jalur Prioritas Duluin" */}
-        <rect x="34" y="-44" width="122" height="22" rx="7" fill="#10B981" />
-        <text x="95" y="-29" textAnchor="middle" fill="#FFFFFF" fontSize="10.5" fontWeight="800" fontFamily="sans-serif">
-          Jalur Prioritas
-        </text>
-        <text x="95" y="-4" textAnchor="middle" fill="#065F46" fontSize="18" fontWeight="900" fontFamily="sans-serif">
-          Duluin
-        </text>
+      {/* Perspective floor */}
+      <polygon points="0,245 900,245 900,420 0,420" fill="url(#floorTileGrad)" />
+      <g stroke="#CBD5E1" strokeWidth="1" opacity="0.5">
+        <line x1="0" y1="245" x2="900" y2="245" />
+        <line x1="0" y1="290" x2="900" y2="290" />
+        <line x1="0" y1="345" x2="900" y2="345" />
+        <line x1="450" y1="245" x2="450" y2="420" />
+        <line x1="320" y1="245" x2="120" y2="420" />
+        <line x1="580" y1="245" x2="780" y2="420" />
       </g>
 
-      {/* ONLY 1 Green Priority Shopper checking out quickly */}
-      <QueueShopper
-        x={566}
-        y={202}
-        shirt="#10B981"
-        pants="#1E293B"
-        hasBag
-        scale={0.95}
-      />
-    </g>
-  </svg>
-);
+      {/* Left & right supermarket shelves */}
+      <ShelfUnit x={12} y={82} scale={0.92} tint="rose" />
+      <ShelfUnit x={148} y={108} scale={0.74} tint="rose" />
+      <ShelfUnit x={650} y={108} scale={0.74} tint="mint" />
+      <ShelfUnit x={762} y={82} scale={0.92} tint="mint" />
+
+      {/* ======================================================= */}
+      {/* LEFT SIDE: REGULAR QUEUE (LONG RED QUEUE)               */}
+      {/* ======================================================= */}
+      <g>
+        {/* Red Cashier Counter */}
+        <g transform="translate(260, 178)">
+          <circle cx="88" cy="22" r="10" fill="#FDBA74" />
+          <rect x="76" y="34" width="24" height="32" rx="6" fill="#B91C1C" />
+          {/* Counter body */}
+          <polygon points="0,56 128,44 128,96 0,116" fill="#F87171" stroke="#DC2626" strokeWidth="2" />
+          <polygon points="0,56 128,44 146,50 18,64" fill="#FEE2E2" />
+          <rect x="28" y="34" width="24" height="20" rx="3" fill="#1E293B" />
+          {/* Signboard Regular Queue */}
+          <line x1="74" y1="-22" x2="74" y2="48" stroke="#DC2626" strokeWidth="3" />
+          <rect x="8" y="-44" width="134" height="26" rx="7" fill="#DC2626" />
+          <text x="75" y="-27" textAnchor="middle" fill="#FFFFFF" fontSize="10.5" fontWeight="800" fontFamily="sans-serif">
+            {sign.regular}
+          </text>
+        </g>
+
+        {/* Long line of 6 shoppers waiting (front to back) */}
+        <QueueShopper x={392} y={196} shirt="#D97706" pants="#475569" scale={0.72} />
+        <QueueShopper x={338} y={208} shirt="#DC2626" pants="#334155" scale={0.78} />
+        <QueueShopper x={278} y={220} shirt="#B91C1C" hair="#78350F" pants="#1E293B" scale={0.85} />
+        <QueueShopper x={228} y={232} shirt="#7F1D1D" pants="#334155" scale={0.92} />
+        <QueueShopper x={176} y={244} shirt="#EA580C" hair="#92400E" pants="#334155" scale={0.98} />
+        <QueueShopper x={122} y={258} shirt="#DC2626" pants="#1E293B" hasBasket scale={1.06} />
+      </g>
+
+      {/* ======================================================= */}
+      {/* RIGHT SIDE: DULUIN PRIORITY LANE (1 SHOPPER, GREEN)     */}
+      {/* ======================================================= */}
+      <g>
+        {/* Green Priority Floor Path */}
+        <polygon points="528,266 544,266 648,420 622,420" fill="#10B981" opacity="0.82" />
+
+        {/* Green Cashier Counter */}
+        <g transform="translate(596, 178)">
+          {/* Smiling Cashier */}
+          <circle cx="88" cy="20" r="11" fill="#FDBA74" />
+          <path d="M77 18 C77 8, 99 8, 99 18 Z" fill="#1E293B" />
+          <rect x="74" y="33" width="28" height="36" rx="8" fill="#0284C7" />
+          {/* Counter body */}
+          <polygon points="10,48 166,68 166,126 10,96" fill="#34D399" stroke="#059669" strokeWidth="2.5" />
+          <polygon points="10,48 166,68 186,60 30,42" fill="#ECFDF5" />
+          {/* POS screen */}
+          <rect x="44" y="28" width="26" height="20" rx="3" fill="#0F172A" />
+          {/* Traffic light (Green lit) */}
+          <line x1="12" y1="-26" x2="12" y2="54" stroke="#475569" strokeWidth="3.5" />
+          <rect x="1" y="-42" width="22" height="52" rx="6" fill="#1E293B" />
+          <circle cx="12" cy="-30" r="5" fill="#7F1D1D" opacity="0.45" />
+          <circle cx="12" cy="-16" r="5" fill="#78350F" opacity="0.45" />
+          <circle cx="12" cy="-2" r="5.5" fill="#22C55E" />
+          {/* Signboard Priority Lane + Duluin */}
+          <rect x="30" y="-44" width="130" height="22" rx="7" fill="#10B981" />
+          <text x="95" y="-29" textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="800" fontFamily="sans-serif">
+            {sign.priority}
+          </text>
+          <text x="95" y="-4" textAnchor="middle" fill="#065F46" fontSize="18" fontWeight="900" fontFamily="sans-serif">
+            Duluin
+          </text>
+        </g>
+
+        {/* ONLY 1 Green Priority Shopper checking out quickly */}
+        <QueueShopper
+          x={566}
+          y={202}
+          shirt="#10B981"
+          pants="#1E293B"
+          hasBag
+          scale={0.95}
+        />
+      </g>
+    </svg>
+  );
+};
 
 export const DuluinBackdrop: React.FC = () => {
   return (
