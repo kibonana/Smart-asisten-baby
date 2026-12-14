@@ -25,6 +25,7 @@ import type { ConsumerAccount, StorePublicInfo, StoreStaffAccount } from '../typ
 import type { AppLanguage } from '../i18n/types';
 import { useI18n } from '../i18n/I18nContext';
 import { SupermarketQueueIllustration } from './DuluinBackdrop';
+import { DevicePermissionsPanel } from './DevicePermissionsPanel';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DuluinLogoMark } from './MockupIcons';
 import { StoreRegistrationForm } from './StoreRegistrationForm';
@@ -910,6 +911,9 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
                 </div>
               </button>
             </section>
+
+            {/* Required Device Permissions on Initial Home Screen */}
+            <DevicePermissionsPanel mode="home" />
           </div>
         )}
 

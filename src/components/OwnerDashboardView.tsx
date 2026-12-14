@@ -40,6 +40,7 @@ import {
 import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse } from '../services/apiClient';
 import { dataRepository } from '../services/dataRepository';
+import { saveCachedGpsCoords } from '../services/permissionsService';
 import {
   subscribeBillingSettlementInFirestore,
   subscribeMultipleStoreOrdersInFirestore,
@@ -1251,6 +1252,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setBranchMsg(null);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
         setBranchLat(pos.coords.latitude.toFixed(6));
         setBranchLng(pos.coords.longitude.toFixed(6));
         setLocatingBranchGps(false);

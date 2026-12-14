@@ -121,6 +121,9 @@ export function playConsumerReadyChime(): void {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const notes = [523.25, 659.25, 783.99, 1046.5];
     const now = ctx.currentTime;
     notes.forEach((freq, idx) => {

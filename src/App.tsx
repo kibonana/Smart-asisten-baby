@@ -14,6 +14,7 @@ import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { ConsumerOrderTrackerSection } from './components/ConsumerOrderTrackerSection';
 import { ConsumerStoreSelectorView } from './components/ConsumerStoreSelectorView';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
+import { DevicePermissionsModal } from './components/DevicePermissionsModal';
 import { DuluinBackdrop } from './components/DuluinBackdrop';
 import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
@@ -48,6 +49,12 @@ import {
   unsubscribeCurrentPushDevice,
   type DuluinNotificationDeepLink,
 } from './services/notificationService';
+import {
+  clearPostLoginPermissionsHandled,
+  inspectAllDevicePermissions,
+  markPostLoginPermissionsHandled,
+  shouldPromptPostLoginPermissions,
+} from './services/permissionsService';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
 import {
@@ -453,6 +460,14 @@ export default function App() {
   );
 
   const [loginNotice, setLoginNotice] = useState('');
+  const [postLoginPermModal, setPostLoginPermModal] = useState<{
+    open: boolean;
+    roleContext: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+    token?: string | null;
+    storeId?: number | null;
+    phone?: string;
+    trackedReceipts?: string[];
+  } | null>(null);
   const [barcodeBootLoading, setBarcodeBootLoading] = useState<boolean>(isBarcodeConsumerMode);
   const [barcodeBootError, setBarcodeBootError] = useState('');
 
@@ -1085,6 +1100,8 @@ export default function App() {
       setAdInterstitial(null);
       void unsubscribeCurrentPushDevice();
       clearAllSavedSessions();
+      clearPostLoginPermissionsHandled();
+      setPostLoginPermModal(null);
       setConsumerAccount(null);
       setCartItems([]);
       setCustomerOrderInfo(null);
@@ -1096,6 +1113,24 @@ export default function App() {
       setPendingDeepLink(null);
       setLoginNotice(noticeText);
       setView('login');
+    },
+    []
+  );
+
+  const openPostLoginPermissionsIfNeeded = useCallback(
+    async (ctx: {
+      roleContext: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+      token?: string | null;
+      storeId?: number | null;
+      phone?: string;
+      trackedReceipts?: string[];
+    }) => {
+      const snaps = await inspectAllDevicePermissions({ includeBluetooth: true });
+      if (shouldPromptPostLoginPermissions(snaps, ctx.roleContext)) {
+        setPostLoginPermModal({ open: true, ...ctx });
+      } else {
+        markPostLoginPermissionsHandled(ctx.roleContext);
+      }
     },
     []
   );
@@ -1376,11 +1411,18 @@ export default function App() {
               setLoginNotice('');
               setView('consumer_stores');
               const savedCons = getSavedConsumerSession();
+              const tracked = getTrackedConsumerReceipts().map((r) => r.receiptNumber);
               void syncPushSubscriptionWithServer({
                 role: 'consumer',
                 token: savedCons?.token,
                 phone: consumer.phone,
-                trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
+                trackedReceipts: tracked,
+              });
+              void openPostLoginPermissionsIfNeeded({
+                roleContext: 'consumer',
+                token: savedCons?.token,
+                phone: consumer.phone,
+                trackedReceipts: tracked,
               });
             }}
             onStoreLoginSuccess={async (store, role, token, staffAccount) => {
@@ -1404,6 +1446,11 @@ export default function App() {
                 token,
                 storeId: normalizedStore.id,
               });
+              void openPostLoginPermissionsIfNeeded({
+                roleContext: role,
+                token,
+                storeId: normalizedStore.id,
+              });
             }}
             onDeveloperLoginSuccess={(token) => {
               setConsumerAccount(null);
@@ -1415,6 +1462,10 @@ export default function App() {
               setView('developer');
               void syncPushSubscriptionWithServer({
                 role: 'developer',
+                token,
+              });
+              void openPostLoginPermissionsIfNeeded({
+                roleContext: 'developer',
                 token,
               });
             }}
@@ -1779,6 +1830,20 @@ export default function App() {
             onDismissLater={() => setDismissedUpdateVersionCode(availableAppUpdate.version_code)}
           />
         )}
+      {postLoginPermModal?.open && (
+        <DevicePermissionsModal
+          open={postLoginPermModal.open}
+          roleContext={postLoginPermModal.roleContext}
+          token={postLoginPermModal.token}
+          storeId={postLoginPermModal.storeId}
+          phone={postLoginPermModal.phone}
+          trackedReceipts={postLoginPermModal.trackedReceipts}
+          onClose={() => {
+            markPostLoginPermissionsHandled(postLoginPermModal.roleContext);
+            setPostLoginPermModal(null);
+          }}
+        />
+      )}
     </div>
   );
 }

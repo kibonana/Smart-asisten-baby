@@ -31,6 +31,11 @@ import { localizeBusinessCategoryName } from '../i18n/businessCategories';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
+import {
+  checkGeolocationPermissionState,
+  getCachedGpsCoords,
+  saveCachedGpsCoords,
+} from '../services/permissionsService';
 import type {
   BusinessCategoryRecord,
   ConsumerAccount,
@@ -1027,6 +1032,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       async (position) => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
+        saveCachedGpsCoords(lat, lng);
         setNearbyCoords({ lat, lng });
         try {
           const nearest = await dataRepository.findNearestStores(lat, lng, 5);
@@ -1050,6 +1056,51 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
     );
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const warmNearbyIfGpsGranted = async () => {
+      const gpsState = await checkGeolocationPermissionState();
+      if (!active || gpsState !== 'granted') return;
+      const cached = getCachedGpsCoords(10 * 60 * 1000);
+      if (cached) {
+        setNearbyCoords({ lat: cached.lat, lng: cached.lng });
+        try {
+          const nearest = await dataRepository.findNearestStores(cached.lat, cached.lng, 5);
+          if (active && nearest.length > 0) {
+            setNearbyResults(nearest);
+          }
+        } catch {
+          // Ignore silent pre-warm errors
+        }
+      }
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            if (!active) return;
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            saveCachedGpsCoords(lat, lng);
+            setNearbyCoords({ lat, lng });
+            try {
+              const nearest = await dataRepository.findNearestStores(lat, lng, 5);
+              if (active) setNearbyResults(nearest);
+            } catch {
+              // Ignore
+            }
+          },
+          () => {
+            // Silent ignore on background warm-up
+          },
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+        );
+      }
+    };
+    void warmNearbyIfGpsGranted();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleResetFilters = () => {

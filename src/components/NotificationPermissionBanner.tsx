@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, BellRing, CheckCircle2, Info, X } from 'lucide-react';
+import { Bell, BellRing, CheckCircle2, ExternalLink, Info, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { DEVICE_PERMISSIONS_COPY } from '../i18n/dictionaries/devicePermissions';
 import type { AppLanguage } from '../i18n/types';
 import {
   getSystemNotificationPermission,
@@ -8,6 +9,10 @@ import {
   requestSystemNotificationPermission,
   syncPushSubscriptionWithServer,
 } from '../services/notificationService';
+import {
+  detectDevicePlatform,
+  openDevicePermissionSettings,
+} from '../services/permissionsService';
 
 interface NotificationBannerCopy {
   grantedText: string;
@@ -212,6 +217,7 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
 }) => {
   const { language } = useI18n();
   const copy = NOTIF_COPY[language] || NOTIF_COPY.id;
+  const permCopy = DEVICE_PERMISSIONS_COPY[language] || DEVICE_PERMISSIONS_COPY.en;
   const [supported] = useState(() => isSystemNotificationSupported());
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getSystemNotificationPermission()
@@ -219,6 +225,7 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
   const [requesting, setRequesting] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [justGranted, setJustGranted] = useState(false);
+  const [showSettingsGuide, setShowSettingsGuide] = useState(false);
 
   useEffect(() => {
     if (!supported) return;
@@ -226,8 +233,10 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
       setPermission(getSystemNotificationPermission());
     };
     document.addEventListener('visibilitychange', syncPermission);
+    window.addEventListener('focus', syncPermission);
     return () => {
       document.removeEventListener('visibilitychange', syncPermission);
+      window.removeEventListener('focus', syncPermission);
     };
   }, [supported]);
 
@@ -276,24 +285,55 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
   }
 
   if (permission === 'denied') {
+    const plat = detectDevicePlatform();
+    const guideText =
+      plat === 'capacitor_android' || plat === 'capacitor_ios'
+        ? permCopy.guideCapacitorHint
+        : plat === 'android_chrome'
+          ? permCopy.guideAndroidChrome
+          : plat === 'ios_safari'
+            ? permCopy.guideIosSafari
+            : plat === 'desktop_chrome'
+              ? permCopy.guideDesktopChrome
+              : permCopy.guideDesktopOther;
     return (
-      <div className="rounded-2xl bg-amber-50/90 border border-amber-200 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs text-amber-900">
-        <div className="flex items-start gap-2 min-w-0">
-          <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <span>
-            {copy.deniedBefore}
-            <strong>{copy.deniedStrong}</strong>
-            {copy.deniedAfter}
-          </span>
+      <div className="rounded-2xl bg-amber-50/90 border border-amber-200 px-3.5 py-2.5 space-y-2 text-xs text-amber-900">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              {copy.deniedBefore}
+              <strong>{copy.deniedStrong}</strong>
+              {copy.deniedAfter}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await openDevicePermissionSettings('notifications');
+                if (res === 'guide') {
+                  setShowSettingsGuide((prev) => !prev);
+                }
+              }}
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{permCopy.actionOpenPhoneSettings}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissed(true)}
+              aria-label={copy.closeAria}
+              className="text-amber-700 hover:text-amber-900 p-1 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setDismissed(true)}
-          aria-label={copy.closeAria}
-          className="text-amber-700 hover:text-amber-900 p-1 cursor-pointer shrink-0"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        {showSettingsGuide && (
+          <p className="text-[11px] text-amber-900/90 leading-relaxed pl-6">{guideText}</p>
+        )}
       </div>
     );
   }

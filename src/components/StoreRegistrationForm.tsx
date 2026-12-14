@@ -19,6 +19,11 @@ import {
 } from '../constants/categories';
 import { registerFreeStoreAccount, toFriendlyAuthError } from '../services/authService';
 import { dataRepository } from '../services/dataRepository';
+import {
+  checkGeolocationPermissionState,
+  getCachedGpsCoords,
+  saveCachedGpsCoords,
+} from '../services/permissionsService';
 import type { BusinessCategoryRecord, StorePublicInfo } from '../types';
 import type { AppLanguage } from '../i18n/types';
 import { useI18n } from '../i18n/I18nContext';
@@ -529,6 +534,37 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const prefillGps = async () => {
+      if (latInput || lngInput) return;
+      const cached = getCachedGpsCoords(15 * 60 * 1000);
+      if (cached && active) {
+        setLatInput(String(Number(cached.lat.toFixed(6))));
+        setLngInput(String(Number(cached.lng.toFixed(6))));
+        return;
+      }
+      const state = await checkGeolocationPermissionState();
+      if (!active || state !== 'granted' || !navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (!active) return;
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          saveCachedGpsCoords(lat, lng);
+          setLatInput((prev) => prev || String(lat));
+          setLngInput((prev) => prev || String(lng));
+        },
+        () => {},
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+      );
+    };
+    void prefillGps();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const parsedLat = Number(latInput.trim());
   const parsedLng = Number(lngInput.trim());
   const hasValidCoords =
@@ -558,6 +594,7 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
         setLocatingGps(false);
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
+        saveCachedGpsCoords(lat, lng);
         setLatInput(String(lat));
         setLngInput(String(lng));
         setGpsStatus({

@@ -245,6 +245,9 @@ function playStaffOrderNotificationChime(kind: 'cash' | 'paid_online'): void {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const notes = kind === 'paid_online' ? [659.25, 880, 1046.5] : [587.33, 783.99];
     const now = ctx.currentTime;
     notes.forEach((freq, idx) => {
