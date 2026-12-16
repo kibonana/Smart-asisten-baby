@@ -4,6 +4,7 @@ import {
   requestSystemNotificationPermission,
   syncPushSubscriptionWithServer,
 } from './notificationService';
+import { registerDevicePushToken } from './deviceTokenService';
 import {
   connectBluetoothPrinter,
   getCachedPrinterStatus,
@@ -43,6 +44,9 @@ const GPS_CACHE_KEY = 'duluin_last_gps_v1';
 const AUDIO_UNLOCKED_KEY = 'duluin_audio_unlocked_v1';
 const STORAGE_GRANTED_KEY = 'duluin_storage_persisted_v1';
 const PERMISSION_POST_LOGIN_DONE_KEY = 'duluin_post_login_perm_prompted_v1';
+const PERMISSION_DISMISSED_PREFIX = 'duluin_perm_dismissed_v1_';
+const NOTIF_BANNER_HIDDEN_PREFIX = 'duluin_notif_banner_hidden_v1_';
+export const NOTIF_BANNER_CHANGE_EVENT = 'duluin-notif-banner-changed';
 
 interface CapacitorWindowLike {
   Capacitor?: {
@@ -180,6 +184,60 @@ export function clearPostLoginPermissionsHandled(): void {
     window.sessionStorage.removeItem(PERMISSION_POST_LOGIN_DONE_KEY);
   } catch {
     // Ignore
+  }
+}
+
+export function isNotificationBannerHidden(role: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return (
+      window.localStorage.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}all`) === '1' ||
+      window.localStorage.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}${role}`) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function hideNotificationBanner(role = 'all', hideAll = false): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(`${NOTIF_BANNER_HIDDEN_PREFIX}${role}`, '1');
+    if (hideAll) {
+      window.localStorage?.setItem(`${NOTIF_BANNER_HIDDEN_PREFIX}all`, '1');
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(NOTIF_BANNER_CHANGE_EVENT, { detail: { role, hideAll } }));
+  } catch {
+    // Ignore
+  }
+}
+
+export function isPostLoginPermissionsDismissed(role: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return (
+      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
+      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}${role}`) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function dismissPostLoginPermissions(role: string, alsoHideBanners = true): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(`${PERMISSION_DISMISSED_PREFIX}${role}`, '1');
+  } catch {
+    // Ignore
+  }
+  markPostLoginPermissionsHandled(role);
+  if (alsoHideBanners) {
+    hideNotificationBanner(role, true);
   }
 }
 
@@ -359,8 +417,18 @@ export async function requestNotificationPermissionAndSync(pushContext?: {
     }
   }
   const result = await requestSystemNotificationPermission();
-  if (result === 'granted' && pushContext) {
-    void syncPushSubscriptionWithServer(pushContext);
+  if (result === 'granted') {
+    await syncPushSubscriptionWithServer(
+      pushContext || { role: 'consumer' }
+    ).catch(() => false);
+    await registerDevicePushToken({
+      role: pushContext?.role || 'consumer',
+      token: pushContext?.token,
+      storeId: pushContext?.storeId,
+      phone: pushContext?.phone,
+      trackedReceipts: pushContext?.trackedReceipts,
+      promptIfDefault: false,
+    }).catch(() => ({ ok: false, permission: result }));
   }
   return await checkNotificationPermissionState();
 }
@@ -498,7 +566,9 @@ export async function openDevicePermissionSettings(
     if (plat === 'capacitor_android' && typeof window !== 'undefined') {
       try {
         window.location.href =
-          'intent:#Intent;action=android.settings.APPLICATION_DETAILS_SETTINGS;data=package:com.smartbabyassistant.app;end';
+          permissionId === 'notifications'
+            ? 'intent:#Intent;action=android.settings.APP_NOTIFICATION_SETTINGS;S.android.provider.extra.APP_PACKAGE=com.smartbabyassistant.app;end'
+            : 'intent:#Intent;action=android.settings.APPLICATION_DETAILS_SETTINGS;data=package:com.smartbabyassistant.app;end';
         return 'opened_native';
       } catch {
         // Fall back to guide
@@ -509,8 +579,45 @@ export async function openDevicePermissionSettings(
   return 'guide';
 }
 
-export function getChromeSiteSettingsUrl(): string {
-  if (typeof window === 'undefined') return 'chrome://settings/content';
+export async function openPhoneNotificationSettings(pushContext?: {
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  token?: string | null;
+  storeId?: number | null;
+  phone?: string;
+  trackedReceipts?: string[];
+}): Promise<{
+  state: DevicePermissionState;
+  settingsOutcome: 'opened_native' | 'guide';
+}> {
+  const current = await checkNotificationPermissionState();
+  let nextState = current;
+
+  if (current === 'prompt') {
+    nextState = await requestNotificationPermissionAndSync(pushContext);
+  } else if (current === 'granted') {
+    await registerDevicePushToken({
+      role: pushContext?.role || 'consumer',
+      token: pushContext?.token,
+      storeId: pushContext?.storeId,
+      phone: pushContext?.phone,
+      trackedReceipts: pushContext?.trackedReceipts,
+      promptIfDefault: false,
+    }).catch(() => ({ ok: false, permission: 'granted' as const }));
+  }
+
+  const settingsOutcome = await openDevicePermissionSettings('notifications');
+  return { state: nextState, settingsOutcome };
+}
+
+export function getChromeSiteSettingsUrl(permissionId?: DevicePermissionId): string {
+  if (typeof window === 'undefined') {
+    return permissionId === 'notifications'
+      ? 'chrome://settings/content/notifications'
+      : 'chrome://settings/content';
+  }
+  if (permissionId === 'notifications') {
+    return `chrome://settings/content/siteDetails?site=${encodeURIComponent(window.location.origin)}`;
+  }
   return `chrome://settings/content/siteDetails?site=${encodeURIComponent(window.location.origin)}`;
 }
 

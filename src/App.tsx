@@ -50,10 +50,18 @@ import {
   type DuluinNotificationDeepLink,
 } from './services/notificationService';
 import {
+  registerDevicePushToken,
+  revokeDevicePushToken,
+  subscribeForegroundFcmMessages,
+} from './services/deviceTokenService';
+import { subscribeLocalPushBroadcasts } from './services/notificationTrigger';
+import {
   clearPostLoginPermissionsHandled,
   inspectAllDevicePermissions,
+  isPostLoginPermissionsDismissed,
   markPostLoginPermissionsHandled,
   shouldPromptPostLoginPermissions,
+  wasPostLoginPermissionsHandled,
 } from './services/permissionsService';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
@@ -771,6 +779,16 @@ export default function App() {
         void refreshActiveStoreFromServer();
       } else if (ev.topic === 'products') {
         void dataRepository.listProducts(storeId, { preferServer: true }).catch(() => {});
+      } else if (ev.topic === 'push_alert' && ev.payload && consumerAccount) {
+        if (ev.payload.targetRole === 'consumer') {
+          void triggerSystemNotification({
+            dedupeKey: `sse-cons-${ev.at}-${ev.receiptNumber || ''}`,
+            title: ev.payload.title || 'Duluin',
+            body: ev.payload.body || '',
+            tag: `duluin-sse-cons-${ev.receiptNumber || ev.at}`,
+            data: ev.payload.data,
+          });
+        }
       }
     });
 
@@ -981,6 +999,14 @@ export default function App() {
         phone: consumerAccount?.phone || order.whatsappNumber,
         trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
       });
+      void registerDevicePushToken({
+        role: 'consumer',
+        userId: consumerAccount?.phone || order.whatsappNumber || 'consumer',
+        outletId: String(targetStoreId),
+        storeId: targetStoreId,
+        phone: consumerAccount?.phone || order.whatsappNumber,
+        token: savedCons?.token,
+      });
       void triggerSystemNotification({
         dedupeKey: `consumer-${order.receiptNumber}-incoming`,
         title: appCopyRef.current.notifConfirmedTitle(order.receiptNumber),
@@ -1099,6 +1125,7 @@ export default function App() {
       adInterstitialRef.current = null;
       setAdInterstitial(null);
       void unsubscribeCurrentPushDevice();
+      void revokeDevicePushToken();
       clearAllSavedSessions();
       clearPostLoginPermissionsHandled();
       setPostLoginPermModal(null);
@@ -1125,6 +1152,13 @@ export default function App() {
       phone?: string;
       trackedReceipts?: string[];
     }) => {
+      if (
+        isPostLoginPermissionsDismissed(ctx.roleContext) ||
+        wasPostLoginPermissionsHandled(ctx.roleContext)
+      ) {
+        markPostLoginPermissionsHandled(ctx.roleContext);
+        return;
+      }
       const snaps = await inspectAllDevicePermissions({ includeBluetooth: true });
       if (shouldPromptPostLoginPermissions(snaps, ctx.roleContext)) {
         setPostLoginPermModal({ open: true, ...ctx });
@@ -1179,6 +1213,13 @@ export default function App() {
             token: result.storeSession.token,
             storeId: normalized.id,
           });
+          void registerDevicePushToken({
+            role: result.storeSession.role,
+            userId: result.storeSession.staffAccount?.userId || normalized.userId,
+            outletId: String(normalized.id),
+            storeId: normalized.id,
+            token: result.storeSession.token,
+          });
         } else if (result.consumerSession) {
           setConsumerAccount(result.consumerSession.consumer);
           void syncPushSubscriptionWithServer({
@@ -1187,10 +1228,21 @@ export default function App() {
             phone: result.consumerSession.consumer.phone,
             trackedReceipts: getTrackedConsumerReceipts().map((r) => r.receiptNumber),
           });
+          void registerDevicePushToken({
+            role: 'consumer',
+            userId: result.consumerSession.consumer.phone,
+            phone: result.consumerSession.consumer.phone,
+            token: result.consumerSession.token,
+          });
         } else if (result.devSession) {
           setInitialDevToken(result.devSession.token);
           void syncPushSubscriptionWithServer({
             role: 'developer',
+            token: result.devSession.token,
+          });
+          void registerDevicePushToken({
+            role: 'developer',
+            userId: 'developer',
             token: result.devSession.token,
           });
         }
@@ -1211,13 +1263,49 @@ export default function App() {
     };
   }, [handleLogoutToLogin, isBarcodeConsumerMode, isOnline]);
 
-  // Listen to Service Worker notification clicks (foreground & background -> deep link)
+  // Listen to Service Worker notification clicks, foreground FCM, and cross-tab push broadcasts
   useEffect(() => {
     clearNotificationDeepLinkFromUrl();
-    return subscribeNotificationDeepLinks((payload) => {
+    const unsubLinks = subscribeNotificationDeepLinks((payload) => {
       setPendingDeepLink(payload);
     });
-  }, []);
+    const unsubFg = subscribeForegroundFcmMessages((msg) => {
+      const receipt = msg.data?.receiptNumber || '';
+      void triggerSystemNotification({
+        dedupeKey: `fg-fcm-${Date.now()}-${receipt}`,
+        title: msg.title,
+        body: msg.body,
+        tag: `duluin-fcm-${receipt || Date.now()}`,
+        data: msg.data
+          ? {
+              targetRole: msg.data.targetRole as
+                | 'consumer'
+                | 'staff'
+                | 'sprinter'
+                | 'owner'
+                | 'developer'
+                | undefined,
+              storeId: msg.data.storeId ? Number(msg.data.storeId) : undefined,
+              receiptNumber: receipt || undefined,
+              status: msg.data.status,
+              url: msg.data.url,
+            }
+          : undefined,
+      });
+    });
+    const unsubConsumerBc = consumerAccount
+      ? subscribeLocalPushBroadcasts({
+          role: 'consumer',
+          storeId: selectedStore?.id,
+          phone: consumerAccount.phone,
+        })
+      : () => {};
+    return () => {
+      unsubLinks();
+      unsubFg();
+      unsubConsumerBc();
+    };
+  }, [consumerAccount, selectedStore?.id]);
 
   // Apply notification click deep link cleanly to current authenticated role
   useEffect(() => {
@@ -1418,6 +1506,12 @@ export default function App() {
                 phone: consumer.phone,
                 trackedReceipts: tracked,
               });
+              void registerDevicePushToken({
+                role: 'consumer',
+                userId: consumer.phone,
+                phone: consumer.phone,
+                token: savedCons?.token,
+              });
               void openPostLoginPermissionsIfNeeded({
                 roleContext: 'consumer',
                 token: savedCons?.token,
@@ -1446,6 +1540,13 @@ export default function App() {
                 token,
                 storeId: normalizedStore.id,
               });
+              void registerDevicePushToken({
+                role,
+                userId: staffAccount?.userId || normalizedStore.userId,
+                outletId: String(normalizedStore.id),
+                storeId: normalizedStore.id,
+                token,
+              });
               void openPostLoginPermissionsIfNeeded({
                 roleContext: role,
                 token,
@@ -1462,6 +1563,11 @@ export default function App() {
               setView('developer');
               void syncPushSubscriptionWithServer({
                 role: 'developer',
+                token,
+              });
+              void registerDevicePushToken({
+                role: 'developer',
+                userId: 'developer',
                 token,
               });
               void openPostLoginPermissionsIfNeeded({

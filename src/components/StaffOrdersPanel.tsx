@@ -133,6 +133,14 @@ const ORDERS_COPY: Record<
     simulatingWebhookBtn: string;
     verifyPaymentOkMsg: (receiptNo: string) => string;
     simulateWebhookOkMsg: (receiptNo: string) => string;
+    tabIncomingQueue: (count: number) => string;
+    tabPreparingQueue: (count: number) => string;
+    tabReadyPrintQueue: (count: number) => string;
+    emptyPreparingTitle: string;
+    emptyReadyPrintTitle: string;
+    modalReceiptPreviewTitle: string;
+    waitingSprinterBeforePrintNote: string;
+    openDetailPrintBtn: string;
   }
 > = {
   id: {
@@ -245,6 +253,14 @@ const ORDERS_COPY: Record<
       `Pembayaran order ${receiptNo} dikonfirmasi Sudah Dibayar dan siap dikemas.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Simulasi webhook LUNAS berhasil untuk order ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Orderan Masuk (${count})`,
+    tabPreparingQueue: (count) => `Orderan Disiapkan (${count})`,
+    tabReadyPrintQueue: (count) => `Orderan Siap Cetak (${count})`,
+    emptyPreparingTitle: 'Belum ada orderan yang sedang disiapkan Sprinter',
+    emptyReadyPrintTitle: 'Belum ada orderan siap cetak saat ini',
+    modalReceiptPreviewTitle: 'Preview Struk Konsumen',
+    waitingSprinterBeforePrintNote: 'Menunggu Sprinter menyelesaikan checklist penyiapan sebelum struk dapat dicetak.',
+    openDetailPrintBtn: 'Lihat Detail & Struk',
   },
   zh: {
     disconnectedMsg: '蓝牙打印机连接已断开。',
@@ -350,6 +366,14 @@ const ORDERS_COPY: Record<
     simulatingWebhookBtn: '正在模拟...',
     verifyPaymentOkMsg: (receiptNo) => `订单 ${receiptNo} 已确认付款。`,
     simulateWebhookOkMsg: (receiptNo) => `订单 ${receiptNo} 模拟付款成功。`,
+    tabIncomingQueue: (count) => `新进订单 (${count})`,
+    tabPreparingQueue: (count) => `备货中 (${count})`,
+    tabReadyPrintQueue: (count) => `待打印 (${count})`,
+    emptyPreparingTitle: '暂无拣货员正在备货的订单',
+    emptyReadyPrintTitle: '暂无待打印小票的订单',
+    modalReceiptPreviewTitle: '顾客小票预览',
+    waitingSprinterBeforePrintNote: '需等待拣货员核对完成所有商品后才可打印小票。',
+    openDetailPrintBtn: '查看详情与小票',
   },
   en: {
     disconnectedMsg: 'Bluetooth printer connection disconnected.',
@@ -461,6 +485,14 @@ const ORDERS_COPY: Record<
       `Order ${receiptNo} payment confirmed and ready to pack.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Sandbox webhook PAID succeeded for order ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Incoming Orders (${count})`,
+    tabPreparingQueue: (count) => `Being Prepared (${count})`,
+    tabReadyPrintQueue: (count) => `Ready to Print (${count})`,
+    emptyPreparingTitle: 'No orders currently being prepared by Sprinter',
+    emptyReadyPrintTitle: 'No orders ready to print right now',
+    modalReceiptPreviewTitle: 'Customer Receipt Preview',
+    waitingSprinterBeforePrintNote: 'Waiting for Sprinter to complete preparation checklist before printing receipt.',
+    openDetailPrintBtn: 'View Details & Receipt',
   },
   de: {
     disconnectedMsg: 'Bluetooth-Druckerverbindung getrennt.',
@@ -573,6 +605,14 @@ const ORDERS_COPY: Record<
       `Zahlung für Bestellung ${receiptNo} bestätigt und bereit zum Verpacken.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Test-Webhook BEZAHLT erfolgreich für Bestellung ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Eingehend (${count})`,
+    tabPreparingQueue: (count) => `In Vorbereitung (${count})`,
+    tabReadyPrintQueue: (count) => `Druckbereit (${count})`,
+    emptyPreparingTitle: 'Aktuell wird keine Bestellung vom Sprinter vorbereitet',
+    emptyReadyPrintTitle: 'Aktuell keine druckbereiten Bestellungen',
+    modalReceiptPreviewTitle: 'Kundenbon-Vorschau',
+    waitingSprinterBeforePrintNote: 'Wartet auf Abschluss der Sprinter-Checkliste vor dem Bondruck.',
+    openDetailPrintBtn: 'Details & Bon ansehen',
   },
   vi: {
     disconnectedMsg: 'Đã ngắt kết nối máy in Bluetooth.',
@@ -685,6 +725,14 @@ const ORDERS_COPY: Record<
       `Đã xác nhận thanh toán đơn ${receiptNo} và sẵn sàng đóng gói.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Mô phỏng webhook ĐÃ THANH TOÁN thành công cho đơn ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Đơn mới (${count})`,
+    tabPreparingQueue: (count) => `Đang chuẩn bị (${count})`,
+    tabReadyPrintQueue: (count) => `Sẵn sàng in (${count})`,
+    emptyPreparingTitle: 'Hiện chưa có đơn nào Sprinter đang chuẩn bị',
+    emptyReadyPrintTitle: 'Hiện chưa có đơn nào sẵn sàng in hóa đơn',
+    modalReceiptPreviewTitle: 'Xem trước hóa đơn khách',
+    waitingSprinterBeforePrintNote: 'Đang chờ Sprinter hoàn tất kiểm hàng trước khi in hóa đơn.',
+    openDetailPrintBtn: 'Xem chi tiết & hóa đơn',
   },
   tl: {
     disconnectedMsg: 'Nadiskonekta ang koneksyon ng Bluetooth printer.',
@@ -797,6 +845,14 @@ const ORDERS_COPY: Record<
       `Nakumpirma ang bayad ng order ${receiptNo} at handa nang ibalot.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `Matagumpay ang test webhook na BAYAD NA para sa order ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Papasok (${count})`,
+    tabPreparingQueue: (count) => `Inihahanda (${count})`,
+    tabReadyPrintQueue: (count) => `Handang I-print (${count})`,
+    emptyPreparingTitle: 'Walang order na kasalukuyang inihahanda ng Sprinter',
+    emptyReadyPrintTitle: 'Walang order na handang i-print sa ngayon',
+    modalReceiptPreviewTitle: 'Preview ng Resibo ng Mamimili',
+    waitingSprinterBeforePrintNote: 'Naghihintay na matapos ng Sprinter ang checklist bago makapag-print ng resibo.',
+    openDetailPrintBtn: 'Tingnan ang Detalye at Resibo',
   },
   ko: {
     disconnectedMsg: '블루투스 프린터 연결이 해제되었습니다.',
@@ -909,6 +965,14 @@ const ORDERS_COPY: Record<
       `주문 ${receiptNo}의 결제가 확인되었으며 포장 준비가 완료되었습니다.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `주문 ${receiptNo}의 테스트 결제 웹훅이 성공했습니다.`,
+    tabIncomingQueue: (count) => `접수됨 (${count})`,
+    tabPreparingQueue: (count) => `준비 중 (${count})`,
+    tabReadyPrintQueue: (count) => `출력 대기 (${count})`,
+    emptyPreparingTitle: '현재 스프린터가 준비 중인 주문이 없습니다',
+    emptyReadyPrintTitle: '현재 출력 대기 중인 주문이 없습니다',
+    modalReceiptPreviewTitle: '고객 영수증 미리보기',
+    waitingSprinterBeforePrintNote: '스프린터가 상품 체크리스트를 완료한 후 영수증을 인쇄할 수 있습니다.',
+    openDetailPrintBtn: '상세 및 영수증 보기',
   },
   ja: {
     disconnectedMsg: 'Bluetoothプリンターの接続を切断しました。',
@@ -1021,6 +1085,14 @@ const ORDERS_COPY: Record<
       `注文 ${receiptNo} のお支払いが確認され、梱包準備完了です。`,
     simulateWebhookOkMsg: (receiptNo) =>
       `注文 ${receiptNo} の支払い済みテストWebhookが成功しました。`,
+    tabIncomingQueue: (count) => `新規受付 (${count})`,
+    tabPreparingQueue: (count) => `準備中 (${count})`,
+    tabReadyPrintQueue: (count) => `印刷待ち (${count})`,
+    emptyPreparingTitle: '現在スプリンターが準備中の注文はありません',
+    emptyReadyPrintTitle: '現在レシート印刷待ちの注文はありません',
+    modalReceiptPreviewTitle: 'お客様レシートプレビュー',
+    waitingSprinterBeforePrintNote: 'スプリンターが準備チェックリストを完了するとレシートを印刷できます。',
+    openDetailPrintBtn: '詳細とレシートを見る',
   },
   ar: {
     disconnectedMsg: 'تم قطع اتصال طابعة البلوتوث.',
@@ -1133,6 +1205,14 @@ const ORDERS_COPY: Record<
       `تم تأكيد دفع الطلب ${receiptNo} وهو جاهز للتجهيز.`,
     simulateWebhookOkMsg: (receiptNo) =>
       `نجحت محاكاة إشعار الدفع للطلب ${receiptNo}.`,
+    tabIncomingQueue: (count) => `الطلبات الواردة (${count})`,
+    tabPreparingQueue: (count) => `قيد التجهيز (${count})`,
+    tabReadyPrintQueue: (count) => `جاهز للطباعة (${count})`,
+    emptyPreparingTitle: 'لا توجد طلبات قيد التجهيز حالياً',
+    emptyReadyPrintTitle: 'لا توجد طلبات جاهزة للطباعة حالياً',
+    modalReceiptPreviewTitle: 'معاينة إيصال العميل',
+    waitingSprinterBeforePrintNote: 'بانتظار إكمال المُجهز لقائمة الفحص قبل طباعة الإيصال.',
+    openDetailPrintBtn: 'عرض التفاصيل والإيصال',
   },
   pt: {
     disconnectedMsg: 'Ligação à impressora Bluetooth terminada.',
@@ -1243,6 +1323,14 @@ const ORDERS_COPY: Record<
     simulatingWebhookBtn: 'Simulando...',
     verifyPaymentOkMsg: (receiptNo) => `Pagamento do pedido ${receiptNo} confirmado.`,
     simulateWebhookOkMsg: (receiptNo) => `Simulação concluída para ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Recebidos (${count})`,
+    tabPreparingQueue: (count) => `Em Preparo (${count})`,
+    tabReadyPrintQueue: (count) => `Prontos p/ Imprimir (${count})`,
+    emptyPreparingTitle: 'Nenhum pedido em separação no momento',
+    emptyReadyPrintTitle: 'Nenhum pedido pronto para imprimir no momento',
+    modalReceiptPreviewTitle: 'Pré-visualização do Recibo',
+    waitingSprinterBeforePrintNote: 'Aguardando o Sprinter concluir o checklist antes de imprimir o recibo.',
+    openDetailPrintBtn: 'Ver Detalhes e Recibo',
   },
   ms: {
     disconnectedMsg: 'Sambungan pencetak Bluetooth telah diputuskan.',
@@ -1353,6 +1441,14 @@ const ORDERS_COPY: Record<
     simulatingWebhookBtn: 'Menjalankan...',
     verifyPaymentOkMsg: (receiptNo) => `Bayaran pesanan ${receiptNo} disahkan.`,
     simulateWebhookOkMsg: (receiptNo) => `Simulasi webhook berjaya untuk pesanan ${receiptNo}.`,
+    tabIncomingQueue: (count) => `Pesanan Masuk (${count})`,
+    tabPreparingQueue: (count) => `Sedang Disiapkan (${count})`,
+    tabReadyPrintQueue: (count) => `Sedia Cetak (${count})`,
+    emptyPreparingTitle: 'Tiada pesanan sedang disiapkan oleh Sprinter buat masa ini',
+    emptyReadyPrintTitle: 'Tiada pesanan sedia cetak buat masa ini',
+    modalReceiptPreviewTitle: 'Pratonton Resit Pelanggan',
+    waitingSprinterBeforePrintNote: 'Menunggu Sprinter menyelesaikan senarai semak sebelum mencetak resit.',
+    openDetailPrintBtn: 'Lihat Butiran & Resit',
   },
 };
 
@@ -2060,9 +2156,14 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
   if (!order) return null;
 
-  const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const safeItems = Array.isArray(order.items) ? order.items : [];
+  const totalItems = safeItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
   const payMeta = getOrderPaymentMeta(order, copy);
   const prepMeta = getOrderPrepMeta(order, language);
+  const isReadyForPrint = order.status === 'ready_for_pickup';
+  const modalReceiptLines = isReadyForPrint
+    ? buildReceiptTextLines(salesOrderToReceiptPayload(order, storeName))
+    : [];
 
   return (
     <div
@@ -2159,9 +2260,9 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </h4>
 
             <div className="rounded-2xl border border-sky-100 divide-y divide-sky-100 overflow-hidden">
-              {order.items.map((item, idx) => {
+              {safeItems.map((item, idx) => {
                 const isEmpty = item.prepStatus === 'empty';
-                const isReady = item.prepStatus === 'ready';
+                const isReady = item.checked === true || item.prepStatus === 'ready';
                 const origTotal = item.originalLineTotal ?? item.unitPrice * item.quantity;
                 return (
                   <div
@@ -2240,6 +2341,26 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
 
+          {/* Struk Konsumen Preview ONLY inside Modal when Orderan Siap Cetak */}
+          {mode === 'incoming' && isReadyForPrint && modalReceiptLines.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="font-display text-sm font-extrabold text-emerald-900 flex items-center gap-2">
+                <Printer className="w-4 h-4 text-emerald-600" />
+                {copy.modalReceiptPreviewTitle}
+              </h4>
+              <pre className="bg-[#F8FAFC] border border-emerald-200 rounded-2xl p-3.5 text-[11px] sm:text-xs font-mono text-[#1E293B] whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
+                {modalReceiptLines.join('\n')}
+              </pre>
+            </div>
+          )}
+
+          {mode === 'incoming' && !isReadyForPrint && (
+            <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3.5 text-xs sm:text-sm text-[#0369A1] font-semibold flex items-start gap-2">
+              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{copy.waitingSprinterBeforePrintNote}</span>
+            </div>
+          )}
+
           {mode === 'incoming' && payMeta.isOnlineUnpaid && (
             <div className="rounded-2xl bg-orange-50 border border-orange-200 p-3.5 text-xs sm:text-sm text-orange-900 space-y-3">
               <div className="flex items-start gap-2.5">
@@ -2291,7 +2412,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             >
               {copy.closeBtn}
             </button>
-            {mode === 'incoming' && onPrintOrder && (
+            {mode === 'incoming' && isReadyForPrint && onPrintOrder && (
               <button
                 type="button"
                 disabled={printing || payMeta.isOnlineUnpaid}
@@ -2464,6 +2585,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   const { language, tr } = useI18n();
   const copy = ORDERS_COPY[language] || ORDERS_COPY.id;
   const prepCopy = ORDERS_PREP_COPY[language] || ORDERS_PREP_COPY.id;
+  const [activeQueueTab, setActiveQueueTab] = useState<'incoming' | 'preparing' | 'ready_for_pickup'>('incoming');
   const [reviewOrder, setReviewOrder] = useState<SalesOrderRecord | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState<string | null>(null);
   const [verifyingReceipt, setVerifyingReceipt] = useState<string | null>(null);
@@ -2475,14 +2597,36 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
   } | null>(null);
   const [completingFallback, setCompletingFallback] = useState(false);
 
+  const safeOrders = Array.isArray(orders) ? orders : [];
+  const incomingTabOrders = safeOrders.filter((o) => (o.status || 'incoming') === 'incoming');
+  const preparingTabOrders = safeOrders.filter((o) => o.status === 'preparing');
+  const readyPrintTabOrders = safeOrders.filter((o) => o.status === 'ready_for_pickup');
+  const displayedOrders =
+    activeQueueTab === 'preparing'
+      ? preparingTabOrders
+      : activeQueueTab === 'ready_for_pickup'
+        ? readyPrintTabOrders
+        : incomingTabOrders;
+
   useEffect(() => {
-    if (!focusReceiptNumber || orders.length === 0) return;
-    const match = orders.find((o) => o.receiptNumber === focusReceiptNumber);
+    if (!focusReceiptNumber || safeOrders.length === 0) return;
+    const match = safeOrders.find((o) => o.receiptNumber === focusReceiptNumber);
     if (match) {
+      if (match.status === 'preparing') setActiveQueueTab('preparing');
+      else if (match.status === 'ready_for_pickup') setActiveQueueTab('ready_for_pickup');
+      else setActiveQueueTab('incoming');
       setReviewOrder(match);
       onFocusReceiptConsumed?.();
     }
-  }, [focusReceiptNumber, onFocusReceiptConsumed, orders]);
+  }, [focusReceiptNumber, onFocusReceiptConsumed, safeOrders]);
+
+  useEffect(() => {
+    if (!reviewOrder) return;
+    const latest = safeOrders.find((o) => o.receiptNumber === reviewOrder.receiptNumber);
+    if (latest && latest !== reviewOrder) {
+      setReviewOrder(latest);
+    }
+  }, [safeOrders, reviewOrder]);
 
   const finalizeOrderPrinted = async (
     order: SalesOrderRecord,
@@ -2683,38 +2827,86 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
           className="min-h-[44px] px-4 py-2 rounded-full bg-[#F0F9FF] border border-sky-200 hover:bg-[#E0F2FE] text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer self-start sm:self-auto disabled:opacity-60 btn-pastel-spring"
         >
           <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
-          {copy.refreshBtn(orders.length)}
+          {copy.refreshBtn(safeOrders.length)}
         </button>
       </div>
 
-      {loading && orders.length === 0 ? (
+      {/* 3 Real-Time Synchronized Order Tabs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 rounded-2xl bg-[#F8FAFC] border border-sky-100">
+        <button
+          type="button"
+          onClick={() => setActiveQueueTab('incoming')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+            activeQueueTab === 'incoming'
+              ? 'bg-amber-500 text-white shadow-xs'
+              : 'text-[#475569] hover:bg-white'
+          }`}
+        >
+          <Inbox className="w-4 h-4 shrink-0" />
+          <span>{copy.tabIncomingQueue(incomingTabOrders.length)}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveQueueTab('preparing')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+            activeQueueTab === 'preparing'
+              ? 'bg-[#0284C7] text-white shadow-xs'
+              : 'text-[#475569] hover:bg-white'
+          }`}
+        >
+          <Clock className="w-4 h-4 shrink-0" />
+          <span>{copy.tabPreparingQueue(preparingTabOrders.length)}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveQueueTab('ready_for_pickup')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+            activeQueueTab === 'ready_for_pickup'
+              ? 'bg-[#10B981] text-white shadow-xs'
+              : 'text-[#475569] hover:bg-white'
+          }`}
+        >
+          <Printer className="w-4 h-4 shrink-0" />
+          <span>{copy.tabReadyPrintQueue(readyPrintTabOrders.length)}</span>
+        </button>
+      </div>
+
+      {loading && safeOrders.length === 0 ? (
         <div className="rounded-2xl border border-sky-100 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
           <p className="text-sm text-[#475569]">{copy.loadingIncoming}</p>
         </div>
-      ) : orders.length === 0 ? (
+      ) : displayedOrders.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-sky-200 bg-[#F0F9FF]/60 p-10 text-center space-y-2">
           <Package className="w-10 h-10 text-[#38BDF8] mx-auto" />
           <p className="font-display font-bold text-[#1E293B] text-base">
-            {copy.emptyIncomingTitle}
+            {activeQueueTab === 'preparing'
+              ? copy.emptyPreparingTitle
+              : activeQueueTab === 'ready_for_pickup'
+                ? copy.emptyReadyPrintTitle
+                : copy.emptyIncomingTitle}
           </p>
-          <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
-            {copy.emptyIncomingDesc.p1}
-            <strong>{copy.emptyIncomingDesc.b1}</strong>
-            {copy.emptyIncomingDesc.p2}
-          </p>
+          {activeQueueTab === 'incoming' && (
+            <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
+              {copy.emptyIncomingDesc.p1}
+              <strong>{copy.emptyIncomingDesc.b1}</strong>
+              {copy.emptyIncomingDesc.p2}
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
-          {orders.map((order) => {
-            const itemCount = order.items.reduce((sum, it) => sum + it.quantity, 0);
-            const isPrintingThis = printingReceipt === order.receiptNumber;
+          {displayedOrders.map((order) => {
+            const safeItems = Array.isArray(order.items) ? order.items : [];
+            const itemCount = safeItems.reduce((sum, it) => sum + (Number(it?.quantity) || 0), 0);
             const payMeta = getOrderPaymentMeta(order, copy);
             const prepMeta = getOrderPrepMeta(order, language);
             const feeAmount = Number(order.serviceFee ?? order.priorityFee ?? 0);
             const itemPreviewText =
-              order.items.length > 0
-                ? `${order.items
+              safeItems.length > 0
+                ? `${safeItems
                     .slice(0, 3)
                     .map((it) =>
                       it.prepStatus === 'empty'
@@ -2722,15 +2914,16 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                         : `${it.productName}${it.quantity > 1 ? ` (${it.quantity}x)` : ''}`
                     )
                     .join(', ')}${
-                    order.items.length > 3
-                      ? prepCopy.moreItemsCount(order.items.length - 3)
+                    safeItems.length > 3
+                      ? prepCopy.moreItemsCount(safeItems.length - 3)
                       : ''
                   }`
                 : `${itemCount} ${copy.itemsUnit}`;
             return (
               <article
                 key={order.receiptNumber}
-                className={`rounded-2xl border bg-white p-4 sm:p-5 shadow-xs space-y-3 ${
+                onClick={() => setReviewOrder(order)}
+                className={`rounded-2xl border bg-white p-4 sm:p-5 shadow-xs space-y-3 cursor-pointer transition-colors hover:border-sky-300 hover:bg-sky-50/30 ${
                   order.status === 'ready_for_pickup' ? 'border-emerald-300' : 'border-slate-200'
                 }`}
               >
@@ -2780,7 +2973,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                   </p>
                 </div>
 
-                <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
                   <p className="text-xs text-slate-600 font-medium tabular-nums">
                     {prepCopy.subtotalShort}: {formatRupiah(order.subtotalAmount)}
                     {feeAmount > 0 ? ` + ${copy.serviceFeeLabel}: ${formatRupiah(feeAmount)}` : ''}{' '}
@@ -2790,39 +2983,26 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                     </strong>
                   </p>
 
-                  {payMeta.isOnlineUnpaid && (
-                    <p className="text-xs font-semibold text-orange-700">
-                      {copy.unpaidPrintBlockedShort}
-                    </p>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setReviewOrder(order)}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-[#1E293B] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Eye className="w-4 h-4 text-[#0284C7]" />
-                      <span>{copy.reviewOrderBtn}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isPrintingThis || payMeta.isOnlineUnpaid}
-                      title={payMeta.isOnlineUnpaid ? copy.unpaidPrintBlockedShort : undefined}
-                      onClick={() => handlePrintOrderClick(order)}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {isPrintingThis ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : payMeta.isOnlineUnpaid ? (
-                        <Lock className="w-4 h-4" />
-                      ) : (
-                        <Printer className="w-4 h-4" />
-                      )}
-                      <span>{isPrintingThis ? copy.printingBtn : copy.printReceiptBtn}</span>
-                    </button>
-                  </div>
+                  {/* NO external Cetak Struk button on list cards; clicking opens OrderDetailModal */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setReviewOrder(order);
+                    }}
+                    className={`min-h-[40px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer ${
+                      order.status === 'ready_for_pickup'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-white border-slate-300 hover:bg-slate-50 text-[#1E293B]'
+                    }`}
+                  >
+                    <Eye className="w-4 h-4 text-[#0284C7]" />
+                    <span>
+                      {order.status === 'ready_for_pickup'
+                        ? copy.openDetailPrintBtn
+                        : copy.reviewOrderBtn}
+                    </span>
+                  </button>
                 </div>
               </article>
             );

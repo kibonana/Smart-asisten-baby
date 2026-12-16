@@ -28,6 +28,7 @@ import type { AppLanguage } from '../i18n/types';
 import { toFriendlyErrorMessage } from '../services/apiClient';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
+import { triggerSprinterOrderNotification } from '../services/notificationTrigger';
 import {
   defaultStorePaymentSettingsClient,
   subscribeSingleOrderInFirestore,
@@ -1086,6 +1087,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [checkingOnlineStatus, setCheckingOnlineStatus] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const completedCallbackSentRef = useRef<string | null>(null);
+  const notifiedSprinterOrdersRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let active = true;
@@ -1331,6 +1333,17 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
   useEffect(() => {
     if (onlineWaitingOrder && onlineWaitingOrder.paymentStatus === 'paid') {
+      if (!notifiedSprinterOrdersRef.current.has(onlineWaitingOrder.receiptNumber)) {
+        notifiedSprinterOrdersRef.current.add(onlineWaitingOrder.receiptNumber);
+        void triggerSprinterOrderNotification({
+          orderId: onlineWaitingOrder.receiptNumber,
+          storeId: store.id,
+          customerName: onlineWaitingOrder.customerName || 'Konsumen',
+          itemCount: Array.isArray(onlineWaitingOrder.items)
+            ? onlineWaitingOrder.items.length
+            : 1,
+        });
+      }
       if (completedCallbackSentRef.current === onlineWaitingOrder.receiptNumber) return;
       const t = window.setTimeout(() => {
         if (completedCallbackSentRef.current !== onlineWaitingOrder.receiptNumber) {
@@ -1341,7 +1354,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       return () => window.clearTimeout(t);
     }
     return undefined;
-  }, [onlineWaitingOrder, onOrderSubmitted]);
+  }, [onlineWaitingOrder, onOrderSubmitted, store.id]);
 
   const handleCopyValue = async (key: string, value: string) => {
     if (!value) return;
@@ -1411,6 +1424,15 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           createdAt: order.createdAt,
         });
         dispatchLocalStoreSync('orders', store.id, order.receiptNumber);
+        if (!notifiedSprinterOrdersRef.current.has(order.receiptNumber)) {
+          notifiedSprinterOrdersRef.current.add(order.receiptNumber);
+          void triggerSprinterOrderNotification({
+            orderId: order.receiptNumber,
+            storeId: store.id,
+            customerName: order.customerName || 'Konsumen',
+            itemCount: Array.isArray(order.items) ? order.items.length : 1,
+          });
+        }
         setCashSubmittedOrder(order);
         return;
       }

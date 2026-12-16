@@ -1,7 +1,11 @@
 import React from 'react';
-import { ShieldCheck, X } from 'lucide-react';
+import { EyeOff, ShieldCheck, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { DEVICE_PERMISSIONS_COPY } from '../i18n/dictionaries/devicePermissions';
+import {
+  dismissPostLoginPermissions,
+  hideNotificationBanner,
+} from '../services/permissionsService';
 import { DevicePermissionsPanel } from './DevicePermissionsPanel';
 
 interface DevicePermissionsModalProps {
@@ -27,6 +31,11 @@ export const DevicePermissionsModal: React.FC<DevicePermissionsModalProps> = ({
   const copy = DEVICE_PERMISSIONS_COPY[language] || DEVICE_PERMISSIONS_COPY.en;
 
   if (!open) return null;
+
+  const handleDismissAndHide = () => {
+    dismissPostLoginPermissions(roleContext, true);
+    onClose();
+  };
 
   return (
     <div
@@ -74,13 +83,24 @@ export const DevicePermissionsModal: React.FC<DevicePermissionsModalProps> = ({
             storeId={storeId}
             phone={phone}
             trackedReceipts={trackedReceipts}
+            onAllCoreGranted={() => {
+              hideNotificationBanner(roleContext, true);
+            }}
           />
 
-          <div className="pt-1">
+          <div className="pt-1 flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={handleDismissAndHide}
+              className="flex-1 min-h-[48px] px-4 py-3 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <EyeOff className="w-4 h-4 shrink-0" />
+              <span>{copy.hideDoneBtn}</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-[#0F172A] hover:bg-[#1E293B] text-white font-display font-extrabold text-sm cursor-pointer transition-colors"
+              className="flex-1 min-h-[48px] px-5 py-3 rounded-2xl bg-[#0F172A] hover:bg-[#1E293B] text-white font-display font-extrabold text-xs sm:text-sm cursor-pointer transition-colors"
             >
               {copy.continueBtn}
             </button>

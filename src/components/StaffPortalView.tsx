@@ -62,6 +62,10 @@ import {
   triggerSystemNotification,
   unsubscribeCurrentPushDevice,
 } from '../services/notificationService';
+import {
+  registerDevicePushToken,
+  revokeDevicePushToken,
+} from '../services/deviceTokenService';
 import { isFirebaseConfigured } from '../services/firebase';
 import { safeParseJsonResponse, toFriendlyErrorMessage } from '../services/apiClient';
 import {
@@ -504,6 +508,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const handleUnauthorized = useCallback(() => {
     void unsubscribeCurrentPushDevice();
+    void revokeDevicePushToken();
     clearStoreSession();
     setStaffToken(null);
     setOwnerToken(null);
@@ -1036,6 +1041,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         token: result.staffToken,
         storeId: result.store.id,
       });
+      void registerDevicePushToken({
+        role: result.role,
+        userId: result.staffAccount?.userId || result.store.userId,
+        outletId: String(result.store.id),
+        storeId: result.store.id,
+        token: result.staffToken,
+      });
     } catch (err: unknown) {
       setAuthError(tr(toFriendlyAuthError(err, copy.errLoginFailed)));
     } finally {
@@ -1086,6 +1098,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       role: staffRole,
       token: staffToken,
       storeId: bound.id,
+    });
+    void registerDevicePushToken({
+      role: staffRole,
+      userId: staffAccount?.userId || bound.userId,
+      outletId: String(bound.id),
+      storeId: bound.id,
+      token: staffToken,
     });
     await loadProducts(bound.id);
     await loadIncomingOrders(bound.id, staffToken);
@@ -1973,6 +1992,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   const handleLogoutPortal = () => {
     void unsubscribeCurrentPushDevice();
+    void revokeDevicePushToken();
     clearStoreSession();
     setStaffToken(null);
     setOwnerToken(null);
@@ -2389,9 +2409,15 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   )
                   .join(', ');
                 return (
-                  <div
+                  <button
                     key={order.receiptNumber}
-                    className="rounded-2xl bg-white border border-slate-200 p-4 shadow-xs space-y-2"
+                    type="button"
+                    onClick={() => {
+                      setLocalFocusReceipt(order.receiptNumber);
+                      setActiveTab('incoming');
+                      setOrdersSubTab('incoming');
+                    }}
+                    className="w-full text-left rounded-2xl bg-white hover:bg-sky-50/40 border border-slate-200 hover:border-sky-300 p-4 shadow-xs space-y-2 transition-colors cursor-pointer"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-display text-sm font-extrabold text-[#1E293B]">
@@ -2425,19 +2451,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                       <span className="font-mono text-xs font-extrabold text-[#1E293B]">
                         {copy.totalLabel}: {formatRupiah(order.totalAmount)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLocalFocusReceipt(order.receiptNumber);
-                          setActiveTab('incoming');
-                          setOrdersSubTab('incoming');
-                        }}
-                        className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-extrabold cursor-pointer"
-                      >
-                        {copy.processAndPrintBtn}
-                      </button>
+                      <span className="text-xs font-extrabold text-[#0284C7]">
+                        {copy.viewAllCount(order.items.length)}
+                      </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

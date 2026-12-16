@@ -69,6 +69,7 @@ export interface SprinterPortalCopy {
   claimingBtn: string;
   continuePrepBtn: string;
   claimAndPrepBtn: string;
+  takeoverAndPrepBtn: string;
   emptyReadyTitle: string;
   emptyReadyDesc: string;
   readyCashierBadge: (receipt: string) => string;
@@ -78,6 +79,14 @@ export interface SprinterPortalCopy {
   emptyCountZero: (count: number) => string;
   otherCategory: string;
   timeZoneSuffix: string;
+  checklistTitle: (checked: number, total: number) => string;
+  customerNoteLabel: string;
+  uncheckedHint: (remaining: number) => string;
+  allCheckedHint: string;
+  itemCheckedBadge: string;
+  itemUncheckedBadge: string;
+  checkItemAria: (name: string) => string;
+  uncheckItemAria: (name: string) => string;
 }
 
 export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
@@ -138,7 +147,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     confirmRemainingBtn: 'Tandai Sisa Ada & Selesai',
     recheckCategoriesBtn: 'Periksa Kategori Lagi',
     sendingToCashier: 'Mengirim ke Kasir...',
-    markOrderReadyBtn: 'Orderan Siap Diambil',
+    markOrderReadyBtn: 'Orderan Siap',
     tabIncoming: (count) => `Orderan Masuk (${count})`,
     tabReady: (count) => `Siap Diambil (${count})`,
     loadingIncoming: 'Memuat orderan masuk...',
@@ -151,6 +160,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Mengambil...',
     continuePrepBtn: 'Lanjutkan Penyiapan',
     claimAndPrepBtn: 'Ambil & Siapkan',
+    takeoverAndPrepBtn: 'Ambil Alih & Lanjutkan',
     emptyReadyTitle: 'Belum Ada Orderan Siap Diambil',
     emptyReadyDesc:
       'Orderan yang sudah selesai Anda siapkan akan tercatat di sini sambil menunggu kasir mencetak struk.',
@@ -161,6 +171,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} barang kosong (Rp 0)`,
     otherCategory: 'Lainnya',
     timeZoneSuffix: ' WIB',
+    checklistTitle: (checked, total) => `Checklist Penyiapan Barang (${checked}/${total} selesai)`,
+    customerNoteLabel: 'Catatan Konsumen:',
+    uncheckedHint: (remaining) => `Centang semua ${remaining} barang tersisa untuk memunculkan tombol Orderan Siap.`,
+    allCheckedHint: 'Semua barang sudah dicentang hijau! Klik Orderan Siap untuk mengirim notifikasi ke konsumen & kasir.',
+    itemCheckedBadge: 'Sudah Dicek',
+    itemUncheckedBadge: 'Belum Dicek',
+    checkItemAria: (name) => `Centang ${name} sudah dicek`,
+    uncheckItemAria: (name) => `Batalkan centang ${name}`,
   },
   en: {
     defaultSprinterName: 'Store Sprinter',
@@ -232,6 +250,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Claiming...',
     continuePrepBtn: 'Continue Picking',
     claimAndPrepBtn: 'Claim & Prepare',
+    takeoverAndPrepBtn: 'Take Over & Continue',
     emptyReadyTitle: 'No Orders Ready for Pickup Yet',
     emptyReadyDesc:
       'Orders you finish preparing will appear here while waiting for the cashier to print the receipt.',
@@ -242,6 +261,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} out-of-stock items (Rp 0)`,
     otherCategory: 'Others',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Picking Checklist (${checked}/${total} checked)`,
+    customerNoteLabel: 'Customer Note:',
+    uncheckedHint: (remaining) => `Check all ${remaining} remaining items to unlock the Order Ready button.`,
+    allCheckedHint: 'All items checked green! Tap Order Ready to notify the customer & cashier.',
+    itemCheckedBadge: 'Checked',
+    itemUncheckedBadge: 'Unchecked',
+    checkItemAria: (name) => `Check ${name} as prepared`,
+    uncheckItemAria: (name) => `Uncheck ${name}`,
   },
   de: {
     defaultSprinterName: 'Markt-Sprinter',
@@ -316,6 +343,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Übernehme...',
     continuePrepBtn: 'Weiter vorbereiten',
     claimAndPrepBtn: 'Übernehmen & vorbereiten',
+    takeoverAndPrepBtn: 'Übernehmen & Fortsetzen',
     emptyReadyTitle: 'Noch keine abholbereiten Bestellungen',
     emptyReadyDesc:
       'Fertig vorbereitete Bestellungen erscheinen hier, bis die Kasse den Bon druckt.',
@@ -326,6 +354,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} leere Artikel (Rp 0)`,
     otherCategory: 'Sonstiges',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Kommissionierungsliste (${checked}/${total} geprüft)`,
+    customerNoteLabel: 'Kundenhinweis:',
+    uncheckedHint: (remaining) => `Haken Sie die verbleibenden ${remaining} Artikel ab, um "Bestellung abholbereit" anzuzeigen.`,
+    allCheckedHint: 'Alle Artikel grün abgehakt! Klicken Sie auf Bestellung abholbereit.',
+    itemCheckedBadge: 'Geprüft',
+    itemUncheckedBadge: 'Ungeprüft',
+    checkItemAria: (name) => `${name} abhaken`,
+    uncheckItemAria: (name) => `Haken bei ${name} entfernen`,
   },
   vi: {
     defaultSprinterName: 'Nhân viên chuẩn bị đơn',
@@ -399,6 +435,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Đang nhận...',
     continuePrepBtn: 'Tiếp tục chuẩn bị',
     claimAndPrepBtn: 'Nhận & Chuẩn bị',
+    takeoverAndPrepBtn: 'Nhận thay & Tiếp tục',
     emptyReadyTitle: 'Chưa có đơn nào sẵn sàng lấy',
     emptyReadyDesc:
       'Đơn bạn đã chuẩn bị xong sẽ hiển thị ở đây trong khi chờ thu ngân in hóa đơn.',
@@ -409,6 +446,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} món hết hàng (Rp 0)`,
     otherCategory: 'Khác',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Danh sách kiểm hàng (${checked}/${total} hoàn tất)`,
+    customerNoteLabel: 'Ghi chú của khách:',
+    uncheckedHint: (remaining) => `Đánh dấu đủ ${remaining} món còn lại để hiển thị nút Đơn hàng sẵn sàng.`,
+    allCheckedHint: 'Tất cả món đã xanh! Nhấn Đơn hàng sẵn sàng để báo khách & thu ngân.',
+    itemCheckedBadge: 'Đã kiểm',
+    itemUncheckedBadge: 'Chưa kiểm',
+    checkItemAria: (name) => `Đánh dấu đã kiểm ${name}`,
+    uncheckItemAria: (name) => `Bỏ chọn ${name}`,
   },
   tl: {
     defaultSprinterName: 'Sprinter ng Tindahan',
@@ -483,6 +528,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Kinukuha...',
     continuePrepBtn: 'Ipagpatuloy ang Paghahanda',
     claimAndPrepBtn: 'Kunin & Ihanda',
+    takeoverAndPrepBtn: 'Kunin & Ipagpatuloy',
     emptyReadyTitle: 'Wala Pang Order na Handa nang Kunin',
     emptyReadyDesc:
       'Makikita rito ang mga natapos mong ihanda habang naghihintay sa kahera na mag-print ng resibo.',
@@ -493,6 +539,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} walang stock (Rp 0)`,
     otherCategory: 'Iba pa',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Checklist ng Paghahanda (${checked}/${total} tapos)`,
+    customerNoteLabel: 'Tala ng Mamimili:',
+    uncheckedHint: (remaining) => `I-check ang lahat ng ${remaining} natitirang item upang lumabas ang button na Handa na.`,
+    allCheckedHint: 'Lahat ng item ay berde na! Pindutin ang Handa na ang Order.',
+    itemCheckedBadge: 'Nasuri na',
+    itemUncheckedBadge: 'Hindi pa nasusuri',
+    checkItemAria: (name) => `I-check ang ${name}`,
+    uncheckItemAria: (name) => `I-uncheck ang ${name}`,
   },
   ko: {
     defaultSprinterName: '매장 피커',
@@ -566,6 +620,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: '배정 중...',
     continuePrepBtn: '계속 준비하기',
     claimAndPrepBtn: '수락 및 준비',
+    takeoverAndPrepBtn: '인수 후 계속하기',
     emptyReadyTitle: '픽업 준비 완료된 주문이 없습니다',
     emptyReadyDesc: '준비가 완료된 주문은 계산대에서 영수증을 출력할 때까지 여기에 표시됩니다.',
     readyCashierBadge: (receipt) => `주문 #${receipt} · 계산대 픽업 준비 완료`,
@@ -575,6 +630,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `품절 ${count}개 (Rp 0)`,
     otherCategory: '기타',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `준비 체크리스트 (${checked}/${total} 완료)`,
+    customerNoteLabel: '고객 메모:',
+    uncheckedHint: (remaining) => `남은 ${remaining}개 상품을 모두 체크하면 주문 준비 완료 버튼이 표시됩니다.`,
+    allCheckedHint: '모든 상품이 녹색으로 체크되었습니다! 픽업 준비 완료를 누르세요.',
+    itemCheckedBadge: '확인됨',
+    itemUncheckedBadge: '미확인',
+    checkItemAria: (name) => `${name} 체크`,
+    uncheckItemAria: (name) => `${name} 체크 해제`,
   },
   ja: {
     defaultSprinterName: '店舗ピッカー',
@@ -649,6 +712,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: '引き受け中...',
     continuePrepBtn: '準備を続ける',
     claimAndPrepBtn: '引き受けて準備',
+    takeoverAndPrepBtn: '引き継いで続行',
     emptyReadyTitle: '準備完了の注文はありません',
     emptyReadyDesc: '準備が完了した注文はレジでレシート印刷されるまでここに表示されます。',
     readyCashierBadge: (receipt) => `注文 #${receipt} · レジ受取準備完了`,
@@ -658,6 +722,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `欠品 ${count} 点 (Rp 0)`,
     otherCategory: 'その他',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `準備チェックリスト (${checked}/${total} 完了)`,
+    customerNoteLabel: 'お客様のメモ:',
+    uncheckedHint: (remaining) => `残り ${remaining} 点をすべてチェックすると「受取準備完了」ボタンが表示されます。`,
+    allCheckedHint: '全商品のチェックが完了しました！受取準備完了を押してください。',
+    itemCheckedBadge: '確認済み',
+    itemUncheckedBadge: '未確認',
+    checkItemAria: (name) => `${name} をチェック`,
+    uncheckItemAria: (name) => `${name} のチェックを外す`,
   },
   ar: {
     defaultSprinterName: 'مُجهز الطلبات',
@@ -730,6 +802,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'جاري الاستلام...',
     continuePrepBtn: 'متابعة التجهيز',
     claimAndPrepBtn: 'استلام وتجهيز',
+    takeoverAndPrepBtn: 'تولي ومتابعة التجهيز',
     emptyReadyTitle: 'لا توجد طلبات جاهزة للاستلام بعد',
     emptyReadyDesc: 'ستظهر الطلبات المكتملة هنا بانتظار طباعة الإيصال من الكاشير.',
     readyCashierBadge: (receipt) => `طلب #${receipt} · جاهز عند الكاشير`,
@@ -739,6 +812,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} منتجات غير متوفرة (Rp 0)`,
     otherCategory: 'أخرى',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `قائمة فحص التجهيز (${checked}/${total} مكتمل)`,
+    customerNoteLabel: 'ملاحظة العميل:',
+    uncheckedHint: (remaining) => `قم بوضع علامة على جميع الأصناف المتبقية (${remaining}) لإظهار زر الطلب جاهز.`,
+    allCheckedHint: 'جميع الأصناف مكتملة باللون الأخضر! اضغط الطلب جاهز للاستلام.',
+    itemCheckedBadge: 'تم الفحص',
+    itemUncheckedBadge: 'لم يُفحص',
+    checkItemAria: (name) => `تحديد ${name} كمكتمل`,
+    uncheckItemAria: (name) => `إلغاء تحديد ${name}`,
   },
   zh: {
     defaultSprinterName: '门店拣货员',
@@ -809,6 +890,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: '接单中...',
     continuePrepBtn: '继续拣货',
     claimAndPrepBtn: '接单并准备',
+    takeoverAndPrepBtn: '接管并继续拣货',
     emptyReadyTitle: '暂无待取货订单',
     emptyReadyDesc: '您备货完成的订单将显示在此处，等待收银台打印小票。',
     readyCashierBadge: (receipt) => `订单 #${receipt} · 收银台待取`,
@@ -818,6 +900,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} 件缺货 (Rp 0)`,
     otherCategory: '其他',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `备货核对清单 (${checked}/${total} 已核对)`,
+    customerNoteLabel: '顾客备注：',
+    uncheckedHint: (remaining) => `请勾选剩余全部 ${remaining} 件商品后，才会显示“订单已备好”按钮。`,
+    allCheckedHint: '全部商品已核对变绿！点击“订单已备好待取”以通知顾客与收银台。',
+    itemCheckedBadge: '已核对',
+    itemUncheckedBadge: '未核对',
+    checkItemAria: (name) => `勾选 ${name}`,
+    uncheckItemAria: (name) => `取消勾选 ${name}`,
   },
   pt: {
     defaultSprinterName: 'Separador da Loja',
@@ -892,6 +982,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Assumindo...',
     continuePrepBtn: 'Continuar Separação',
     claimAndPrepBtn: 'Assumir e Separar',
+    takeoverAndPrepBtn: 'Assumir e Continuar',
     emptyReadyTitle: 'Nenhum Pedido Pronto para Retirada',
     emptyReadyDesc:
       'Os pedidos que você concluir ficarão aqui aguardando o caixa imprimir o recibo.',
@@ -902,6 +993,14 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} itens em falta (Rp 0)`,
     otherCategory: 'Outros',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Checklist de Separação (${checked}/${total} concluídos)`,
+    customerNoteLabel: 'Observação do Cliente:',
+    uncheckedHint: (remaining) => `Marque todos os ${remaining} itens restantes para liberar o botão Pedido Pronto.`,
+    allCheckedHint: 'Todos os itens marcados em verde! Toque em Pedido Pronto para Retirada.',
+    itemCheckedBadge: 'Conferido',
+    itemUncheckedBadge: 'Pendente',
+    checkItemAria: (name) => `Marcar ${name}`,
+    uncheckItemAria: (name) => `Desmarcar ${name}`,
   },
   ms: {
     defaultSprinterName: 'Sprinter Kedai',
@@ -976,6 +1075,7 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     claimingBtn: 'Mengambil...',
     continuePrepBtn: 'Teruskan Penyediaan',
     claimAndPrepBtn: 'Ambil & Siapkan',
+    takeoverAndPrepBtn: 'Ambil Alih & Teruskan',
     emptyReadyTitle: 'Belum Ada Pesanan Sedia Diambil',
     emptyReadyDesc:
       'Pesanan yang selesai disiapkan akan direkodkan di sini sementara menunggu juruwang mencetak resit.',
@@ -986,5 +1086,13 @@ export const SPRINTER_PORTAL_COPY: Record<AppLanguage, SprinterPortalCopy> = {
     emptyCountZero: (count) => `${count} barang kosong (Rp 0)`,
     otherCategory: 'Lain-lain',
     timeZoneSuffix: '',
+    checklistTitle: (checked, total) => `Senarai Semak Penyediaan (${checked}/${total} selesai)`,
+    customerNoteLabel: 'Nota Pelanggan:',
+    uncheckedHint: (remaining) => `Tandakan semua ${remaining} baki barang untuk memaparkan butang Pesanan Sedia.`,
+    allCheckedHint: 'Semua barang bertukar hijau! Tekan Pesanan Sedia Diambil untuk maklumkan pelanggan & juruwang.',
+    itemCheckedBadge: 'Sudah Disemak',
+    itemUncheckedBadge: 'Belum Disemak',
+    checkItemAria: (name) => `Tandakan ${name}`,
+    uncheckItemAria: (name) => `Nyahpilih ${name}`,
   },
 };

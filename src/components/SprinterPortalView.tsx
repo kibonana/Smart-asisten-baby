@@ -7,10 +7,10 @@ import {
   ChevronRight,
   Clock,
   Inbox,
-  Layers,
   Loader2,
   Lock,
   LogOut,
+  MessageSquareText,
   Package,
   RefreshCw,
   ShoppingBag,
@@ -25,6 +25,11 @@ import {
   subscribeStoreCategoriesInFirestore,
   subscribeStoreOrdersInFirestore,
 } from '../services/firestoreSync';
+import { triggerSystemNotification } from '../services/notificationService';
+import {
+  subscribeLocalPushBroadcasts,
+  triggerConsumerReadyNotification,
+} from '../services/notificationTrigger';
 import type {
   OrderItemPrepStatus,
   SalesOrderItemRecord,
@@ -43,7 +48,6 @@ import {
 import { DuluinLogoMark } from './MockupIcons';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
-import { triggerSystemNotification } from '../services/notificationService';
 import { useI18n } from '../i18n/I18nContext';
 import { SPRINTER_PORTAL_COPY } from '../i18n/dictionaries/sprinterPortal';
 
@@ -54,6 +58,14 @@ interface SprinterPortalViewProps {
   focusReceiptNumber?: string | null;
   onFocusReceiptConsumed?: () => void;
   onLogout: () => void;
+}
+
+function getSafeOrderItems(order?: SalesOrderRecord | null): SalesOrderItemRecord[] {
+  return Array.isArray(order?.items) ? order.items : [];
+}
+
+function isOrderItemChecked(item?: SalesOrderItemRecord | null): boolean {
+  return Boolean(item && (item.checked === true || item.prepStatus === 'ready'));
 }
 
 function formatStopwatchMmSs(createdAtIso: string, endMs: number): string {
@@ -67,15 +79,25 @@ function formatStopwatchMmSs(createdAtIso: string, endMs: number): string {
 
 function isOrderClaimedBySelf(
   order: SalesOrderRecord,
-  sprinter: { id: string; userId: string }
+  sprinter: { id: string; userId: string; name?: string },
+  store: { id: number; userId?: string }
 ): boolean {
-  if (sprinter.id && order.assignedSprinterId && order.assignedSprinterId === sprinter.id) {
+  const hId = String(order.assignedSprinterId || '').trim();
+  const hUid = String(order.assignedSprinterUserId || '').trim().toLowerCase();
+  const hName = String(order.assignedSprinterName || '').trim().toLowerCase();
+  const sUid = String(sprinter.userId || '').trim().toLowerCase();
+  const sName = String(sprinter.name || '').trim().toLowerCase();
+  const storeUid = String(store.userId || '').trim().toLowerCase();
+
+  if (sprinter.id && hId && hId === sprinter.id) return true;
+  if (hId && hId === `sprinter-${store.id}`) return true;
+  if (sUid && (hId === `usr_${sUid}` || hId === sUid || hUid === sUid || hName === sUid)) {
     return true;
   }
+  if (sName && hName && hName === sName) return true;
   if (
-    sprinter.userId &&
-    order.assignedSprinterUserId &&
-    order.assignedSprinterUserId.trim().toLowerCase() === sprinter.userId.trim().toLowerCase()
+    storeUid &&
+    (hId === `usr_${storeUid}` || hId === storeUid || hUid === storeUid || hName === storeUid)
   ) {
     return true;
   }
@@ -91,17 +113,17 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   onLogout,
 }) => {
   const { language, tr, dir } = useI18n();
-  const copy = SPRINTER_PORTAL_COPY[language];
+  const copy = SPRINTER_PORTAL_COPY[language] || SPRINTER_PORTAL_COPY.id;
   const copyRef = React.useRef(copy);
   copyRef.current = copy;
 
   const sprinterInfo = useMemo(
     () => ({
-      id: sprinterAccount?.id || `sprinter-${store.id}`,
-      userId: sprinterAccount?.userId || store.userId,
-      name: sprinterAccount?.name || copy.defaultSprinterName,
+      id: sprinterAccount?.id || `usr_${store.userId || 'sprinter'}`,
+      userId: sprinterAccount?.userId || store.userId || 'sprinter',
+      name: sprinterAccount?.name || store.userId || copy.defaultSprinterName,
     }),
-    [sprinterAccount, store.id, store.userId, copy.defaultSprinterName]
+    [sprinterAccount, store.userId, copy.defaultSprinterName]
   );
 
   const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
@@ -113,7 +135,6 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   const [claimingReceipt, setClaimingReceipt] = useState<string | null>(null);
   const [updatingItemKey, setUpdatingItemKey] = useState<string | null>(null);
   const [completingReady, setCompletingReady] = useState(false);
-  const [confirmPendingSubmit, setConfirmPendingSubmit] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const knownIncomingReceiptsRef = React.useRef<Set<string>>(new Set());
@@ -134,10 +155,14 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
           staffToken,
           preferServer: true,
         });
-        setOrders(list);
+        const safeList = (Array.isArray(list) ? list : []).map((ord) => ({
+          ...ord,
+          items: getSafeOrderItems(ord),
+        }));
+        setOrders(safeList);
 
         const known = knownIncomingReceiptsRef.current;
-        const incomingOnly = list.filter((o) => o.status === 'incoming');
+        const incomingOnly = safeList.filter((o) => o.status === 'incoming');
         if (!sprinterHydratedRef.current) {
           for (const ord of incomingOnly) {
             known.add(ord.receiptNumber);
@@ -148,13 +173,11 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             if (!known.has(ord.receiptNumber)) {
               known.add(ord.receiptNumber);
               const c = copyRef.current;
+              const safeItems = getSafeOrderItems(ord);
               void triggerSystemNotification({
                 dedupeKey: `sprinter-new-${store.id}-${ord.receiptNumber}`,
-                title: c.newOrderNotifTitle(ord.receiptNumber),
-                body: c.newOrderNotifBody(
-                  ord.customerName || c.defaultCustomerName,
-                  (ord.items || []).length
-                ),
+                title: `Order Baru Masuk (#${ord.receiptNumber})`,
+                body: `Ada pesanan baru dari ${ord.customerName || c.defaultCustomerName} - ${safeItems.length} item. Segera siapkan!`,
                 tag: `duluin-new-order-${store.id}-${ord.receiptNumber}`,
                 data: {
                   targetRole: 'sprinter',
@@ -178,7 +201,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
   const loadCategories = useCallback(async () => {
     try {
       const cats = await dataRepository.listCategoriesForStaff(store.id);
-      setStoreCategories(cats);
+      setStoreCategories(Array.isArray(cats) ? cats : []);
     } catch {
       // Fallback to category slugs
     }
@@ -191,18 +214,35 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
 
   useEffect(() => {
     const storeId = store.id;
-    const handleTopic = (topic: StoreSyncEvent['topic']) => {
-      if (topic === 'orders') {
+    const handleEvent = (ev: StoreSyncEvent) => {
+      if (ev.topic === 'orders') {
         void loadOrders(true);
-      } else if (topic === 'products') {
+      } else if (ev.topic === 'products') {
         void loadCategories();
+      } else if (ev.topic === 'push_alert' && ev.payload) {
+        if (ev.payload.targetRole === 'sprinter') {
+          void triggerSystemNotification({
+            dedupeKey: `sse-sprinter-${ev.at}-${ev.receiptNumber || ''}`,
+            title: ev.payload.title || 'Duluin',
+            body: ev.payload.body || '',
+            tag: `duluin-sse-sprinter-${ev.receiptNumber || ev.at}`,
+            data: ev.payload.data,
+          });
+          void loadOrders(true);
+        }
       }
     };
 
-    const unsubSse = subscribeToStoreEvents(storeId, (ev) => handleTopic(ev.topic));
+    const unsubSse = subscribeToStoreEvents(storeId, handleEvent);
+    const unsubPushBc = subscribeLocalPushBroadcasts(
+      { role: 'sprinter', storeId },
+      () => {
+        void loadOrders(true);
+      }
+    );
     const onLocalSync = (ev: Event) => {
       const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
-      if (detail && detail.storeId === storeId) handleTopic(detail.topic);
+      if (detail && detail.storeId === storeId) handleEvent(detail);
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
 
@@ -232,6 +272,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
 
     return () => {
       unsubSse();
+      unsubPushBc();
       unsubFsOrders();
       unsubFsCats();
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
@@ -265,7 +306,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setActiveSubTab('ready');
     } else {
       setActiveSubTab('incoming');
-      if (match.status === 'preparing' && isOrderClaimedBySelf(match, sprinterInfo)) {
+      if (match.status === 'preparing' && isOrderClaimedBySelf(match, sprinterInfo, store)) {
         setSelectedReceiptNumber(match.receiptNumber);
         setSelectedCategorySlug(null);
       } else if (match.status === 'incoming') {
@@ -279,14 +320,13 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       }
     }
     onFocusReceiptConsumed?.();
-  }, [focusReceiptNumber, onFocusReceiptConsumed, orders, sprinterInfo]);
+  }, [focusReceiptNumber, onFocusReceiptConsumed, orders, sprinterInfo, store]);
 
   useEffect(() => {
     if (!selectedReceiptNumber) return;
     if (!activeOrder) {
       setSelectedReceiptNumber(null);
       setSelectedCategorySlug(null);
-      setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
         text: copyRef.current.orderInactiveNotice,
@@ -296,7 +336,6 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     if (activeOrder.status === 'cancelled') {
       setSelectedReceiptNumber(null);
       setSelectedCategorySlug(null);
-      setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
         text: copyRef.current.orderCancelledNotice(activeOrder.receiptNumber),
@@ -306,11 +345,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     if (
       activeOrder.status === 'preparing' &&
       activeOrder.assignedSprinterName &&
-      !isOrderClaimedBySelf(activeOrder, sprinterInfo)
+      !isOrderClaimedBySelf(activeOrder, sprinterInfo, store)
     ) {
       setSelectedReceiptNumber(null);
       setSelectedCategorySlug(null);
-      setConfirmPendingSubmit(false);
       setNotice({
         type: 'err',
         text: copyRef.current.orderLockedByOtherNotice(
@@ -319,96 +357,98 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
         ),
       });
     }
-  }, [selectedReceiptNumber, activeOrder, sprinterInfo]);
+  }, [selectedReceiptNumber, activeOrder, sprinterInfo, store]);
 
-  const categoryGroups = useMemo(() => {
-    if (!activeOrder) return [];
-    const map = new Map<
-      string,
-      {
-        slug: string;
-        name: string;
-        items: Array<{ index: number; item: SalesOrderItemRecord }>;
-        readyCount: number;
-        emptyCount: number;
-        pendingCount: number;
-      }
-    >();
+  const activeItems = useMemo(() => getSafeOrderItems(activeOrder), [activeOrder]);
 
-    (activeOrder.items || []).forEach((item, index) => {
-      const slug = String(item.categorySlug || 'lainnya').trim().toLowerCase() || 'lainnya';
+  const categoryTabs = useMemo(() => {
+    const map = new Map<string, { slug: string; name: string; total: number; checked: number }>();
+    activeItems.forEach((item) => {
+      const slug = String(item?.categorySlug || 'lainnya').trim().toLowerCase() || 'lainnya';
       const displayName =
         slug === 'lainnya'
           ? copy.otherCategory
           : resolveCategoryName(slug, storeCategories) ||
             slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-
-      let entry = map.get(slug);
-      if (!entry) {
-        entry = {
-          slug,
-          name: displayName,
-          items: [],
-          readyCount: 0,
-          emptyCount: 0,
-          pendingCount: 0,
-        };
-        map.set(slug, entry);
-      }
-
-      entry.items.push({ index, item });
-      if (item.prepStatus === 'ready') entry.readyCount += 1;
-      else if (item.prepStatus === 'empty') entry.emptyCount += 1;
-      else entry.pendingCount += 1;
+      const prev = map.get(slug) || { slug, name: displayName, total: 0, checked: 0 };
+      prev.total += 1;
+      if (isOrderItemChecked(item)) prev.checked += 1;
+      map.set(slug, prev);
     });
-
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, language));
-  }, [activeOrder, storeCategories, copy.otherCategory, language]);
+  }, [activeItems, storeCategories, copy.otherCategory, language]);
 
-  const selectedCategoryGroup = useMemo(
-    () =>
-      selectedCategorySlug
-        ? categoryGroups.find((c) => c.slug === selectedCategorySlug) || null
-        : null,
-    [categoryGroups, selectedCategorySlug]
+  const visibleChecklistItems = useMemo(() => {
+    const mapped = activeItems.map((item, index) => ({
+      index,
+      item,
+      slug: String(item?.categorySlug || 'lainnya').trim().toLowerCase() || 'lainnya',
+    }));
+    if (!selectedCategorySlug) return mapped;
+    return mapped.filter((entry) => entry.slug === selectedCategorySlug);
+  }, [activeItems, selectedCategorySlug]);
+
+  const checkedItemsCount = useMemo(
+    () => activeItems.filter((item) => isOrderItemChecked(item)).length,
+    [activeItems]
   );
 
-  const handleOpenOrClaimOrder = async (order: SalesOrderRecord) => {
-    if (order.status === 'preparing') {
-      if (isOrderClaimedBySelf(order, sprinterInfo)) {
-        setSelectedReceiptNumber(order.receiptNumber);
-        setSelectedCategorySlug(null);
-        setConfirmPendingSubmit(false);
-        setNotice(null);
-      } else {
-        setNotice({
-          type: 'err',
-          text: copy.orderLockedByOtherNotice(
-            order.receiptNumber,
-            order.assignedSprinterName || copy.otherSprinter
-          ),
-        });
-      }
+  const allItemsChecked = useMemo(
+    () => activeItems.length > 0 && activeItems.every((item) => isOrderItemChecked(item)),
+    [activeItems]
+  );
+
+  const handleOpenOrClaimOrder = async (
+    order?: SalesOrderRecord | null,
+    forceTakeover = false
+  ) => {
+    if (!order || !order.receiptNumber) {
+      setNotice({
+        type: 'err',
+        text: copy.claimErrorFallback,
+      });
+      return;
+    }
+
+    if (
+      order.status === 'preparing' &&
+      !forceTakeover &&
+      isOrderClaimedBySelf(order, sprinterInfo, store)
+    ) {
+      setSelectedReceiptNumber(order.receiptNumber);
+      setSelectedCategorySlug(null);
+      setNotice(null);
       return;
     }
 
     setClaimingReceipt(order.receiptNumber);
     setNotice(null);
     try {
-      const claimed = await dataRepository.claimOrderForSprinter(
+      const claimedRaw = await dataRepository.claimOrderForSprinter(
         store.id,
         order.receiptNumber,
         sprinterInfo,
-        staffToken
+        staffToken,
+        order,
+        { takeover: forceTakeover, storeUserId: store.userId }
       );
+      const claimed: SalesOrderRecord = {
+        ...order,
+        ...claimedRaw,
+        receiptNumber: claimedRaw?.receiptNumber || order.receiptNumber,
+        items:
+          Array.isArray(claimedRaw?.items) && claimedRaw.items.length > 0
+            ? claimedRaw.items
+            : getSafeOrderItems(order),
+      };
       setOrders((prev) => [
         claimed,
         ...prev.filter((o) => o.receiptNumber !== claimed.receiptNumber),
       ]);
       dispatchLocalStoreSync('orders', store.id, claimed.receiptNumber);
+      setActiveSubTab('incoming');
       setSelectedReceiptNumber(claimed.receiptNumber);
       setSelectedCategorySlug(null);
-      setConfirmPendingSubmit(false);
     } catch (err: unknown) {
       setNotice({
         type: 'err',
@@ -420,18 +460,18 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     }
   };
 
-  const handleToggleItemPrep = async (
+  const handleToggleItemCheck = async (
     itemIndex: number,
-    productId: number,
+    item: SalesOrderItemRecord,
     nextStatus: OrderItemPrepStatus
   ) => {
     if (!activeOrder) return;
+    const productId = Number(item?.productId) || 0;
     const key = `${itemIndex}:${productId}`;
     setUpdatingItemKey(key);
-    setConfirmPendingSubmit(false);
     setNotice(null);
     try {
-      const updated = await dataRepository.updateOrderItemPrepStatus(
+      const updatedRaw = await dataRepository.updateOrderItemPrepStatus(
         store.id,
         activeOrder.receiptNumber,
         {
@@ -441,6 +481,11 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
         },
         staffToken
       );
+      const updated: SalesOrderRecord = {
+        ...activeOrder,
+        ...updatedRaw,
+        items: Array.isArray(updatedRaw?.items) ? updatedRaw.items : activeItems,
+      };
       setOrders((prev) =>
         prev.map((o) => (o.receiptNumber === updated.receiptNumber ? updated : o))
       );
@@ -456,20 +501,15 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     }
   };
 
-  const executeMarkOrderReady = async (markPendingAsReady: boolean) => {
-    if (!activeOrder) return;
+  const handleCompleteOrderReady = async () => {
+    if (!activeOrder || !allItemsChecked || completingReady) return;
     setCompletingReady(true);
     setNotice(null);
     try {
-      const itemsPrep = (activeOrder.items || []).map((it, idx) => ({
+      const itemsPrep = activeItems.map((it, idx) => ({
         index: idx,
         productId: it.productId,
-        prepStatus:
-          it.prepStatus === 'empty'
-            ? ('empty' as const)
-            : it.prepStatus === 'ready' || markPendingAsReady
-              ? ('ready' as const)
-              : ('pending' as const),
+        prepStatus: 'ready' as const,
       }));
 
       const updated = await dataRepository.completeSprinterOrderReady(
@@ -485,9 +525,15 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       );
       dispatchLocalStoreSync('orders', store.id, updated.receiptNumber);
 
+      void triggerConsumerReadyNotification({
+        orderId: updated.receiptNumber,
+        storeId: store.id,
+        storeName: store.name,
+        phone: updated.whatsappNumber || activeOrder.whatsappNumber,
+      });
+
       setSelectedReceiptNumber(null);
       setSelectedCategorySlug(null);
-      setConfirmPendingSubmit(false);
       setActiveSubTab('ready');
       setNotice({
         type: 'ok',
@@ -502,18 +548,6 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     } finally {
       setCompletingReady(false);
     }
-  };
-
-  const handleRequestReadySubmit = () => {
-    if (!activeOrder) return;
-    const pendingCount = (activeOrder.items || []).filter(
-      (it) => it.prepStatus !== 'ready' && it.prepStatus !== 'empty'
-    ).length;
-    if (pendingCount > 0 && !confirmPendingSubmit) {
-      setConfirmPendingSubmit(true);
-      return;
-    }
-    void executeMarkOrderReady(true);
   };
 
   return (
@@ -594,7 +628,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
           </div>
         )}
 
-        {/* VIEW 2: CLAIMED ORDER PREP CHECKLIST (CATEGORY CARDS -> ITEM CHECKLIST) */}
+        {/* VIEW 2: CLAIMED ORDER FULL ITEM CHECKLIST */}
         {activeOrder ? (
           <section className="space-y-4">
             {/* Active Order Header Bar */}
@@ -603,17 +637,13 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (selectedCategorySlug) {
-                      setSelectedCategorySlug(null);
-                    } else {
-                      setSelectedReceiptNumber(null);
-                      setConfirmPendingSubmit(false);
-                    }
+                    setSelectedReceiptNumber(null);
+                    setSelectedCategorySlug(null);
                   }}
                   className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>{selectedCategorySlug ? copy.allCategoriesBtn : copy.backToListBtn}</span>
+                  <span>{copy.backToListBtn}</span>
                 </button>
 
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-extrabold tabular-nums">
@@ -629,7 +659,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                   </h1>
                   <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
                     {copy.consumerLabel}{' '}
-                    <strong className="text-[#0F172A]">{activeOrder.customerName}</strong> ·{' '}
+                    <strong className="text-[#0F172A]">
+                      {activeOrder.customerName || copy.defaultCustomerName}
+                    </strong>{' '}
+                    ·{' '}
                     {activeOrder.paymentStatus === 'paid'
                       ? copy.paidLabel
                       : (activeOrder.paymentMethod || 'cash') === 'cash'
@@ -646,250 +679,196 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                   </p>
                 </div>
               </div>
+
+              {Boolean((activeOrder.note || '').trim()) && (
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2 text-xs sm:text-sm text-amber-950">
+                  <MessageSquareText className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <span className="font-extrabold">{copy.customerNoteLabel} </span>
+                    <span className="break-words">{activeOrder.note}</span>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* STAGE 2: SELECTED CATEGORY ITEMS CHECKLIST */}
-            {selectedCategoryGroup ? (
-              <div className="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3.5">
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <div>
-                    <p className="text-[11px] font-bold text-[#0284C7] uppercase tracking-wider">
-                      {copy.productCategoryEyebrow}
-                    </p>
-                    <h2 className="font-display text-lg font-extrabold text-[#0F172A]">
-                      {selectedCategoryGroup.name}
-                    </h2>
-                  </div>
-                  <span className="text-xs font-bold text-slate-600 tabular-nums">
-                    {copy.readyOfTotal(
-                      selectedCategoryGroup.readyCount,
-                      selectedCategoryGroup.items.length
-                    )}
-                  </span>
-                </div>
+            {/* FULL CHECKLIST: RED = UNCHECKED, GREEN = CHECKED */}
+            <div className="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-[#0284C7]" />
+                  <span>{copy.checklistTitle(checkedItemsCount, activeItems.length)}</span>
+                </h2>
+                <span
+                  className={`text-xs font-extrabold tabular-nums ${
+                    allItemsChecked ? 'text-green-600' : 'text-red-600'
+                  }`}
+                >
+                  {checkedItemsCount}/{activeItems.length}
+                </span>
+              </div>
 
+              {categoryTabs.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategorySlug(null)}
+                    className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold cursor-pointer border transition-colors ${
+                      selectedCategorySlug === null
+                        ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {copy.allCategoriesBtn} ({activeItems.length})
+                  </button>
+                  {categoryTabs.map((cat) => (
+                    <button
+                      key={cat.slug}
+                      type="button"
+                      onClick={() => setSelectedCategorySlug(cat.slug)}
+                      className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold cursor-pointer border transition-colors ${
+                        selectedCategorySlug === cat.slug
+                          ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cat.name} ({cat.checked}/{cat.total})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {visibleChecklistItems.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                  {copy.emptyIncomingTitle}
+                </div>
+              ) : (
                 <div className="space-y-3">
-                  {selectedCategoryGroup.items.map(({ index, item }) => {
-                    const isReady = item.prepStatus === 'ready';
-                    const isEmpty = item.prepStatus === 'empty';
+                  {visibleChecklistItems.map(({ index, item, slug }) => {
+                    const checked = isOrderItemChecked(item);
+                    const isEmpty = item.prepStatus === 'empty' && !checked;
                     const itemKey = `${index}:${item.productId}`;
                     const isUpdating = updatingItemKey === itemKey;
-                    const originalPriceLine =
-                      Number(item.originalLineTotal) ||
-                      Math.max(0, (Number(item.quantity) || 1) * (Number(item.unitPrice) || 0));
+                    const categoryDisplayName =
+                      slug === 'lainnya'
+                        ? copy.otherCategory
+                        : resolveCategoryName(slug, storeCategories) ||
+                          slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
                     return (
                       <div
                         key={itemKey}
-                        className={`rounded-2xl border p-3.5 sm:p-4 transition-colors space-y-3 ${
-                          isReady
-                            ? 'border-emerald-300 bg-emerald-50/75'
-                            : isEmpty
-                              ? 'border-rose-300 bg-rose-50/75'
-                              : 'border-slate-200 bg-white'
+                        className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${
+                          checked
+                            ? 'border-green-300 bg-green-50/75'
+                            : 'border-red-300 bg-red-50/60'
                         }`}
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                              <span
-                                className={`font-bold ${
-                                  isReady
-                                    ? 'text-emerald-700'
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            disabled={isUpdating || completingReady}
+                            onClick={() =>
+                              void handleToggleItemCheck(
+                                index,
+                                item,
+                                checked ? 'pending' : 'ready'
+                              )
+                            }
+                            aria-label={
+                              checked
+                                ? copy.uncheckItemAria(item.productName)
+                                : copy.checkItemAria(item.productName)
+                            }
+                            className="flex-1 min-w-0 flex items-start gap-3 text-left cursor-pointer disabled:opacity-60"
+                          >
+                            <span
+                              className={`mt-0.5 w-7 h-7 rounded-xl border-2 flex items-center justify-center shrink-0 transition-colors ${
+                                checked
+                                  ? 'bg-green-600 border-green-600 text-white'
+                                  : 'bg-white border-red-400 text-transparent'
+                              }`}
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+                              ) : (
+                                <Check className="w-4 h-4 stroke-[3]" />
+                              )}
+                            </span>
+
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                                <span className="font-bold text-slate-500">
+                                  {categoryDisplayName} · {item.brand || copy.defaultBrand}
+                                </span>
+                                <span
+                                  className={`font-extrabold ${
+                                    checked ? 'text-green-600' : 'text-red-600'
+                                  }`}
+                                >
+                                  {checked
+                                    ? copy.itemCheckedBadge
                                     : isEmpty
-                                      ? 'text-rose-700'
-                                      : 'text-slate-500'
+                                      ? copy.statusEmpty
+                                      : copy.itemUncheckedBadge}
+                                </span>
+                              </div>
+
+                              {/* MANDATORY COLOR RULE: Red before checked, Green after checked */}
+                              <p
+                                className={`font-display text-sm sm:text-base font-extrabold leading-snug break-words ${
+                                  checked ? 'text-green-600' : 'text-red-600'
                                 }`}
                               >
-                                {item.brand || copy.defaultBrand}
-                              </span>
-                              <span className="text-slate-300" aria-hidden="true">
-                                ·
-                              </span>
-                              <span
-                                className={`font-extrabold ${
-                                  isReady
-                                    ? 'text-emerald-700'
-                                    : isEmpty
-                                      ? 'text-rose-700'
-                                      : 'text-slate-500'
+                                {item.productName}
+                                {item.variant ? ` (${item.variant})` : ''}
+                              </p>
+
+                              <p
+                                className={`font-mono text-xs tabular-nums font-bold ${
+                                  checked ? 'text-green-600' : 'text-red-600'
                                 }`}
                               >
-                                {isReady
-                                  ? copy.statusReady
-                                  : isEmpty
-                                    ? copy.statusEmpty
-                                    : copy.statusPending}
-                              </span>
+                                {item.quantity} x {formatRupiah(item.unitPrice)} ={' '}
+                                {formatRupiah(
+                                  Number(item.originalLineTotal) ||
+                                    Math.max(
+                                      0,
+                                      (Number(item.quantity) || 1) * (Number(item.unitPrice) || 0)
+                                    )
+                                )}
+                              </p>
                             </div>
+                          </button>
 
-                            <p
-                              className={`font-display text-sm sm:text-base font-extrabold leading-snug break-words ${
-                                isReady
-                                  ? 'text-emerald-950'
-                                  : isEmpty
-                                    ? 'text-rose-950 line-through'
-                                    : 'text-[#0F172A]'
-                              }`}
-                            >
-                              {item.productName}
-                              {item.variant ? ` (${item.variant})` : ''}
-                            </p>
-
-                            <p className="font-mono text-xs tabular-nums text-slate-600">
-                              {item.quantity} x {formatRupiah(item.unitPrice)} ={' '}
-                              {isEmpty ? (
-                                <>
-                                  <span className="line-through text-slate-400 mr-1.5">
-                                    {formatRupiah(originalPriceLine)}
-                                  </span>
-                                  <strong className="text-rose-700 font-extrabold">Rp 0</strong>
-                                </>
-                              ) : (
-                                <strong className={isReady ? 'text-emerald-800' : 'text-[#0F172A]'}>
-                                  {formatRupiah(item.lineTotal)}
-                                </strong>
-                              )}
-                            </p>
-                          </div>
-
-                          {/* Touch-friendly Check (✔) and Cross/Empty (✕) buttons */}
-                          <div className="flex items-center gap-2.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={isUpdating || completingReady}
-                              onClick={() =>
-                                void handleToggleItemPrep(index, item.productId, 'ready')
-                              }
-                              aria-label={copy.markReadyAria(item.productName)}
-                              className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap ${
-                                isReady
-                                  ? 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
-                                  : 'bg-white border-emerald-300 text-emerald-700 hover:bg-emerald-50'
-                              }`}
-                            >
-                              {isUpdating ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Check className="w-4 h-4 stroke-[2.75]" />
-                              )}
-                              <span>{copy.btnReady}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={isUpdating || completingReady}
-                              onClick={() =>
-                                void handleToggleItemPrep(index, item.productId, 'empty')
-                              }
-                              aria-label={copy.markEmptyAria(item.productName)}
-                              className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap ${
-                                isEmpty
-                                  ? 'bg-rose-600 border-rose-700 text-white shadow-xs'
-                                  : 'bg-white border-rose-300 text-rose-700 hover:bg-rose-50'
-                              }`}
-                            >
-                              {isUpdating ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <X className="w-4 h-4 stroke-[2.75]" />
-                              )}
-                              <span>{copy.btnEmpty}</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            disabled={isUpdating || completingReady}
+                            onClick={() =>
+                              void handleToggleItemCheck(
+                                index,
+                                item,
+                                checked ? 'pending' : 'ready'
+                              )
+                            }
+                            className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all disabled:opacity-60 whitespace-nowrap ${
+                              checked
+                                ? 'bg-green-600 border-green-700 text-white shadow-xs'
+                                : 'bg-white border-red-300 text-red-600 hover:bg-red-50'
+                            }`}
+                          >
+                            <Check className="w-4 h-4 stroke-[2.75]" />
+                            <span>{checked ? copy.itemCheckedBadge : copy.btnReady}</span>
+                          </button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              </div>
-            ) : (
-              /* STAGE 1: CATEGORY CARDS FOR THE ORDER */
-              <div className="space-y-3">
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-[#0284C7]" />
-                    <span>{copy.pickCategoryTitle(categoryGroups.length)}</span>
-                  </h2>
-                  <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                    {copy.totalItemsLabel(activeOrder.items.length)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {categoryGroups.map((cat) => {
-                    const allChecked = cat.pendingCount === 0;
-                    return (
-                      <button
-                        key={cat.slug}
-                        type="button"
-                        onClick={() => setSelectedCategorySlug(cat.slug)}
-                        className={`text-left rounded-2xl border p-4 shadow-xs transition-all cursor-pointer flex items-center justify-between gap-3 min-h-[78px] ${
-                          allChecked && cat.emptyCount === 0
-                            ? 'bg-emerald-50/70 border-emerald-300 hover:border-emerald-400'
-                            : allChecked && cat.emptyCount > 0
-                              ? 'bg-amber-50/70 border-amber-300 hover:border-amber-400'
-                              : 'bg-white border-slate-200 hover:border-sky-300 hover:bg-sky-50/30'
-                        }`}
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] truncate">
-                            {cat.name}
-                          </h3>
-                          <p className="text-xs font-semibold text-slate-600 tabular-nums">
-                            {cat.items.length} {copy.itemsWord} ·{' '}
-                            <span className="text-emerald-700">
-                              {cat.readyCount} {copy.readyWord}
-                            </span>
-                            {cat.emptyCount > 0 && (
-                              <span className="text-rose-700">
-                                {' '}
-                                · {cat.emptyCount} {copy.emptyWord}
-                              </span>
-                            )}
-                          </p>
-                          <p
-                            className={`text-[11px] font-bold ${
-                              allChecked ? 'text-emerald-700' : 'text-[#0284C7]'
-                            }`}
-                          >
-                            {allChecked
-                              ? copy.catDoneLabel
-                              : copy.catPendingLabel(cat.pendingCount)}
-                          </p>
-                        </div>
-
-                        <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Empty Items Red Summary + Order Summary + "Orderan Siap Diambil" Button */}
-            <div className="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3.5">
-              {activeOrder.items.some((it) => it.prepStatus === 'empty') && (
-                <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 space-y-1.5">
-                  <p className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{copy.emptyItemsHeader}</span>
-                  </p>
-                  <ul className="space-y-1 text-xs text-rose-900">
-                    {activeOrder.items
-                      .filter((it) => it.prepStatus === 'empty')
-                      .map((it, i) => (
-                        <li key={`${it.productId}-${i}`} className="flex justify-between gap-2">
-                          <span className="font-semibold">
-                            {it.productName} ({it.quantity}x) · {copy.emptyItemTag}
-                          </span>
-                          <span className="font-mono font-bold shrink-0">Rp 0</span>
-                        </li>
-                      ))}
-                  </ul>
-                </div>
               )}
+            </div>
 
+            {/* Order Totals + Hidden "Orderan Siap" Gate */}
+            <div className="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs space-y-3.5">
               <div className="space-y-1.5 text-xs sm:text-sm tabular-nums">
                 <div className="flex justify-between text-slate-600">
                   <span>{copy.availableSubtotal}</span>
@@ -915,52 +894,35 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 </div>
               </div>
 
-              {confirmPendingSubmit && (
-                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
-                  <p className="text-xs font-bold text-amber-950 leading-relaxed">
-                    {copy.pendingConfirmTextPrefix}{' '}
-                    <strong>{copy.pendingConfirmTextBold}</strong> {copy.pendingConfirmTextSuffix}
+              {allItemsChecked ? (
+                <div className="space-y-2.5 pt-1">
+                  <p className="text-xs font-bold text-green-700 text-center">
+                    {copy.allCheckedHint}
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={completingReady}
-                      onClick={() => void executeMarkOrderReady(true)}
-                      className="min-h-[40px] px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                    >
-                      {copy.confirmRemainingBtn}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={completingReady}
-                      onClick={() => setConfirmPendingSubmit(false)}
-                      className="min-h-[40px] px-4 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold cursor-pointer"
-                    >
-                      {copy.recheckCategoriesBtn}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={completingReady}
+                    onClick={() => void handleCompleteOrderReady()}
+                    className="btn-pastel-spring w-full min-h-[48px] px-5 py-3 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#22C55E] hover:brightness-105 text-white font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-sm"
+                  >
+                    {completingReady ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-5 h-5" />
+                    )}
+                    <span>{completingReady ? copy.sendingToCashier : copy.markOrderReadyBtn}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-center text-xs font-bold text-red-600">
+                  {copy.uncheckedHint(Math.max(1, activeItems.length - checkedItemsCount))}
                 </div>
               )}
-
-              <button
-                type="button"
-                disabled={completingReady}
-                onClick={handleRequestReadySubmit}
-                className="btn-pastel-spring w-full min-h-[48px] px-5 py-3 rounded-2xl bg-gradient-to-r from-[#059669] to-[#10B981] hover:brightness-105 text-white font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-sm"
-              >
-                {completingReady ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-5 h-5" />
-                )}
-                <span>{completingReady ? copy.sendingToCashier : copy.markOrderReadyBtn}</span>
-              </button>
             </div>
           </section>
         ) : (
           /* VIEW 1: SPRINTER INCOMING ORDERS LIST */
           <section className="space-y-4">
-            {/* Clean 2-tab switch: Orderan Masuk vs Siap Diambil */}
             <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-white border border-slate-200 shadow-xs">
               <button
                 type="button"
@@ -1008,10 +970,14 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               ) : (
                 <div className="space-y-3">
                   {incomingQueueOrders.map((order) => {
+                    const safeItems = getSafeOrderItems(order);
                     const isPreparing = order.status === 'preparing';
-                    const mine = isPreparing && isOrderClaimedBySelf(order, sprinterInfo);
+                    const mine = isPreparing && isOrderClaimedBySelf(order, sprinterInfo, store);
                     const lockedByOther = isPreparing && !mine;
-                    const itemCount = order.items.reduce((s, it) => s + it.quantity, 0);
+                    const itemCount = safeItems.reduce(
+                      (s, it) => s + (Number(it?.quantity) || 1),
+                      0
+                    );
                     const isClaiming = claimingReceipt === order.receiptNumber;
 
                     return (
@@ -1048,12 +1014,12 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         <div className="space-y-1 text-xs sm:text-sm text-slate-600">
                           <p className="flex items-center gap-2 font-bold text-[#0F172A]">
                             <User className="w-4 h-4 text-slate-500 shrink-0" />
-                            <span>{order.customerName}</span>
+                            <span>{order.customerName || copy.defaultCustomerName}</span>
                           </p>
                           <p className="flex items-center gap-2">
                             <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0" />
                             <span className="tabular-nums">
-                              {copy.itemKindsSummary(itemCount, order.items.length)} ·{' '}
+                              {copy.itemKindsSummary(itemCount, safeItems.length)} ·{' '}
                               <strong className="font-mono text-[#0F172A]">
                                 {formatRupiah(order.totalAmount)}
                               </strong>
@@ -1062,7 +1028,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         </div>
 
                         {lockedByOther ? (
-                          <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                          <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-extrabold text-amber-800 inline-flex items-center gap-1.5">
                               <Lock className="w-4 h-4 text-amber-600 shrink-0" />
                               <span>
@@ -1070,6 +1036,21 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                                 {order.assignedSprinterName || copy.otherSprinter}
                               </span>
                             </span>
+                            <button
+                              type="button"
+                              disabled={isClaiming}
+                              onClick={() => void handleOpenOrClaimOrder(order, true)}
+                              className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isClaiming ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4" />
+                              )}
+                              <span>
+                                {isClaiming ? copy.claimingBtn : copy.takeoverAndPrepBtn}
+                              </span>
+                            </button>
                           </div>
                         ) : (
                           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
@@ -1123,7 +1104,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             ) : (
               <div className="space-y-3">
                 {readyPickupOrders.map((order) => {
-                  const emptyCount = order.items.filter((i) => i.prepStatus === 'empty').length;
+                  const safeItems = getSafeOrderItems(order);
+                  const emptyCount = safeItems.filter((i) => i.prepStatus === 'empty').length;
                   const readyEndMs = order.readyAt ? Date.parse(order.readyAt) : nowMs;
                   return (
                     <article
@@ -1139,7 +1121,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-emerald-900">
-                        {copy.consumerLabel} <strong>{order.customerName}</strong> ·{' '}
+                        {copy.consumerLabel}{' '}
+                        <strong>{order.customerName || copy.defaultCustomerName}</strong> ·{' '}
                         {copy.sprinterLabel}{' '}
                         <strong>{order.assignedSprinterName || sprinterInfo.name}</strong>
                       </p>

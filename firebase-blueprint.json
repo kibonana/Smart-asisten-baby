@@ -485,6 +485,24 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "rootStoreId", "storeId", "status", "settledUntilAt", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "Device push notification token mapped to role, userId, and outletId",
+      "type": "object",
+      "properties": {
+        "tokenId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fcmToken": { "type": "string", "minLength": 5, "maxLength": 512 },
+        "userId": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["consumer", "staff", "sprinter", "owner", "developer"] },
+        "outletId": { "type": "string", "maxLength": 64 },
+        "storeId": { "type": "integer" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "trackedReceipts": { "type": "array" },
+        "platform": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["tokenId", "fcmToken", "role", "updatedAt"]
     }
   },
   "firestore": {
@@ -506,7 +524,7 @@
     },
     "/stores/{storeId}/orders/{receiptNumber}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Store incoming and printed history orders isolated per store_id"
+      "description": "Store incoming, preparing, ready_for_pickup, cancelled, and printed history orders isolated per store_id"
     },
     "/stores/{storeId}/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/Review" },
@@ -539,6 +557,10 @@
     "/billing_settlements/{settlementId}": {
       "schema": { "$ref": "#/entities/BillingSettlement" },
       "description": "Owner and branch billing settlement verification records keyed by rootStoreId"
+    },
+    "/device_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/DeviceToken" },
+      "description": "Registered FCM/WebPush device tokens indexed by role and outletId"
     }
   }
 }

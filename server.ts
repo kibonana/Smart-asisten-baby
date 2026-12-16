@@ -20,6 +20,7 @@ import {
   deleteAdBannerSlot,
   deleteAdVideoSlot,
   deleteBusinessCategory,
+  deleteFcmDeviceToken,
   deleteProduct,
   deletePushSubscription,
   deleteStoreCategory,
@@ -51,6 +52,7 @@ import {
   listAllStoresForAdmin,
   listBusinessCategories,
   listConsumerOrders,
+  listFcmDeviceTokensByFilter,
   listOwnerBranches,
   listPublicStores,
   listPushSubscriptionsForConsumerOrder,
@@ -90,6 +92,7 @@ import {
   upsertAdBanner,
   upsertAdVideo,
   upsertBillingSettlement,
+  upsertFcmDeviceToken,
   upsertPushSubscription,
   upsertStoreCategory,
   upsertStorePaymentSettings,
@@ -99,6 +102,7 @@ import {
   verifyStoreStaffLogin,
   verifyUniversalLogin,
   VIDEO_UPLOAD_DIR,
+  type FcmDeviceTokenRecord,
   type PushSubscriptionRecord,
 } from './server/db.ts';
 import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
@@ -215,6 +219,67 @@ function dispatchWebPushToSubscriptions(
   );
 }
 
+async function dispatchFcmTokensPush(
+  records: FcmDeviceTokenRecord[],
+  payload: PushNotificationPayload
+): Promise<{ attempted: number; delivered: number }> {
+  const fcmServerKey = (process.env.FCM_SERVER_KEY || '').trim();
+  const realTokens = Array.from(
+    new Set(
+      records
+        .map((r) => r.fcmToken)
+        .filter((t) => t && !t.startsWith('fcm-preview-') && !t.startsWith('webpush-'))
+    )
+  );
+  if (!fcmServerKey || realTokens.length === 0) {
+    return { attempted: realTokens.length, delivered: 0 };
+  }
+
+  let delivered = 0;
+  try {
+    const stringData = Object.fromEntries(
+      Object.entries(payload.data || {}).map(([k, v]) => [k, v == null ? '' : String(v)])
+    );
+    const resp = await fetch('https://fcm.googleapis.com/fcm/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `key=${fcmServerKey}`,
+      },
+      body: JSON.stringify({
+        registration_ids: realTokens.slice(0, 500),
+        priority: 'high',
+        notification: {
+          title: payload.title,
+          body: payload.body,
+          icon: '/pwa-192x192.png',
+        },
+        data: stringData,
+      }),
+    });
+    if (resp.ok) {
+      const json = (await resp.json().catch(() => ({}))) as {
+        success?: number;
+        results?: Array<{ error?: string }>;
+      };
+      delivered = Number(json.success || 0);
+      if (Array.isArray(json.results)) {
+        json.results.forEach((resItem, idx) => {
+          if (
+            resItem?.error === 'NotRegistered' ||
+            resItem?.error === 'InvalidRegistration'
+          ) {
+            deleteFcmDeviceToken({ fcmToken: realTokens[idx] });
+          }
+        });
+      }
+    }
+  } catch {
+    // Non-fatal fallback: SSE and WebPush handle live notification delivery
+  }
+  return { attempted: realTokens.length, delivered };
+}
+
 const CATEGORY_SLUG_REGEX = /^[a-z0-9_-]{1,64}$/;
 
 function normalizeCategorySlugInput(rawSlug: unknown, rawName?: unknown): CategorySlug {
@@ -246,7 +311,8 @@ type StoreSyncTopic =
   | 'background'
   | 'ratings'
   | 'store'
-  | 'payment_settings';
+  | 'payment_settings'
+  | 'push_alert';
 
 const storeEventClients = new Map<number, Set<Response>>();
 
@@ -653,16 +719,19 @@ async function startServer() {
         'sprinter',
         'owner',
       ]);
+      const itemCount = Array.isArray(matchedOrder?.items) ? matchedOrder.items.length : 0;
+      const customerLabel = matchedOrder?.customerName || 'Konsumen';
       dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
         title:
           sub.role === 'sprinter'
-            ? `Siap Disiapkan (Lunas) #${params.receiptNumber}`
+            ? `Order Baru Masuk (#${params.receiptNumber})`
             : `Pembayaran Lunas #${params.receiptNumber}`,
-        body: matchedOrder?.customerName
-          ? sub.role === 'sprinter'
-            ? `Pesanan ${matchedOrder.customerName} (${matchedOrder.items.length} jenis barang) lunas dan siap disiapkan.`
-            : `${matchedOrder.customerName} sudah membayar online · Siap diproses di Jalur Prioritas.`
-          : 'Pembayaran online telah terverifikasi. Pesanan siap diproses.',
+        body:
+          sub.role === 'sprinter'
+            ? `Ada pesanan baru dari ${customerLabel} - ${itemCount} item. Segera siapkan!`
+            : matchedOrder?.customerName
+              ? `${customerLabel} sudah membayar online · Siap diproses di Jalur Prioritas.`
+              : 'Pembayaran online telah terverifikasi. Pesanan siap diproses.',
         tag: `duluin-paid-store-${params.storeId}-${params.receiptNumber}`,
         data: {
           targetRole: sub.role,
@@ -672,6 +741,25 @@ async function startServer() {
           url: `/?notifRole=${sub.role}&storeId=${params.storeId}&receipt=${encodeURIComponent(params.receiptNumber)}`,
         },
       }));
+
+      const sprinterFcmTokens = listFcmDeviceTokensByFilter({
+        roles: ['sprinter'],
+        storeId: params.storeId,
+      });
+      if (sprinterFcmTokens.length > 0) {
+        void dispatchFcmTokensPush(sprinterFcmTokens, {
+          title: `Order Baru Masuk (#${params.receiptNumber})`,
+          body: `Ada pesanan baru dari ${customerLabel} - ${itemCount} item. Segera siapkan!`,
+          tag: `duluin-paid-sprinter-${params.storeId}-${params.receiptNumber}`,
+          data: {
+            targetRole: 'sprinter',
+            storeId: params.storeId,
+            receiptNumber: params.receiptNumber,
+            status: matchedOrder?.status || 'incoming',
+            url: `/?notifRole=sprinter&storeId=${params.storeId}&receipt=${encodeURIComponent(params.receiptNumber)}`,
+          },
+        });
+      }
 
       const consumerSubs = listPushSubscriptionsForConsumerOrder({
         receiptNumber: params.receiptNumber,
@@ -1367,11 +1455,11 @@ async function startServer() {
         dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
           title:
             sub.role === 'sprinter'
-              ? `Tugas Penyiapan Baru #${receiptNumber}`
+              ? `Order Baru Masuk (#${receiptNumber})`
               : `Pesanan Baru #${receiptNumber}`,
           body:
             sub.role === 'sprinter'
-              ? `${recordedOrder.customerName || 'Konsumen'} · ${recordedOrder.items.length} jenis barang perlu segera disiapkan.`
+              ? `Ada pesanan baru dari ${recordedOrder.customerName || 'Konsumen'} - ${recordedOrder.items.length} item. Segera siapkan!`
               : `${recordedOrder.customerName || 'Konsumen'} · Rp ${totalAmount.toLocaleString('id-ID')} (${methodText})`,
           tag: `duluin-new-order-${storeId}-${receiptNumber}`,
           data: {
@@ -1382,6 +1470,25 @@ async function startServer() {
             url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
           },
         }));
+
+        const sprinterFcmTokens = listFcmDeviceTokensByFilter({
+          roles: ['sprinter'],
+          storeId,
+        });
+        if (sprinterFcmTokens.length > 0) {
+          void dispatchFcmTokensPush(sprinterFcmTokens, {
+            title: `Order Baru Masuk (#${receiptNumber})`,
+            body: `Ada pesanan baru dari ${recordedOrder.customerName || 'Konsumen'} - ${recordedOrder.items.length} item. Segera siapkan!`,
+            tag: `duluin-new-order-${storeId}-${receiptNumber}`,
+            data: {
+              targetRole: 'sprinter',
+              storeId,
+              receiptNumber,
+              status: 'incoming',
+              url: `/?notifRole=sprinter&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+            },
+          });
+        }
 
         const consumerSubs = listPushSubscriptionsForConsumerOrder({
           receiptNumber,
@@ -2160,6 +2267,221 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal membatalkan langganan notifikasi.' });
+    }
+  });
+
+  app.post('/api/fcm/token', (req, res) => {
+    try {
+      const fcmToken = typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim() : '';
+      const tokenId =
+        typeof req.body?.tokenId === 'string' && req.body.tokenId.trim()
+          ? req.body.tokenId.trim()
+          : fcmToken
+            ? `tok_${crypto.createHash('sha256').update(fcmToken).digest('hex').slice(0, 28)}`
+            : '';
+      if (!fcmToken || fcmToken.length > 512) {
+        res.status(400).json({ error: 'Token FCM tidak valid.' });
+        return;
+      }
+
+      const authHeader = req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const tokenData = bearer ? verifyToken(bearer) : null;
+
+      const requestedRole = String(req.body?.role || 'consumer').trim().toLowerCase();
+      let role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer' = 'consumer';
+      let storeId: number | null = null;
+      let userId = typeof req.body?.userId === 'string' ? req.body.userId.trim().slice(0, 80) : '';
+      let phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 40) : '';
+      const trackedReceipts = Array.isArray(req.body?.trackedReceipts)
+        ? req.body.trackedReceipts.map((r: unknown) => String(r || '').trim()).filter(Boolean)
+        : [];
+      const platform = typeof req.body?.platform === 'string' ? req.body.platform.trim() : 'web';
+
+      if (requestedRole === 'developer') {
+        if (!tokenData || tokenData.role !== 'developer') {
+          res.status(401).json({ error: 'Otorisasi Pengembang diperlukan.' });
+          return;
+        }
+        role = 'developer';
+        userId = '280308';
+      } else if (
+        requestedRole === 'staff' ||
+        requestedRole === 'sprinter' ||
+        requestedRole === 'owner'
+      ) {
+        if (
+          !tokenData ||
+          (tokenData.role !== 'staff' &&
+            tokenData.role !== 'sprinter' &&
+            tokenData.role !== 'owner') ||
+          !Number.isInteger(Number(tokenData.storeId))
+        ) {
+          res.status(401).json({ error: 'Otorisasi toko diperlukan untuk token perangkat staf.' });
+          return;
+        }
+        storeId = Number(tokenData.storeId);
+        const requestedStoreId = Number(req.body?.storeId ?? req.body?.outletId);
+        if (
+          Number.isInteger(requestedStoreId) &&
+          requestedStoreId > 0 &&
+          tokenData.role === 'owner'
+        ) {
+          const targetBranch = getStoreById(requestedStoreId);
+          const rootToken = getStoreById(storeId);
+          if (
+            targetBranch &&
+            rootToken &&
+            (targetBranch.id === rootToken.id ||
+              targetBranch.parentStoreId === rootToken.id ||
+              (rootToken.parentStoreId && targetBranch.parentStoreId === rootToken.parentStoreId))
+          ) {
+            storeId = targetBranch.id;
+          }
+        }
+        role =
+          tokenData.role === 'owner'
+            ? 'owner'
+            : tokenData.role === 'sprinter'
+              ? 'sprinter'
+              : 'staff';
+        userId = typeof tokenData.userId === 'string' ? tokenData.userId : userId;
+      } else {
+        role = 'consumer';
+        if (tokenData && tokenData.role === 'consumer' && typeof tokenData.consumerId === 'string') {
+          const consumer = getConsumerById(tokenData.consumerId);
+          if (consumer) {
+            userId = consumer.userId;
+            if (!phone && consumer.phone) phone = consumer.phone;
+          }
+        }
+        const rawStoreId = Number(req.body?.storeId ?? req.body?.outletId);
+        if (Number.isInteger(rawStoreId) && rawStoreId > 0) {
+          storeId = rawStoreId;
+        }
+      }
+
+      const outletId =
+        typeof req.body?.outletId === 'string' && req.body.outletId.trim()
+          ? req.body.outletId.trim().slice(0, 64)
+          : storeId
+            ? String(storeId)
+            : '';
+
+      const saved = upsertFcmDeviceToken({
+        tokenId,
+        fcmToken,
+        userId,
+        role,
+        outletId,
+        storeId,
+        phone,
+        trackedReceipts,
+        platform,
+      });
+
+      res.json({ ok: true, record: saved });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menyimpan token FCM perangkat.' });
+    }
+  });
+
+  app.delete('/api/fcm/token', (req, res) => {
+    try {
+      const fcmToken = typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim() : '';
+      const tokenId = typeof req.body?.tokenId === 'string' ? req.body.tokenId.trim() : '';
+      deleteFcmDeviceToken({ fcmToken, tokenId });
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal menghapus token FCM perangkat.' });
+    }
+  });
+
+  app.post('/api/fcm/send', async (req, res) => {
+    try {
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 140) : '';
+      const body = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 320) : '';
+      if (!title || !body) {
+        res.status(400).json({ error: 'Judul dan isi notifikasi wajib diisi.' });
+        return;
+      }
+
+      const rawTargetRole = String(req.body?.targetRole || 'sprinter').trim().toLowerCase();
+      const targetRole: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer' =
+        rawTargetRole === 'consumer' ||
+        rawTargetRole === 'staff' ||
+        rawTargetRole === 'owner' ||
+        rawTargetRole === 'developer'
+          ? rawTargetRole
+          : 'sprinter';
+      const storeIdRaw = Number(req.body?.storeId ?? req.body?.outletId);
+      const storeId = Number.isInteger(storeIdRaw) && storeIdRaw > 0 ? storeIdRaw : null;
+      const outletId = typeof req.body?.outletId === 'string' ? req.body.outletId.trim() : '';
+      const receiptNumber =
+        typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const rawData =
+        req.body?.data && typeof req.body.data === 'object'
+          ? (req.body.data as Record<string, unknown>)
+          : {};
+
+      const pushPayload: PushNotificationPayload = {
+        title,
+        body,
+        tag: `duluin-fcm-${targetRole}-${storeId || 'global'}-${receiptNumber || Date.now()}`,
+        data: {
+          ...rawData,
+          targetRole,
+          ...(storeId ? { storeId } : {}),
+          ...(receiptNumber ? { receiptNumber } : {}),
+          url:
+            typeof rawData.url === 'string' && rawData.url.startsWith('/')
+              ? rawData.url
+              : `/?notifRole=${targetRole}${storeId ? `&storeId=${storeId}` : ''}${receiptNumber ? `&receipt=${encodeURIComponent(receiptNumber)}` : ''}`,
+        },
+      };
+
+      const matchingTokens = listFcmDeviceTokensByFilter({
+        roles: [targetRole],
+        storeId,
+        outletId,
+        phone,
+        receiptNumber,
+      });
+
+      const fcmResult = await dispatchFcmTokensPush(matchingTokens, pushPayload);
+
+      if (targetRole === 'consumer') {
+        const consumerSubs = listPushSubscriptionsForConsumerOrder({
+          receiptNumber,
+          whatsappNumber: phone,
+        });
+        dispatchWebPushToSubscriptions(consumerSubs, () => pushPayload);
+      } else if (targetRole === 'developer') {
+        const devSubs = listPushSubscriptionsForDevelopers();
+        dispatchWebPushToSubscriptions(devSubs, () => pushPayload);
+      } else if (storeId) {
+        const staffSubs = listPushSubscriptionsForStoreStaff(storeId, [targetRole]);
+        dispatchWebPushToSubscriptions(staffSubs, () => pushPayload);
+      }
+
+      if (storeId) {
+        broadcastStoreEvent(storeId, 'push_alert', {
+          targetRole,
+          receiptNumber,
+          title,
+          body,
+        });
+      }
+
+      res.json({
+        ok: true,
+        matchedTokens: matchingTokens.length,
+        fcmAttempted: fcmResult.attempted,
+        fcmDelivered: fcmResult.delivered,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal mengirim notifikasi FCM.' });
     }
   });
 
@@ -3133,12 +3455,19 @@ async function startServer() {
       const sprinterId = req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
       const sprinterUserId = req.staffUserId || sprinterId;
       const sprinterName = req.staffName || req.staffUserId || 'Sprinter';
+      const takeover = Boolean(req.body?.takeover);
+      const storeUserId = getStoreById(storeId)?.userId;
 
-      const result = claimStoreOrderForSprinter(storeId, receiptNumber, {
-        id: sprinterId,
-        userId: sprinterUserId,
-        name: sprinterName,
-      });
+      const result = claimStoreOrderForSprinter(
+        storeId,
+        receiptNumber,
+        {
+          id: sprinterId,
+          userId: sprinterUserId,
+          name: sprinterName,
+        },
+        { takeover, storeUserId }
+      );
 
       if (!result.ok || !result.order) {
         res.status(result.conflict ? 409 : 400).json({
@@ -3202,8 +3531,13 @@ async function startServer() {
         return;
       }
       const rawPrep = String(req.body?.prepStatus || '').trim().toLowerCase();
+      const checkedFlag = typeof req.body?.checked === 'boolean' ? req.body.checked : undefined;
       const prepStatus: OrderItemPrepStatus =
-        rawPrep === 'ready' || rawPrep === 'empty' ? rawPrep : 'pending';
+        rawPrep === 'empty'
+          ? 'empty'
+          : rawPrep === 'ready' || checkedFlag === true
+            ? 'ready'
+            : 'pending';
       const itemIndex =
         typeof req.body?.itemIndex === 'number' && Number.isInteger(req.body.itemIndex)
           ? req.body.itemIndex
@@ -3217,11 +3551,15 @@ async function startServer() {
         req.staffRole === 'owner'
           ? undefined
           : req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
+      const storeUserId = getStoreById(storeId)?.userId;
       const result = updateStoreOrderItemPrepStatus(storeId, receiptNumber, {
         itemIndex,
         productId,
         prepStatus,
+        checked: checkedFlag ?? prepStatus === 'ready',
         callerId,
+        callerUserId: req.staffRole === 'owner' ? undefined : req.staffUserId,
+        storeUserId,
       });
 
       if (!result.ok || !result.order) {
@@ -3262,11 +3600,18 @@ async function startServer() {
       }));
 
       const sprinterId = req.staffAccountId || `usr_${req.staffUserId || 'sprinter'}`;
-      const result = completeSprinterOrderReady(storeId, receiptNumber, itemsPrep, {
-        id: sprinterId,
-        userId: req.staffUserId || sprinterId,
-        name: req.staffName || req.staffUserId || 'Sprinter',
-      });
+      const storeUserId = getStoreById(storeId)?.userId;
+      const result = completeSprinterOrderReady(
+        storeId,
+        receiptNumber,
+        itemsPrep,
+        {
+          id: sprinterId,
+          userId: req.staffUserId || sprinterId,
+          name: req.staffName || req.staffUserId || 'Sprinter',
+        },
+        { storeUserId }
+      );
 
       if (!result.ok || !result.order) {
         res.status(result.conflict ? 409 : 400).json({
@@ -3282,13 +3627,15 @@ async function startServer() {
         totalAmount: result.order.totalAmount,
       });
 
+      const readyStore = getStoreById(storeId);
+      const readyStoreName = readyStore?.name || 'Toko';
       const consumerSubs = listPushSubscriptionsForConsumerOrder({
         receiptNumber,
         whatsappNumber: result.order.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Pesanan #${receiptNumber} Siap Diambil!`,
-        body: 'Silakan menuju Jalur Prioritas Duluin di kasir toko untuk pengambilan.',
+        title: `Pesanan Siap Diambil! (#${receiptNumber})`,
+        body: `Pesanan Anda di ${readyStoreName} sudah selesai disiapkan oleh Sprinter. Silakan diambil.`,
         tag: `duluin-ready-${receiptNumber}`,
         data: {
           targetRole: 'consumer',
@@ -3299,9 +3646,29 @@ async function startServer() {
         },
       }));
 
+      const consumerFcmTokens = listFcmDeviceTokensByFilter({
+        roles: ['consumer'],
+        phone: result.order.whatsappNumber,
+        receiptNumber,
+      });
+      if (consumerFcmTokens.length > 0) {
+        void dispatchFcmTokensPush(consumerFcmTokens, {
+          title: `Pesanan Siap Diambil! (#${receiptNumber})`,
+          body: `Pesanan Anda di ${readyStoreName} sudah selesai disiapkan oleh Sprinter. Silakan diambil.`,
+          tag: `duluin-ready-${receiptNumber}`,
+          data: {
+            targetRole: 'consumer',
+            storeId,
+            receiptNumber,
+            status: 'ready_for_pickup',
+            url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+          },
+        });
+      }
+
       const cashierSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'owner']);
       dispatchWebPushToSubscriptions(cashierSubs, (sub) => ({
-        title: `Siap Kasir #${receiptNumber}`,
+        title: `Siap Cetak Struk #${receiptNumber}`,
         body: `Sprinter selesai menyiapkan orderan ${result.order?.customerName || 'Konsumen'}.`,
         tag: `duluin-cashier-ready-${storeId}-${receiptNumber}`,
         data: {

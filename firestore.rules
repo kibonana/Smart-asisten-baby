@@ -259,10 +259,13 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'store_id', 'receiptNumber', 'sessionId', 'customerName',
-          'whatsappNumber', 'note', 'subtotalAmount', 'priorityFee',
-          'serviceFee', 'developerFeeShare', 'storeFeeShare',
+          'whatsappNumber', 'note', 'subtotalAmount', 'originalSubtotalAmount',
+          'priorityFee', 'serviceFee', 'developerFeeShare', 'storeFeeShare',
           'totalAmount', 'isPriorityOrder', 'status', 'printedAt',
-          'printerName', 'paymentMethod', 'paymentStatus', 'paymentChannel',
+          'printerName', 'assignedSprinterId', 'assignedSprinterUserId',
+          'assignedSprinterName', 'claimedAt', 'preparingStartedAt',
+          'readyAt', 'cancelledAt', 'cancelReason',
+          'paymentMethod', 'paymentStatus', 'paymentChannel',
           'paymentReference', 'paymentTargetSummary', 'qrisPayload',
           'paymentVerifiedSource', 'paymentCommitHash', 'paymentVerificationProof',
           'paidAt', 'paymentUpdatedAt', 'paymentExpiresAt',
@@ -276,13 +279,14 @@ service cloud.firestore {
         && data.receiptNumber.matches('^[a-zA-Z0-9_\\-]+$')
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
         && data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 1000000000
+        && (!data.keys().hasAny(['originalSubtotalAmount']) || (data.originalSubtotalAmount is number && data.originalSubtotalAmount >= 0 && data.originalSubtotalAmount <= 1000000000))
         && data.priorityFee is number && data.priorityFee >= 0 && data.priorityFee <= 10000000
         && (!data.keys().hasAny(['serviceFee']) || (data.serviceFee is number && data.serviceFee >= 0 && data.serviceFee <= 10000000))
         && (!data.keys().hasAny(['developerFeeShare']) || (data.developerFeeShare is number && data.developerFeeShare >= 0 && data.developerFeeShare <= 10000000))
         && (!data.keys().hasAny(['storeFeeShare']) || (data.storeFeeShare is number && data.storeFeeShare >= 0 && data.storeFeeShare <= 10000000))
         && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000
         && data.isPriorityOrder is bool
-        && data.status in ['incoming', 'printed']
+        && data.status in ['incoming', 'preparing', 'ready_for_pickup', 'printed', 'cancelled']
         && data.items is list
         && data.items.size() >= 1 && data.items.size() <= 100
         && data.items[0] is map
@@ -294,6 +298,14 @@ service cloud.firestore {
         && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 300))
         && (!data.keys().hasAny(['printedAt']) || data.printedAt == null || (data.printedAt is string && data.printedAt.size() <= 64))
         && (!data.keys().hasAny(['printerName']) || (data.printerName is string && data.printerName.size() <= 120))
+        && (!data.keys().hasAny(['assignedSprinterId']) || (data.assignedSprinterId is string && data.assignedSprinterId.size() <= 128))
+        && (!data.keys().hasAny(['assignedSprinterUserId']) || (data.assignedSprinterUserId is string && data.assignedSprinterUserId.size() <= 80))
+        && (!data.keys().hasAny(['assignedSprinterName']) || (data.assignedSprinterName is string && data.assignedSprinterName.size() <= 120))
+        && (!data.keys().hasAny(['claimedAt']) || data.claimedAt == null || (data.claimedAt is string && data.claimedAt.size() <= 64))
+        && (!data.keys().hasAny(['preparingStartedAt']) || data.preparingStartedAt == null || (data.preparingStartedAt is string && data.preparingStartedAt.size() <= 64))
+        && (!data.keys().hasAny(['readyAt']) || data.readyAt == null || (data.readyAt is string && data.readyAt.size() <= 64))
+        && (!data.keys().hasAny(['cancelledAt']) || data.cancelledAt == null || (data.cancelledAt is string && data.cancelledAt.size() <= 64))
+        && (!data.keys().hasAny(['cancelReason']) || (data.cancelReason is string && data.cancelReason.size() <= 300))
         && (!data.keys().hasAny(['paymentMethod']) || data.paymentMethod in ['cash', 'bank_transfer', 'ewallet_qris'])
         && (!data.keys().hasAny(['paymentStatus']) || data.paymentStatus in ['waiting_cash', 'pending_online', 'paid', 'failed', 'expired'])
         && (!data.keys().hasAny(['paymentChannel']) || (data.paymentChannel is string && data.paymentChannel.size() <= 80))
@@ -307,6 +319,24 @@ service cloud.firestore {
         && (!data.keys().hasAny(['paymentUpdatedAt']) || data.paymentUpdatedAt == null || (data.paymentUpdatedAt is string && data.paymentUpdatedAt.size() <= 64))
         && (!data.keys().hasAny(['paymentExpiresAt']) || data.paymentExpiresAt == null || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 64))
         && (!data.keys().hasAny(['updatedAt']) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidDeviceToken(data, tokenId) {
+      return data.keys().hasAll(['tokenId', 'fcmToken', 'role', 'updatedAt'])
+        && data.keys().hasOnly([
+          'tokenId', 'fcmToken', 'userId', 'role', 'outletId', 'storeId',
+          'phone', 'trackedReceipts', 'platform', 'updatedAt'
+        ])
+        && data.tokenId is string && data.tokenId == tokenId && data.tokenId.size() >= 3 && data.tokenId.size() <= 128
+        && data.fcmToken is string && data.fcmToken.size() >= 5 && data.fcmToken.size() <= 512
+        && data.role in ['consumer', 'staff', 'sprinter', 'owner', 'developer']
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['userId']) || (data.userId is string && data.userId.size() <= 80))
+        && (!data.keys().hasAny(['outletId']) || (data.outletId is string && data.outletId.size() <= 64))
+        && (!data.keys().hasAny(['storeId']) || data.storeId == null || (data.storeId is int && data.storeId > 0))
+        && (!data.keys().hasAny(['phone']) || (data.phone is string && data.phone.size() <= 40))
+        && (!data.keys().hasAny(['trackedReceipts']) || (data.trackedReceipts is list && data.trackedReceipts.size() <= 40))
+        && (!data.keys().hasAny(['platform']) || (data.platform is string && data.platform.size() <= 32));
     }
 
     function isValidReview(data, storeId, reviewId) {
@@ -566,13 +596,13 @@ service cloud.firestore {
           && storeExists(storeId)
           && storeDoc(storeId).isActive == true
           && isValidOrder(incoming(), storeId, receiptNumber)
-          && incoming().status == 'incoming'
+          && incoming().status in ['incoming', 'preparing', 'ready_for_pickup']
           && incoming().paymentMethod in ['cash', 'bank_transfer', 'ewallet_qris']
           && (
             (incoming().paymentMethod == 'cash' && incoming().paymentStatus == 'waiting_cash')
             || (
               incoming().paymentMethod in ['bank_transfer', 'ewallet_qris']
-              && incoming().paymentStatus == 'pending_online'
+              && incoming().paymentStatus in ['pending_online', 'paid']
               && incoming().paymentCommitHash is string
               && incoming().paymentCommitHash.size() == 64
             )
@@ -583,13 +613,6 @@ service cloud.firestore {
           && incoming().store_id == existing().store_id
           && incoming().receiptNumber == existing().receiptNumber
           && incoming().createdAt == existing().createdAt
-          && incoming().totalAmount == existing().totalAmount
-          && incoming().subtotalAmount == existing().subtotalAmount
-          && incoming().priorityFee == existing().priorityFee
-          && (!existing().keys().hasAny(['serviceFee']) || incoming().serviceFee == existing().serviceFee)
-          && (!existing().keys().hasAny(['developerFeeShare']) || incoming().developerFeeShare == existing().developerFeeShare)
-          && (!existing().keys().hasAny(['storeFeeShare']) || incoming().storeFeeShare == existing().storeFeeShare)
-          && incoming().items == existing().items
           && (!existing().keys().hasAny(['paymentMethod']) || incoming().paymentMethod == existing().paymentMethod)
           && (
             isAdmin()
@@ -597,6 +620,9 @@ service cloud.firestore {
               existing().paymentMethod in ['bank_transfer', 'ewallet_qris']
               && existing().paymentStatus == 'pending_online'
               && incoming().paymentStatus == 'paid'
+              && incoming().totalAmount == existing().totalAmount
+              && incoming().subtotalAmount == existing().subtotalAmount
+              && incoming().items == existing().items
               && existing().paymentCommitHash is string
               && existing().paymentCommitHash.size() == 64
               && incoming().paymentCommitHash == existing().paymentCommitHash
@@ -614,6 +640,9 @@ service cloud.firestore {
               existing().paymentMethod in ['bank_transfer', 'ewallet_qris']
               && existing().paymentStatus == 'pending_online'
               && incoming().paymentStatus in ['failed', 'expired']
+              && incoming().totalAmount == existing().totalAmount
+              && incoming().subtotalAmount == existing().subtotalAmount
+              && incoming().items == existing().items
               && existing().paymentCommitHash is string
               && existing().paymentCommitHash.size() == 64
               && incoming().paymentCommitHash == existing().paymentCommitHash
@@ -626,10 +655,47 @@ service cloud.firestore {
               ])
             )
             || (
-              existing().status == 'incoming'
+              existing().status in ['incoming', 'preparing']
+              && incoming().status in ['incoming', 'preparing']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'assignedSprinterId', 'assignedSprinterUserId', 'assignedSprinterName',
+                'claimedAt', 'preparingStartedAt', 'items', 'subtotalAmount',
+                'originalSubtotalAmount', 'priorityFee', 'serviceFee',
+                'developerFeeShare', 'storeFeeShare', 'totalAmount', 'updatedAt'
+              ])
+            )
+            || (
+              existing().status in ['incoming', 'preparing', 'ready_for_pickup']
+              && incoming().status == 'ready_for_pickup'
+              && incoming().readyAt is string
+              && incoming().readyAt.size() >= 10
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'readyAt', 'assignedSprinterId', 'assignedSprinterUserId',
+                'assignedSprinterName', 'claimedAt', 'preparingStartedAt', 'items',
+                'subtotalAmount', 'originalSubtotalAmount', 'priorityFee', 'serviceFee',
+                'developerFeeShare', 'storeFeeShare', 'totalAmount', 'updatedAt'
+              ])
+            )
+            || (
+              existing().status in ['incoming', 'preparing']
+              && incoming().status == 'cancelled'
+              && incoming().cancelledAt is string
+              && incoming().cancelledAt.size() >= 10
+              && incoming().totalAmount == existing().totalAmount
+              && incoming().subtotalAmount == existing().subtotalAmount
+              && incoming().items == existing().items
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'cancelledAt', 'cancelReason', 'updatedAt'
+              ])
+            )
+            || (
+              existing().status in ['incoming', 'preparing', 'ready_for_pickup']
               && incoming().status == 'printed'
               && incoming().printedAt is string
               && incoming().printedAt.size() >= 10
+              && incoming().totalAmount == existing().totalAmount
+              && incoming().subtotalAmount == existing().subtotalAmount
+              && incoming().items == existing().items
               && (
                 (
                   !existing().keys().hasAny(['paymentMethod'])
@@ -817,6 +883,21 @@ service cloud.firestore {
           ])
         );
       allow delete: if isAdmin();
+    }
+
+    // --- DEVICE PUSH TOKENS (/device_tokens/{tokenId}) ---
+    match /device_tokens/{tokenId} {
+      allow get: if isValidId(tokenId);
+      allow list: if resource.data.role in ['consumer', 'staff', 'sprinter', 'owner', 'developer'];
+      allow create: if isValidId(tokenId) && isValidDeviceToken(incoming(), tokenId);
+      allow update: if isValidId(tokenId)
+        && isValidDeviceToken(incoming(), tokenId)
+        && incoming().tokenId == existing().tokenId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fcmToken', 'userId', 'role', 'outletId', 'storeId',
+          'phone', 'trackedReceipts', 'platform', 'updatedAt'
+        ]);
+      allow delete: if isValidId(tokenId);
     }
   }
 }

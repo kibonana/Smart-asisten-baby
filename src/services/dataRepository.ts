@@ -2189,7 +2189,9 @@ export const dataRepository = {
     storeId: number,
     receiptNumber: string,
     sprinter: { id: string; userId: string; name: string },
-    staffToken?: string
+    staffToken?: string,
+    orderFallback?: SalesOrderRecord,
+    options?: { takeover?: boolean; storeUserId?: string }
   ): Promise<SalesOrderRecord> => {
     const sid = assertValidStoreId(storeId);
     const cleanReceipt = receiptNumber.trim();
@@ -2200,7 +2202,12 @@ export const dataRepository = {
     const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []).filter(
       (o) => Number(o.store_id ?? o.storeId) === sid
     );
-    const localMatch = lsOrders.find((o) => o.receiptNumber === cleanReceipt) || null;
+    const idbOrders = await getDeviceSaleOrdersByStore(sid).catch(() => []);
+    const localMatch =
+      lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
+      orderFallback ||
+      null;
     const nowIso = new Date().toISOString();
     let updated: SalesOrderRecord | null = null;
 
@@ -2219,6 +2226,7 @@ export const dataRepository = {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${staffToken}`,
             },
+            body: JSON.stringify({ takeover: Boolean(options?.takeover) }),
           }
         );
         const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
@@ -2238,6 +2246,7 @@ export const dataRepository = {
     }
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
+    const resolvedStoreUid = options?.storeUserId || activeStore?.userId;
     if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
       try {
         const fsOrder = await claimOrderInFirestore(
@@ -2245,7 +2254,8 @@ export const dataRepository = {
           cleanReceipt,
           sprinter,
           updated || localMatch,
-          activeStore
+          activeStore,
+          { takeover: Boolean(options?.takeover), storeUserId: resolvedStoreUid }
         );
         if (fsOrder && !updated) updated = fsOrder;
       } catch {
@@ -2260,10 +2270,28 @@ export const dataRepository = {
       if (localMatch.status === 'cancelled') {
         throw new Error('Orderan ini telah dibatalkan oleh konsumen.');
       }
-      if (
-        localMatch.assignedSprinterId &&
-        localMatch.assignedSprinterId !== sprinter.id
-      ) {
+      const holderId = String(localMatch.assignedSprinterId || '').trim();
+      const holderUid = String(localMatch.assignedSprinterUserId || '').trim().toLowerCase();
+      const holderName = String(localMatch.assignedSprinterName || '').trim().toLowerCase();
+      const sprinterUid = String(sprinter.userId || '').trim().toLowerCase();
+      const storeUid = String(resolvedStoreUid || '').trim().toLowerCase();
+      const isCompatible =
+        Boolean(options?.takeover) ||
+        (!holderId && !holderUid) ||
+        holderId === sprinter.id ||
+        holderId === `sprinter-${sid}` ||
+        (Boolean(sprinterUid) &&
+          (holderId === `usr_${sprinterUid}` ||
+            holderId === sprinterUid ||
+            holderUid === sprinterUid ||
+            holderName === sprinterUid)) ||
+        (Boolean(storeUid) &&
+          (holderId === `usr_${storeUid}` ||
+            holderId === storeUid ||
+            holderUid === storeUid ||
+            holderName === storeUid));
+
+      if (!isCompatible) {
         throw new Error(
           `Orderan ini sedang ditangani oleh ${localMatch.assignedSprinterName || 'Sprinter lain'}.`
         );
@@ -2279,7 +2307,18 @@ export const dataRepository = {
       };
     }
 
-    const persisted = await upsertDeviceSaleOrder({ ...updated, storeId: sid, store_id: sid });
+    const safeUpdated: SalesOrderRecord = {
+      ...updated,
+      storeId: sid,
+      store_id: sid,
+      items: Array.isArray(updated.items)
+        ? updated.items
+        : Array.isArray(localMatch?.items)
+          ? localMatch.items
+          : [],
+    };
+
+    const persisted = await upsertDeviceSaleOrder(safeUpdated);
     safeWriteLocalStorageJson(
       getOrdersStorageKey(sid),
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
@@ -2328,7 +2367,10 @@ export const dataRepository = {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${staffToken}`,
             },
-            body: JSON.stringify(input),
+            body: JSON.stringify({
+            ...input,
+            checked: input.prepStatus === 'ready',
+          }),
           }
         );
         const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
@@ -2348,7 +2390,8 @@ export const dataRepository = {
     if (!updated) {
       if (!current) throw new Error('Data orderan tidak ditemukan.');
       const feeCfg = await dataRepository.getServiceFeeConfig().catch(() => undefined);
-      const nextItems = (current.items || []).map((it, idx) => {
+      const rawItems = Array.isArray(current.items) ? current.items : [];
+      const nextItems = rawItems.map((it, idx) => {
         const match =
           typeof input.itemIndex === 'number'
             ? idx === input.itemIndex
@@ -2361,6 +2404,7 @@ export const dataRepository = {
           ...it,
           originalLineTotal: base,
           prepStatus: input.prepStatus,
+          checked: input.prepStatus === 'ready',
           lineTotal: input.prepStatus === 'empty' ? 0 : base,
         };
       });
@@ -2469,7 +2513,8 @@ export const dataRepository = {
         throw new Error('Orderan ini telah dibatalkan oleh konsumen.');
       }
       const feeCfg = await dataRepository.getServiceFeeConfig().catch(() => undefined);
-      const nextItems = (current.items || []).map((it, idx) => {
+      const rawItems = Array.isArray(current.items) ? current.items : [];
+      const nextItems = rawItems.map((it, idx) => {
         const override = itemsPrep.find(
           (ov) =>
             (typeof ov.index === 'number' && ov.index === idx) ||
@@ -2487,6 +2532,7 @@ export const dataRepository = {
           ...it,
           originalLineTotal: base,
           prepStatus: resolvedPrep,
+          checked: resolvedPrep === 'ready',
           lineTotal: resolvedPrep === 'empty' ? 0 : base,
         };
       });

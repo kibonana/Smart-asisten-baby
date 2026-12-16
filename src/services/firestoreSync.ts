@@ -599,6 +599,7 @@ function serializeOrderForFirestore(
       lineTotal,
       originalLineTotal,
       prepStatus,
+      checked: Boolean(it.checked) || prepStatus === 'ready',
     };
   });
 
@@ -720,6 +721,7 @@ function deserializeOrderFromFirestore(
       lineTotal,
       originalLineTotal,
       prepStatus,
+      checked: Boolean(it.checked) || prepStatus === 'ready',
     };
   });
   const subtotalAmount = Math.max(0, Math.round(Number(raw.subtotalAmount) || 0));
@@ -2449,7 +2451,8 @@ export async function claimOrderInFirestore(
   receiptNumber: string,
   sprinter: { id: string; userId: string; name: string },
   orderFallback?: SalesOrderRecord | null,
-  storeFallback?: StorePublicInfo | null
+  storeFallback?: StorePublicInfo | null,
+  options?: { takeover?: boolean; storeUserId?: string }
 ): Promise<SalesOrderRecord | null> {
   if (!checkFirestoreWritable(storeId)) return null;
   const sid = assertValidStoreId(storeId);
@@ -2486,10 +2489,30 @@ export async function claimOrderInFirestore(
   if (existing.status === 'ready_for_pickup') {
     throw new Error('Orderan ini sudah ditandai siap diambil.');
   }
-  if (
-    existing.assignedSprinterId &&
-    existing.assignedSprinterId !== sprinter.id
-  ) {
+
+  const holderId = String(existing.assignedSprinterId || '').trim();
+  const holderUid = String(existing.assignedSprinterUserId || '').trim().toLowerCase();
+  const holderName = String(existing.assignedSprinterName || '').trim().toLowerCase();
+  const sprinterUid = String(sprinter.userId || '').trim().toLowerCase();
+  const storeUid = String(options?.storeUserId || storeFallback?.userId || '').trim().toLowerCase();
+
+  const isCompatible =
+    Boolean(options?.takeover) ||
+    (!holderId && !holderUid) ||
+    holderId === sprinter.id ||
+    holderId === `sprinter-${sid}` ||
+    (Boolean(sprinterUid) &&
+      (holderId === `usr_${sprinterUid}` ||
+        holderId === sprinterUid ||
+        holderUid === sprinterUid ||
+        holderName === sprinterUid)) ||
+    (Boolean(storeUid) &&
+      (holderId === `usr_${storeUid}` ||
+        holderId === storeUid ||
+        holderUid === storeUid ||
+        holderName === storeUid));
+
+  if (!isCompatible) {
     throw new Error(
       `Orderan ini sedang ditangani oleh ${existing.assignedSprinterName || existing.assignedSprinterUserId || 'Sprinter lain'}.`
     );
@@ -3835,3 +3858,77 @@ export function subscribeMultipleStoreOrdersInFirestore(
     }
   };
 }
+
+export interface DeviceTokenRecord {
+  tokenId: string;
+  userId: string;
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  outletId: string;
+  storeId?: number | null;
+  phone?: string;
+  trackedReceipts?: string[];
+  fcmToken: string;
+  platform: string;
+  updatedAt: string;
+}
+
+export async function upsertDeviceTokenInFirestore(
+  record: DeviceTokenRecord
+): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const cleanId = sanitizeId(record.tokenId, 'tok').slice(0, 128);
+  const path = `device_tokens/${cleanId}`;
+  const payload: Record<string, unknown> = {
+    tokenId: cleanId,
+    userId: clampString(record.userId || '', 80),
+    role: record.role,
+    outletId: clampString(record.outletId || '', 64),
+    ...(record.storeId && Number.isInteger(record.storeId) ? { storeId: record.storeId } : {}),
+    phone: clampString(record.phone || '', 40),
+    trackedReceipts: Array.isArray(record.trackedReceipts)
+      ? record.trackedReceipts.slice(0, 40).map((r) => clampString(String(r), 64))
+      : [],
+    fcmToken: clampString(record.fcmToken, 512),
+    platform: clampString(record.platform || 'web', 32),
+    updatedAt: ensureIsoTimestamp(record.updatedAt || new Date().toISOString()),
+  };
+  try {
+    await setDoc(doc(db, 'device_tokens', cleanId), payload);
+  } catch (error) {
+    handleOrFallback(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDeviceTokenInFirestore(tokenId: string): Promise<void> {
+  if (!isFirebaseConfigured || !tokenId) return;
+  const cleanId = sanitizeId(tokenId, 'tok').slice(0, 128);
+  const path = `device_tokens/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'device_tokens', cleanId));
+  } catch (error) {
+    handleOrFallback(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listDeviceTokensInFirestore(params: {
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  outletId?: string;
+}): Promise<DeviceTokenRecord[]> {
+  if (!isFirebaseConfigured) return [];
+  const path = 'device_tokens';
+  try {
+    const q = params.outletId
+      ? query(
+          collection(db, 'device_tokens'),
+          where('role', '==', params.role),
+          where('outletId', '==', String(params.outletId))
+        )
+      : query(collection(db, 'device_tokens'), where('role', '==', params.role));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as DeviceTokenRecord);
+  } catch (error) {
+    handleOrFallback(error, OperationType.LIST, path);
+    return [];
+  }
+}
+

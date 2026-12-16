@@ -322,6 +322,19 @@ export function initDatabase(): void {
       tracked_receipts_json TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS fcm_tokens (
+      token_id TEXT PRIMARY KEY,
+      fcm_token TEXT NOT NULL,
+      user_id TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'consumer',
+      outlet_id TEXT NOT NULL DEFAULT '',
+      store_id INTEGER,
+      phone TEXT NOT NULL DEFAULT '',
+      tracked_receipts_json TEXT NOT NULL DEFAULT '[]',
+      platform TEXT NOT NULL DEFAULT 'web',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   const storeColumns: Array<[string, string]> = [
@@ -367,6 +380,9 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_push_role_store ON push_subscriptions(role, store_id);
     CREATE INDEX IF NOT EXISTS idx_push_phone ON push_subscriptions(phone);
     CREATE INDEX IF NOT EXISTS idx_push_uid ON push_subscriptions(LOWER(TRIM(user_id)));
+    CREATE INDEX IF NOT EXISTS idx_fcm_role_outlet ON fcm_tokens(role, outlet_id);
+    CREATE INDEX IF NOT EXISTS idx_fcm_token ON fcm_tokens(fcm_token);
+    CREATE INDEX IF NOT EXISTS idx_fcm_phone ON fcm_tokens(phone);
   `);
 
   // Backfill normalized name & address for pre-existing rows
@@ -837,6 +853,10 @@ function ensureInventoryAndOrderColumns(): void {
     if (!hasColumn('sales_order_items', 'original_line_total')) {
       db.exec(`ALTER TABLE sales_order_items ADD COLUMN original_line_total INTEGER NOT NULL DEFAULT 0;`);
       db.exec(`UPDATE sales_order_items SET original_line_total = line_total WHERE original_line_total = 0 AND line_total > 0;`);
+    }
+    if (!hasColumn('sales_order_items', 'checked')) {
+      db.exec(`ALTER TABLE sales_order_items ADD COLUMN checked INTEGER NOT NULL DEFAULT 0;`);
+      db.exec(`UPDATE sales_order_items SET checked = 1 WHERE prep_status = 'ready';`);
     }
   }
 }
@@ -3553,7 +3573,7 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
 
   const itemStmt = db.prepare(
     `SELECT product_id, product_name, brand, variant, category_slug, quantity, unit_price, line_total,
-            prep_status, original_line_total
+            prep_status, checked, original_line_total
      FROM sales_order_items
      WHERE order_id = ?
      ORDER BY id ASC`
@@ -3571,10 +3591,12 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
         unit_price: number;
         line_total: number;
         prep_status?: string;
+        checked?: number;
         original_line_total?: number;
       }>
     ).map((it) => {
       const prepStatus = normalizeItemPrepStatus(it.prep_status);
+      const isChecked = Boolean(it.checked) || prepStatus === 'ready';
       const origLine =
         typeof it.original_line_total === 'number' && it.original_line_total > 0
           ? it.original_line_total
@@ -3589,6 +3611,7 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
         unitPrice: it.unit_price,
         lineTotal: prepStatus === 'empty' ? 0 : it.line_total,
         prepStatus,
+        checked: isChecked,
         originalLineTotal: origLine,
       };
     });
@@ -3873,8 +3896,8 @@ export function recordStoreSale(input: {
     const insertItem = db.prepare(
       `INSERT INTO sales_order_items (
          order_id, store_id, product_id, product_name, brand, variant, category_slug,
-         quantity, unit_price, line_total, prep_status, original_line_total, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         quantity, unit_price, line_total, prep_status, checked, original_line_total, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     let totalUnits = 0;
@@ -3882,6 +3905,7 @@ export function recordStoreSale(input: {
       const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
       const unitPrice = Math.max(0, Math.round(Number(item.unitPrice) || 0));
       const prepStatus = normalizeItemPrepStatus(item.prepStatus);
+      const checkedVal = item.checked === true || prepStatus === 'ready' ? 1 : 0;
       const rawLineTotal = Math.max(0, Math.round(Number(item.lineTotal) ?? qty * unitPrice));
       const origLineTotal = Math.max(
         rawLineTotal,
@@ -3901,6 +3925,7 @@ export function recordStoreSale(input: {
         unitPrice,
         effectiveLineTotal,
         prepStatus,
+        checkedVal,
         origLineTotal,
         normalizedCreatedAt
       );
@@ -4013,10 +4038,45 @@ export function listConsumerOrders(
   return hydrateSalesOrders(rows);
 }
 
+function isSprinterHolderCompatible(params: {
+  holderId?: string | null;
+  holderUserId?: string | null;
+  holderName?: string | null;
+  sprinterId?: string;
+  sprinterUserId?: string;
+  storeId: number;
+  storeUserId?: string;
+  allowTakeover?: boolean;
+}): boolean {
+  if (params.allowTakeover) return true;
+  const hId = String(params.holderId || '').trim();
+  const hUid = String(params.holderUserId || '').trim().toLowerCase();
+  const hName = String(params.holderName || '').trim().toLowerCase();
+  if (!hId && !hUid) return true;
+
+  const sId = String(params.sprinterId || '').trim();
+  const sUid = String(params.sprinterUserId || '').trim().toLowerCase();
+  const storeUid = String(params.storeUserId || '').trim().toLowerCase();
+
+  if (sId && hId === sId) return true;
+  if (sId && sUid && hId === `sprinter-${params.storeId}` && sUid === storeUid) return true;
+  if (sUid && (hId === `usr_${sUid}` || hId === sUid || hUid === sUid || hName === sUid)) {
+    return true;
+  }
+  if (
+    hId === `sprinter-${params.storeId}` ||
+    (storeUid && (hId === `usr_${storeUid}` || hId === storeUid || hUid === storeUid || hName === storeUid))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function claimStoreOrderForSprinter(
   storeId: number,
   receiptNumber: string,
-  sprinter: { id: string; userId: string; name: string }
+  sprinter: { id: string; userId: string; name: string },
+  options?: { takeover?: boolean; storeUserId?: string }
 ): { ok: boolean; conflict?: boolean; holderName?: string; order?: SalesOrderRecord; error?: string } {
   const cleanReceipt = receiptNumber.trim();
   if (!cleanReceipt) {
@@ -4051,8 +4111,18 @@ export function claimStoreOrderForSprinter(
       return { ok: false as const, error: 'Orderan ini sudah selesai diproses oleh kasir.' };
     }
 
-    const existingHolderId = String(row.assigned_sprinter_id || '').trim();
-    if (existingHolderId && existingHolderId !== sprinter.id) {
+    const compatible = isSprinterHolderCompatible({
+      holderId: row.assigned_sprinter_id,
+      holderUserId: row.assigned_sprinter_user_id,
+      holderName: row.assigned_sprinter_name,
+      sprinterId: sprinter.id,
+      sprinterUserId: sprinter.userId,
+      storeId,
+      storeUserId: options?.storeUserId,
+      allowTakeover: Boolean(options?.takeover),
+    });
+
+    if (!compatible) {
       return {
         ok: false as const,
         conflict: true,
@@ -4209,14 +4279,30 @@ function recalculateOrderTotalsFromDbItems(orderId: number, storeId: number): vo
 export function updateStoreOrderItemPrepStatus(
   storeId: number,
   receiptNumber: string,
-  input: { itemIndex?: number; productId?: number; prepStatus: OrderItemPrepStatus; callerId?: string }
+  input: {
+    itemIndex?: number;
+    productId?: number;
+    prepStatus: OrderItemPrepStatus;
+    checked?: boolean;
+    callerId?: string;
+    callerUserId?: string;
+    storeUserId?: string;
+  }
 ): { ok: boolean; conflict?: boolean; order?: SalesOrderRecord; error?: string } {
   const cleanReceipt = receiptNumber.trim();
   const prepStatus = normalizeItemPrepStatus(input.prepStatus);
+  const checkedInt =
+    typeof input.checked === 'boolean'
+      ? input.checked
+        ? 1
+        : 0
+      : prepStatus === 'ready'
+        ? 1
+        : 0;
   const tx = db.transaction(() => {
     const row = db
       .prepare(
-        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_name
+        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name
          FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
       )
       .get(storeId, cleanReceipt) as any;
@@ -4225,8 +4311,19 @@ export function updateStoreOrderItemPrepStatus(
     if (status === 'cancelled' || status === 'printed') {
       return { ok: false as const, error: 'Order ini sudah tidak bisa diubah.' };
     }
-    const holderId = String(row.assigned_sprinter_id || '').trim();
-    if (holderId && input.callerId && holderId !== input.callerId) {
+    const compatible =
+      !input.callerId && !input.callerUserId
+        ? true
+        : isSprinterHolderCompatible({
+            holderId: row.assigned_sprinter_id,
+            holderUserId: row.assigned_sprinter_user_id,
+            holderName: row.assigned_sprinter_name,
+            sprinterId: input.callerId,
+            sprinterUserId: input.callerUserId,
+            storeId,
+            storeUserId: input.storeUserId,
+          });
+    if (!compatible) {
       return {
         ok: false as const,
         conflict: true,
@@ -4247,8 +4344,9 @@ export function updateStoreOrderItemPrepStatus(
       return { ok: false as const, error: 'Item barang tidak ditemukan dalam order ini.' };
     }
 
-    db.prepare(`UPDATE sales_order_items SET prep_status = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE sales_order_items SET prep_status = ?, checked = ? WHERE id = ?`).run(
       prepStatus,
+      checkedInt,
       targetItem.id
     );
     recalculateOrderTotalsFromDbItems(row.id, storeId);
@@ -4265,13 +4363,14 @@ export function completeSprinterOrderReady(
   storeId: number,
   receiptNumber: string,
   itemsPrep: Array<{ index?: number; productId?: number; prepStatus: OrderItemPrepStatus }>,
-  sprinter: { id: string; userId: string; name: string }
+  sprinter: { id: string; userId: string; name: string },
+  options?: { storeUserId?: string }
 ): { ok: boolean; conflict?: boolean; order?: SalesOrderRecord; error?: string } {
   const cleanReceipt = receiptNumber.trim();
   const tx = db.transaction(() => {
     const row = db
       .prepare(
-        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_name
+        `SELECT id, status, assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name
          FROM sales_orders WHERE store_id = ? AND receipt_number = ?`
       )
       .get(storeId, cleanReceipt) as any;
@@ -4284,8 +4383,16 @@ export function completeSprinterOrderReady(
       return { ok: false as const, error: 'Orderan ini sudah selesai dicetak kasir.' };
     }
 
-    const holderId = String(row.assigned_sprinter_id || '').trim();
-    if (holderId && holderId !== sprinter.id) {
+    const compatible = isSprinterHolderCompatible({
+      holderId: row.assigned_sprinter_id,
+      holderUserId: row.assigned_sprinter_user_id,
+      holderName: row.assigned_sprinter_name,
+      sprinterId: sprinter.id,
+      sprinterUserId: sprinter.userId,
+      storeId,
+      storeUserId: options?.storeUserId,
+    });
+    if (!compatible) {
       return {
         ok: false as const,
         conflict: true,
@@ -4305,18 +4412,25 @@ export function completeSprinterOrderReady(
           itemsPrep.find((p) => Number(p.productId) === Number(dbIt.product_id));
         if (match) {
           const nextPrep = normalizeItemPrepStatus(match.prepStatus);
-          db.prepare(`UPDATE sales_order_items SET prep_status = ? WHERE id = ?`).run(
-            nextPrep === 'pending' ? 'ready' : nextPrep,
+          const resolvedPrep = nextPrep === 'pending' ? 'ready' : nextPrep;
+          const resolvedChecked = resolvedPrep === 'ready' ? 1 : 0;
+          db.prepare(`UPDATE sales_order_items SET prep_status = ?, checked = ? WHERE id = ?`).run(
+            resolvedPrep,
+            resolvedChecked,
             dbIt.id
           );
         } else if (normalizeItemPrepStatus(dbIt.prep_status) === 'pending') {
-          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready' WHERE id = ?`).run(dbIt.id);
+          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready', checked = 1 WHERE id = ?`).run(
+            dbIt.id
+          );
         }
       }
     } else {
       for (const dbIt of dbItems) {
         if (normalizeItemPrepStatus(dbIt.prep_status) === 'pending') {
-          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready' WHERE id = ?`).run(dbIt.id);
+          db.prepare(`UPDATE sales_order_items SET prep_status = 'ready', checked = 1 WHERE id = ?`).run(
+            dbIt.id
+          );
         }
       }
     }
@@ -5710,4 +5824,146 @@ export function listPushSubscriptionsForConsumerOrder(params: {
       return false;
     });
 }
+
+export interface FcmDeviceTokenRecord {
+  tokenId: string;
+  fcmToken: string;
+  userId: string;
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  outletId: string;
+  storeId: number | null;
+  phone: string;
+  trackedReceipts: string[];
+  platform: string;
+  updatedAt: string;
+}
+
+function mapFcmDeviceTokenRow(row: any): FcmDeviceTokenRecord {
+  const rawRole = String(row.role || 'consumer');
+  const role: FcmDeviceTokenRecord['role'] =
+    rawRole === 'developer' ||
+    rawRole === 'owner' ||
+    rawRole === 'sprinter' ||
+    rawRole === 'staff'
+      ? rawRole
+      : 'consumer';
+  return {
+    tokenId: String(row.token_id || ''),
+    fcmToken: String(row.fcm_token || ''),
+    userId: String(row.user_id || ''),
+    role,
+    outletId: String(row.outlet_id || ''),
+    storeId: row.store_id ? Number(row.store_id) : null,
+    phone: String(row.phone || ''),
+    trackedReceipts: parseReceiptListJson(row.tracked_receipts_json),
+    platform: String(row.platform || 'web'),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function upsertFcmDeviceToken(input: {
+  tokenId: string;
+  fcmToken: string;
+  userId?: string;
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  outletId?: string;
+  storeId?: number | null;
+  phone?: string;
+  trackedReceipts?: string[];
+  platform?: string;
+}): FcmDeviceTokenRecord {
+  const tokenId = String(input.tokenId || '').trim().slice(0, 128);
+  const fcmToken = String(input.fcmToken || '').trim().slice(0, 512);
+  if (!tokenId || !fcmToken) {
+    throw new Error('Token perangkat FCM wajib diisi.');
+  }
+  const storeId =
+    input.storeId && Number.isInteger(Number(input.storeId)) && Number(input.storeId) > 0
+      ? Number(input.storeId)
+      : null;
+  const outletId = String(input.outletId || (storeId ? String(storeId) : '')).trim().slice(0, 64);
+  const userId = String(input.userId || '').trim().slice(0, 80);
+  const normPhone = normalizePushPhone(input.phone || '');
+  const trackedReceipts = parseReceiptListJson(input.trackedReceipts || []);
+  const platform = String(input.platform || 'web').trim().slice(0, 32) || 'web';
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT OR REPLACE INTO fcm_tokens (
+       token_id, fcm_token, user_id, role, outlet_id, store_id, phone, tracked_receipts_json, platform, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    tokenId,
+    fcmToken,
+    userId,
+    input.role,
+    outletId,
+    storeId,
+    normPhone,
+    JSON.stringify(trackedReceipts),
+    platform,
+    nowIso
+  );
+
+  return {
+    tokenId,
+    fcmToken,
+    userId,
+    role: input.role,
+    outletId,
+    storeId,
+    phone: normPhone,
+    trackedReceipts,
+    platform,
+    updatedAt: nowIso,
+  };
+}
+
+export function deleteFcmDeviceToken(params: { tokenId?: string; fcmToken?: string }): void {
+  const cleanId = String(params.tokenId || '').trim();
+  const cleanToken = String(params.fcmToken || '').trim();
+  if (cleanId) {
+    db.prepare(`DELETE FROM fcm_tokens WHERE token_id = ?`).run(cleanId);
+  }
+  if (cleanToken) {
+    db.prepare(`DELETE FROM fcm_tokens WHERE fcm_token = ?`).run(cleanToken);
+  }
+}
+
+export function listFcmDeviceTokensByFilter(params: {
+  roles?: Array<'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer'>;
+  storeId?: number | null;
+  outletId?: string;
+  phone?: string;
+  receiptNumber?: string;
+}): FcmDeviceTokenRecord[] {
+  const roles = Array.isArray(params.roles) && params.roles.length > 0 ? params.roles : [];
+  let rows: any[] = [];
+  if (roles.length > 0) {
+    const placeholders = roles.map(() => '?').join(',');
+    rows = db.prepare(`SELECT * FROM fcm_tokens WHERE role IN (${placeholders})`).all(...roles) as any[];
+  } else {
+    rows = db.prepare(`SELECT * FROM fcm_tokens`).all() as any[];
+  }
+  const targetOutlet = String(
+    params.outletId || (params.storeId ? String(params.storeId) : '')
+  ).trim();
+  const normPhone = normalizePushPhone(params.phone || '');
+  const normReceipt = String(params.receiptNumber || '').trim().toUpperCase();
+
+  return rows
+    .map(mapFcmDeviceTokenRow)
+    .filter((rec) => {
+      if (targetOutlet && rec.outletId && rec.outletId !== targetOutlet && rec.storeId !== Number(targetOutlet)) {
+        return false;
+      }
+      if (rec.role === 'consumer' && (normPhone || normReceipt)) {
+        const phoneMatch = Boolean(normPhone && rec.phone && rec.phone === normPhone);
+        const receiptMatch = Boolean(normReceipt && rec.trackedReceipts.includes(normReceipt));
+        return phoneMatch || receiptMatch;
+      }
+      return true;
+    });
+}
+
 

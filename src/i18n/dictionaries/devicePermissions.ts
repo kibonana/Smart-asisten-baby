@@ -36,10 +36,27 @@ export interface DevicePermissionsCopy {
   settingsGuideTitle: (permName: string) => string;
   guideCapacitorHint: string;
   guideAndroidChrome: string;
+  guideAndroidNotifExtra: string;
   guideIosSafari: string;
   guideDesktopChrome: string;
   guideDesktopOther: string;
   readyBannerToast: string;
+  actionPhoneNotifSettings: string;
+  diagSectionTitle: string;
+  diagPermissionLabel: string;
+  diagServiceWorkerLabel: string;
+  diagFcmTokenLabel: string;
+  diagSwActive: string;
+  diagSwInstalling: string;
+  diagSwMissing: string;
+  diagSwUnsupported: string;
+  diagTokenMissing: string;
+  diagTestFlow1Btn: string;
+  diagTestFlow2Btn: string;
+  diagTestingBtn: string;
+  diagTestSent: (title: string) => string;
+  diagTestNeedPerm: string;
+  hideDoneBtn: string;
 }
 
 export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy> = {
@@ -71,7 +88,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Lokasi / GPS',
     gpsDesc: 'Menemukan toko terdekat & pin titik koordinat toko.',
     notifTitle: 'Notifikasi Layar HP',
-    notifDesc: 'Info order masuk, proses Sprinter, & pesanan siap diambil saat aplikasi ditutup.',
+    notifDesc: 'Ketuk untuk langsung membuka pengaturan notifikasi HP agar order masuk & siap diambil selalu tampil.',
     storageTitle: 'Penyimpanan & Sesi Tetap',
     storageDesc: 'Menjaga sesi login tidak keluar sendiri & menyimpan katalog offline.',
     audioTitle: 'Suara Peringatan Order',
@@ -80,9 +97,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Menghubungkan & mencetak struk kasir langsung via Bluetooth.',
     settingsGuideTitle: (permName) => `Cara mengizinkan ${permName} di pengaturan HP`,
     guideCapacitorHint:
-      'Mengarahkan ke menu Info Aplikasi HP. Pilih Izin (Permissions), aktifkan izin ini, lalu kembali ke Duluin.',
+      'Mengarahkan ke menu Notifikasi / Info Aplikasi di Pengaturan HP Anda. Aktifkan notifikasi layar & izin terkait lalu kembali ke Duluin.',
     guideAndroidChrome:
       'Ketuk ikon pengatur / gembok di sebelah kiri alamat situs (atau Pengaturan HP -> Aplikasi -> Chrome -> Izin), lalu aktifkan izin ini.',
+    guideAndroidNotifExtra:
+      'Pengaturan Notifikasi Layar HP Android: Buka Pengaturan HP -> Aplikasi -> Chrome (atau Duluin) -> Pemberitahuan -> Aktifkan Tampilkan Notifikasi, Pop-up Layar, & Layar Kunci.',
     guideIosSafari:
       'Buka Pengaturan iPhone -> Safari (atau Aplikasi Duluin) -> Lokasi / Pemberitahuan, pilih Izinkan, lalu kembali ke sini.',
     guideDesktopChrome:
@@ -90,6 +109,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Buka Pengaturan Browser -> Privasi & Keamanan -> Izin Situs, pilih Izinkan untuk situs ini, lalu ketuk Periksa Ulang.',
     readyBannerToast: 'Semua izin HP sudah aktif. Selamat menggunakan Duluin!',
+    actionPhoneNotifSettings: 'Pengaturan HP',
+    diagSectionTitle: 'Diagnostik & Tes Notifikasi Push',
+    diagPermissionLabel: 'Izin Notifikasi',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'Token FCM',
+    diagSwActive: 'Aktif',
+    diagSwInstalling: 'Menyiapkan',
+    diagSwMissing: 'Belum aktif',
+    diagSwUnsupported: 'Tidak didukung',
+    diagTokenMissing: 'Belum terdaftar',
+    diagTestFlow1Btn: 'Tes Notifikasi (Sprinter)',
+    diagTestFlow2Btn: 'Tes Notifikasi (Konsumen)',
+    diagTestingBtn: 'Mengirim...',
+    diagTestSent: (title) => `Notifikasi tes dikirim: "${title}"`,
+    diagTestNeedPerm: 'Aktifkan izin Notifikasi Layar HP terlebih dahulu untuk menjalankan tes.',
+    hideDoneBtn: 'Sudah Diatur · Hilangkan',
   },
   en: {
     homeSectionTitle: 'Required Device Permissions',
@@ -119,7 +154,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Location / GPS',
     gpsDesc: 'Find nearest stores & capture accurate store coordinates.',
     notifTitle: 'Device Notifications',
-    notifDesc: 'Receive order alerts, prep updates & pickup notifications even when closed.',
+    notifDesc: 'Tap to jump into phone notification settings so incoming orders and pickup alerts always appear.',
     storageTitle: 'Persistent Storage & Session',
     storageDesc: 'Keep your login active across restarts and store offline catalog data.',
     audioTitle: 'Order Alert Sound',
@@ -128,9 +163,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Pair and print POS receipts directly to Bluetooth thermal printers.',
     settingsGuideTitle: (permName) => `How to allow ${permName} in phone settings`,
     guideCapacitorHint:
-      'Opening Device App Info. Tap Permissions, enable this permission, then return to Duluin.',
+      'Opening Phone App Notification Settings. Enable lock-screen & banner notifications, then return to Duluin.',
     guideAndroidChrome:
       'Tap the controls/lock icon beside the address bar (or Phone Settings -> Apps -> Chrome -> Permissions) and set this permission to Allow.',
+    guideAndroidNotifExtra:
+      'Android Phone Screen Notifications: Open Phone Settings -> Apps -> Chrome (or Duluin) -> Notifications -> Enable Show Notifications, Pop-ups & Lock Screen.',
     guideIosSafari:
       'Open iPhone Settings -> Safari (or Duluin) -> Location / Notifications, choose Allow, then return here.',
     guideDesktopChrome:
@@ -138,6 +175,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Open Browser Settings -> Privacy & Security -> Site Permissions, set this site to Allow, then tap Recheck.',
     readyBannerToast: 'All phone permissions are active. Enjoy using Duluin!',
+    actionPhoneNotifSettings: 'Phone Settings',
+    diagSectionTitle: 'Push Notification Diagnostics & Test',
+    diagPermissionLabel: 'Notification Permission',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM Token',
+    diagSwActive: 'Active',
+    diagSwInstalling: 'Installing',
+    diagSwMissing: 'Not active',
+    diagSwUnsupported: 'Unsupported',
+    diagTokenMissing: 'Not registered',
+    diagTestFlow1Btn: 'Test Notification (Sprinter)',
+    diagTestFlow2Btn: 'Test Notification (Consumer)',
+    diagTestingBtn: 'Sending...',
+    diagTestSent: (title) => `Test notification sent: "${title}"`,
+    diagTestNeedPerm: 'Please allow device notifications first before sending a test alert.',
+    hideDoneBtn: 'Configured · Hide',
   },
   de: {
     homeSectionTitle: 'Erforderliche Geräteberechtigungen',
@@ -167,7 +220,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Standort / GPS',
     gpsDesc: 'Geschäfte in der Nähe finden & Standortkoordinaten speichern.',
     notifTitle: 'Gerätebenachrichtigungen',
-    notifDesc: 'Bestellupdates & Abholhinweise erhalten, auch wenn die App geschlossen ist.',
+    notifDesc: 'Tippen Sie hier, um die Handy-Benachrichtigungseinstellungen für Bestellhinweise direkt zu öffnen.',
     storageTitle: 'Dauerhafter Speicher & Sitzung',
     storageDesc: 'Anmeldung dauerhaft behalten und Katalogdaten offline sichern.',
     audioTitle: 'Bestell-Hinweiston',
@@ -176,9 +229,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Kassenbons direkt über Bluetooth-Thermodrucker drucken.',
     settingsGuideTitle: (permName) => `${permName} in den Geräteeinstellungen erlauben`,
     guideCapacitorHint:
-      'App-Info wird geöffnet. Wählen Sie Berechtigungen, aktivieren Sie diesen Punkt und kehren Sie zu Duluin zurück.',
+      'Benachrichtigungseinstellungen werden geöffnet. Aktivieren Sie dort Sperrbildschirm- & Banner-Mitteilungen und kehren Sie zu Duluin zurück.',
     guideAndroidChrome:
       'Tippen Sie auf das Schloss-/Einstellungssymbol neben der Adresszeile (oder Geräteeinstellungen -> Apps -> Chrome -> Berechtigungen) und wählen Sie Zulassen.',
+    guideAndroidNotifExtra:
+      'Android-Bildschirmbenachrichtigungen: Geräteeinstellungen -> Apps -> Chrome (oder Duluin) -> Benachrichtigungen -> Pop-ups & Sperrbildschirm aktivieren.',
     guideIosSafari:
       'Öffnen Sie iPhone-Einstellungen -> Safari (oder Duluin) -> Standort / Mitteilungen, wählen Sie Erlauben und kehren Sie zurück.',
     guideDesktopChrome:
@@ -186,6 +241,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Öffnen Sie Browser-Einstellungen -> Datenschutz -> Website-Berechtigungen, wählen Sie Zulassen und tippen Sie auf Erneut prüfen.',
     readyBannerToast: 'Alle Geräteberechtigungen sind aktiv!',
+    actionPhoneNotifSettings: 'Geräteeinstellungen',
+    diagSectionTitle: 'Push-Diagnose & Testbenachrichtigung',
+    diagPermissionLabel: 'Benachrichtigungen',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM-Token',
+    diagSwActive: 'Aktiv',
+    diagSwInstalling: 'Wird installiert',
+    diagSwMissing: 'Nicht aktiv',
+    diagSwUnsupported: 'Nicht unterstützt',
+    diagTokenMissing: 'Nicht registriert',
+    diagTestFlow1Btn: 'Testbenachrichtigung (Sprinter)',
+    diagTestFlow2Btn: 'Testbenachrichtigung (Kunde)',
+    diagTestingBtn: 'Wird gesendet...',
+    diagTestSent: (title) => `Testbenachrichtigung gesendet: "${title}"`,
+    diagTestNeedPerm: 'Bitte erlauben Sie zuerst Gerätebenachrichtigungen für den Test.',
+    hideDoneBtn: 'Eingerichtet · Ausblenden',
   },
   vi: {
     homeSectionTitle: 'Quyền thiết bị cần thiết',
@@ -215,7 +286,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Vị trí / GPS',
     gpsDesc: 'Tìm cửa hàng gần bạn & lấy tọa độ cửa hàng chính xác.',
     notifTitle: 'Thông báo điện thoại',
-    notifDesc: 'Nhận thông báo đơn mới, đang soạn và sẵn sàng nhận hàng ngay cả khi đóng ứng dụng.',
+    notifDesc: 'Chạm để mở cài đặt thông báo màn hình điện thoại giúp luôn nhận tin đơn hàng.',
     storageTitle: 'Bộ nhớ & Giữ đăng nhập',
     storageDesc: 'Giữ phiên đăng nhập bền vững và lưu danh mục khi ngoại tuyến.',
     audioTitle: 'Âm thanh báo đơn',
@@ -224,9 +295,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Kết nối và in hóa đơn thu ngân trực tiếp qua Bluetooth.',
     settingsGuideTitle: (permName) => `Cách bật quyền ${permName} trong cài đặt điện thoại`,
     guideCapacitorHint:
-      'Đang mở Thông tin ứng dụng. Chọn Quyền, bật quyền này rồi quay lại Duluin.',
+      'Đang mở Cài đặt Thông báo ứng dụng. Hãy bật thông báo màn hình khóa & biểu ngữ rồi quay lại Duluin.',
     guideAndroidChrome:
       'Chạm biểu tượng ổ khóa / cài đặt cạnh thanh địa chỉ (hoặc Cài đặt -> Ứng dụng -> Chrome -> Quyền) và chọn Cho phép.',
+    guideAndroidNotifExtra:
+      'Thông báo màn hình Android: Mở Cài đặt -> Ứng dụng -> Chrome (hoặc Duluin) -> Thông báo -> Bật Hiển thị thông báo, Pop-up & Màn hình khóa.',
     guideIosSafari:
       'Mở Cài đặt iPhone -> Safari (hoặc Duluin) -> Vị trí / Thông báo, chọn Cho phép rồi quay lại đây.',
     guideDesktopChrome:
@@ -234,6 +307,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Mở Cài đặt trình duyệt -> Quyền riêng tư -> Quyền trang web, chọn Cho phép rồi nhấn Kiểm tra lại.',
     readyBannerToast: 'Tất cả quyền điện thoại đã sẵn sàng!',
+    actionPhoneNotifSettings: 'Cài đặt ĐT',
+    diagSectionTitle: 'Kiểm tra & Chẩn đoán Thông báo Push',
+    diagPermissionLabel: 'Quyền thông báo',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM Token',
+    diagSwActive: 'Đang hoạt động',
+    diagSwInstalling: 'Đang cài đặt',
+    diagSwMissing: 'Chưa bật',
+    diagSwUnsupported: 'Không hỗ trợ',
+    diagTokenMissing: 'Chưa đăng ký',
+    diagTestFlow1Btn: 'Thử thông báo (Sprinter)',
+    diagTestFlow2Btn: 'Thử thông báo (Khách hàng)',
+    diagTestingBtn: 'Đang gửi...',
+    diagTestSent: (title) => `Đã gửi thông báo thử: "${title}"`,
+    diagTestNeedPerm: 'Vui lòng cấp quyền thông báo điện thoại trước khi chạy thử nghiệm.',
+    hideDoneBtn: 'Đã cài đặt · Ẩn',
   },
   tl: {
     homeSectionTitle: 'Mga Kailangang Pahintulot sa Device',
@@ -263,7 +352,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Lokasyon / GPS',
     gpsDesc: 'Hanapin ang pinakamalapit na tindahan at i-save ang eksaktong lokasyon.',
     notifTitle: 'Mga Abiso sa Telepono',
-    notifDesc: 'Makakuha ng alerto sa bagong order at pickup kahit nakasara ang app.',
+    notifDesc: 'I-tap para direktang buksan ang settings ng notification sa telepono para laging lumabas ang mga order.',
     storageTitle: 'Storage at Permanenteng Login',
     storageDesc: 'Panatilihing naka-login ang session at i-save ang offline katalogo.',
     audioTitle: 'Tunog ng Alerto sa Order',
@@ -272,9 +361,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Ikonekta at mag-print ng resibo nang direkta gamit ang Bluetooth.',
     settingsGuideTitle: (permName) => `Paano payagan ang ${permName} sa settings ng telepono`,
     guideCapacitorHint:
-      'Binubuksan ang App Info ng telepono. Piliin ang Permissions, i-on ang pahintulot na ito, at bumalik sa Duluin.',
+      'Binubuksan ang Notification Settings ng App. I-on ang lock-screen at banner notifications, at bumalik sa Duluin.',
     guideAndroidChrome:
       'I-tap ang icon sa tabi ng address bar (o Phone Settings -> Apps -> Chrome -> Permissions) at piliin ang Allow.',
+    guideAndroidNotifExtra:
+      'Android Screen Notifications: Buksan ang Phone Settings -> Apps -> Chrome (o Duluin) -> Notifications -> I-on ang Show Notifications, Pop-ups at Lock Screen.',
     guideIosSafari:
       'Buksan ang iPhone Settings -> Safari (o Duluin) -> Location / Notifications, piliin ang Allow, at bumalik dito.',
     guideDesktopChrome:
@@ -282,6 +373,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Buksan ang Browser Settings -> Privacy -> Site Permissions, itakda sa Allow, at i-tap ang Suriin Ulit.',
     readyBannerToast: 'Aktibo na ang lahat ng pahintulot sa telepono!',
+    actionPhoneNotifSettings: 'Settings ng CP',
+    diagSectionTitle: 'Push Notification Diagnostics at Pagsubok',
+    diagPermissionLabel: 'Pahintulot sa Abiso',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM Token',
+    diagSwActive: 'Aktibo',
+    diagSwInstalling: 'Ini-install',
+    diagSwMissing: 'Hindi aktibo',
+    diagSwUnsupported: 'Hindi suportado',
+    diagTokenMissing: 'Hindi pa nakarehistro',
+    diagTestFlow1Btn: 'Subukan ang Abiso (Sprinter)',
+    diagTestFlow2Btn: 'Subukan ang Abiso (Mamimili)',
+    diagTestingBtn: 'Ipinapadala...',
+    diagTestSent: (title) => `Naipadala ang pansubok na abiso: "${title}"`,
+    diagTestNeedPerm: 'Payagan muna ang mga abiso sa telepono bago magpadala ng pagsubok.',
+    hideDoneBtn: 'Naayos na · Itago',
   },
   ko: {
     homeSectionTitle: '필수 기기 권한 설정',
@@ -310,8 +417,8 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     audioTestSuccess: '알림음이 활성화되었습니다.',
     gpsTitle: '위치 / GPS',
     gpsDesc: '가까운 매장을 찾고 매장 좌표를 정확하게 등록합니다.',
-    notifTitle: '휴대폰 알림',
-    notifDesc: '앱이 닫혀 있어도 새 주문, 준비 현황 및 픽업 알림을 받습니다.',
+    notifTitle: '휴대폰 화면 알림',
+    notifDesc: '탭하면 휴대폰 알림 설정으로 바로 이동해 주문 및 픽업 알림을 항상 표시할 수 있습니다.',
     storageTitle: '오프라인 저장 및 로그인 유지',
     storageDesc: '로그인 세션을 안전하게 유지하고 오프라인 카탈로그를 저장합니다.',
     audioTitle: '주문 알림음',
@@ -320,9 +427,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: '블루투스 감열식 프린터를 연결해 영수증을 바로 인쇄합니다.',
     settingsGuideTitle: (permName) => `휴대폰 설정에서 ${permName} 허용 방법`,
     guideCapacitorHint:
-      '기기 앱 정보로 이동합니다. [권한]에서 해당 권한을 허용한 뒤 Duluin으로 돌아오세요.',
+      '휴대폰 알림 설정으로 이동합니다. 잠금 화면 및 배너 알림을 켠 뒤 Duluin으로 돌아오세요.',
     guideAndroidChrome:
       '주소창 왼쪽의 설정/자물쇠 아이콘(또는 휴대폰 설정 -> 앱 -> Chrome -> 권한)을 눌러 허용으로 변경하세요.',
+    guideAndroidNotifExtra:
+      'Android 화면 알림 설정: 휴대폰 설정 -> 앱 -> Chrome(또는 Duluin) -> 알림 -> 알림 표시, 팝업 및 잠금 화면 알림을 켜세요.',
     guideIosSafari:
       'iPhone 설정 -> Safari(또는 Duluin) -> 위치 / 알림으로 이동하여 허용을 선택한 뒤 돌아오세요.',
     guideDesktopChrome:
@@ -330,6 +439,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       '브라우저 설정 -> 개인정보 및 보안 -> 사이트 권한에서 허용으로 변경한 뒤 다시 확인을 누르세요.',
     readyBannerToast: '모든 휴대폰 권한이 허용되었습니다!',
+    actionPhoneNotifSettings: '휴대폰 설정',
+    diagSectionTitle: '푸시 알림 진단 및 테스트',
+    diagPermissionLabel: '알림 권한',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM 토큰',
+    diagSwActive: '활성',
+    diagSwInstalling: '설치 중',
+    diagSwMissing: '비활성',
+    diagSwUnsupported: '지원되지 않음',
+    diagTokenMissing: '미등록',
+    diagTestFlow1Btn: '알림 테스트 (Sprinter)',
+    diagTestFlow2Btn: '알림 테스트 (소비자)',
+    diagTestingBtn: '전송 중...',
+    diagTestSent: (title) => `테스트 알림 전송됨: "${title}"`,
+    diagTestNeedPerm: '테스트를 실행하려면 먼저 휴대폰 알림 권한을 허용해 주세요.',
+    hideDoneBtn: '설정 완료 · 숨기기',
   },
   ja: {
     homeSectionTitle: '必要な端末権限',
@@ -358,8 +483,8 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     audioTestSuccess: '通知音が有効になりました。',
     gpsTitle: '位置情報 / GPS',
     gpsDesc: '近くの店舗検索や正確な店舗座標の登録に使用します。',
-    notifTitle: '端末通知',
-    notifDesc: 'アプリを閉じていても新規注文・準備状況・受取通知が届きます。',
+    notifTitle: 'スマホ画面通知',
+    notifDesc: 'タップするとスマホの通知設定へ進み、新規注文や受取案内を常に表示できます。',
     storageTitle: 'データ保存とログイン維持',
     storageDesc: 'ログイン状態を維持し、オフラインのカタログデータを保護します。',
     audioTitle: '注文アラート音',
@@ -368,9 +493,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Bluetooth サーマルプリンターへ接続しレシートを印刷します。',
     settingsGuideTitle: (permName) => `端末設定で「${permName}」を許可する方法`,
     guideCapacitorHint:
-      'アプリ情報画面を開きます。「権限」からこの項目を許可して Duluin に戻ってください。',
+      'アプリの通知設定を開きます。ロック画面通知やポップアップを有効にして Duluin に戻ってください。',
     guideAndroidChrome:
       'アドレスバー横の設定/鍵アイコン（または端末設定 -> アプリ -> Chrome -> 権限）を開き、この権限を許可してください。',
+    guideAndroidNotifExtra:
+      'Android 画面通知設定：端末の設定 -> アプリ -> Chrome（または Duluin）-> 通知 -> ロック画面とポップアップ通知をオンにしてください。',
     guideIosSafari:
       'iPhoneの「設定」-> Safari（またはDuluin）-> 位置情報 / 通知 を許可にして戻ってください。',
     guideDesktopChrome:
@@ -378,6 +505,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'ブラウザ設定 -> プライバシーとセキュリティ -> サイトの設定 から許可に変更し、再確認してください。',
     readyBannerToast: '必要な端末権限がすべて有効になりました！',
+    actionPhoneNotifSettings: 'スマホ設定',
+    diagSectionTitle: 'プッシュ通知診断とテスト',
+    diagPermissionLabel: '通知権限',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM トークン',
+    diagSwActive: '有効',
+    diagSwInstalling: '準備中',
+    diagSwMissing: '未起動',
+    diagSwUnsupported: '非対応',
+    diagTokenMissing: '未登録',
+    diagTestFlow1Btn: '通知テスト (Sprinter)',
+    diagTestFlow2Btn: '通知テスト (消費者)',
+    diagTestingBtn: '送信中...',
+    diagTestSent: (title) => `テスト通知を送信しました: "${title}"`,
+    diagTestNeedPerm: 'テスト通知を送る前にスマホ通知を許可してください。',
+    hideDoneBtn: '設定済み・非表示にする',
   },
   ar: {
     homeSectionTitle: 'أذونات الجهاز المطلوبة',
@@ -406,8 +549,8 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     audioTestSuccess: 'تم تفعيل صوت التنبيه.',
     gpsTitle: 'الموقع / GPS',
     gpsDesc: 'للعثور على أقرب المتاجر وتحديد إحداثيات المتجر بدقة.',
-    notifTitle: 'إشعارات الهاتف',
-    notifDesc: 'تلقي تنبيهات الطلبات الجديدة وتجهيزها وجاهزيتها للاستلام حتى عند إغلاق التطبيق.',
+    notifTitle: 'إشعارات شاشة الهاتف',
+    notifDesc: 'اضغط للانتقال إلى إعدادات إشعارات الهاتف لضمان ظهور تنبيهات الطلبات دائمًا.',
     storageTitle: 'التخزين وبقاء الجلسة',
     storageDesc: 'الحفاظ على تسجيل الدخول وحفظ بيانات الكتالوج دون إنترنت.',
     audioTitle: 'صوت تنبيه الطلبات',
@@ -416,9 +559,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'الاتصال بطابعات الإيصالات الحرارية والطباعة مباشرة عبر البلوتوث.',
     settingsGuideTitle: (permName) => `كيفية تفعيل إذن ${permName} من إعدادات الهاتف`,
     guideCapacitorHint:
-      'جارٍ فتح معلومات التطبيق. اختر الأذونات، فعّل هذا الإذن ثم ارجع إلى Duluin.',
+      'جارٍ فتح إعدادات إشعارات التطبيق. فعّل إشعارات شاشة القفل والشاشة المنبثقة ثم ارجع إلى Duluin.',
     guideAndroidChrome:
       'اضغط على رمز القفل أو الضبط بجانب شريط العنوان (أو إعدادات الهاتف -> التطبيقات -> Chrome -> الأذونات) واختر السماح.',
+    guideAndroidNotifExtra:
+      'إعدادات إشعارات شاشة Android: إعدادات الهاتف -> التطبيقات -> Chrome (أو Duluin) -> الإشعارات -> فعّل الإشعارات المنبثقة وشاشة القفل.',
     guideIosSafari:
       'افتح إعدادات iPhone -> Safari (أو Duluin) -> الموقع / الإشعارات، اختر السماح ثم عد إلى هنا.',
     guideDesktopChrome:
@@ -426,6 +571,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'افتح إعدادات المتصفح -> الخصوصية والأمان -> أذونات الموقع، فعّل السماح ثم اضغط إعادة الفحص.',
     readyBannerToast: 'تم تفعيل جميع أذونات الهاتف بنجاح!',
+    actionPhoneNotifSettings: 'إعدادات الهاتف',
+    diagSectionTitle: 'تشخيص واختبار إشعارات الدفع',
+    diagPermissionLabel: 'إذن الإشعارات',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'رمز FCM',
+    diagSwActive: 'نشط',
+    diagSwInstalling: 'قيد التثبيت',
+    diagSwMissing: 'غير نشط',
+    diagSwUnsupported: 'غير مدعوم',
+    diagTokenMissing: 'غير مسجّل',
+    diagTestFlow1Btn: 'اختبار إشعار (Sprinter)',
+    diagTestFlow2Btn: 'اختبار إشعار (المستهلك)',
+    diagTestingBtn: 'جارٍ الإرسال...',
+    diagTestSent: (title) => `تم إرسال إشعار الاختبار: "${title}"`,
+    diagTestNeedPerm: 'يرجى السماح بإشعارات الهاتف أولًا قبل إرسال الاختبار.',
+    hideDoneBtn: 'تم الضبط · إخفاء',
   },
   zh: {
     homeSectionTitle: '应用所需设备权限',
@@ -454,8 +615,8 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     audioTestSuccess: '订单提示音已激活。',
     gpsTitle: '位置信息 / GPS',
     gpsDesc: '查找附近门店并精准获取门店或分店经纬度坐标。',
-    notifTitle: '手机通知提醒',
-    notifDesc: '即使应用关闭，也能在通知栏实时收到新订单、备货及可取货通知。',
+    notifTitle: '手机屏幕通知',
+    notifDesc: '点击直接跳转手机通知设置，确保新订单与可取货提醒实时弹出。',
     storageTitle: '持久化存储与登录保持',
     storageDesc: '防止系统清理登录状态与离线商品目录数据。',
     audioTitle: '订单提示音',
@@ -464,9 +625,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: '连接蓝牙热敏打印机并直接打印收银小票。',
     settingsGuideTitle: (permName) => `如何在手机设置中开启「${permName}」`,
     guideCapacitorHint:
-      '正在打开应用信息页面，请进入“权限管理”开启该权限后返回 Duluin。',
+      '正在打开手机应用通知设置，请开启锁屏通知和横幅弹窗后返回 Duluin。',
     guideAndroidChrome:
       '请点击地址栏左侧的设置/锁头图标（或打开手机设置 -> 应用 -> Chrome -> 权限），将该权限设为“允许”。',
+    guideAndroidNotifExtra:
+      'Android 屏幕通知设置：打开手机设置 -> 应用 -> Chrome（或 Duluin）-> 通知 -> 开启允许通知、悬浮横幅和锁屏通知。',
     guideIosSafari:
       '请打开 iPhone 设置 -> Safari（或 Duluin）-> 位置 / 通知，选择“允许”后返回本页面。',
     guideDesktopChrome:
@@ -474,6 +637,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       '请打开浏览器设置 -> 隐私与安全 -> 网站权限，将此站点设为“允许”后点击重新检测。',
     readyBannerToast: '手机所需权限已全部开启！',
+    actionPhoneNotifSettings: '手机通知设置',
+    diagSectionTitle: '推送通知诊断与测试',
+    diagPermissionLabel: '通知权限',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'FCM 令牌',
+    diagSwActive: '已激活',
+    diagSwInstalling: '安装中',
+    diagSwMissing: '未激活',
+    diagSwUnsupported: '不支持',
+    diagTokenMissing: '尚未注册',
+    diagTestFlow1Btn: '测试通知 (Sprinter)',
+    diagTestFlow2Btn: '测试通知 (消费者)',
+    diagTestingBtn: '发送中...',
+    diagTestSent: (title) => `测试通知已发送：“${title}”`,
+    diagTestNeedPerm: '请先允许手机屏幕通知权限，再执行测试通知。',
+    hideDoneBtn: '已设置 · 隐藏',
   },
   pt: {
     homeSectionTitle: 'Permissões do Dispositivo Necessárias',
@@ -503,7 +682,7 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     gpsTitle: 'Localização / GPS',
     gpsDesc: 'Encontrar lojas próximas e registar coordenadas com precisão.',
     notifTitle: 'Notificações no Telemóvel',
-    notifDesc: 'Receber alertas de novos pedidos e levantamento mesmo com a app fechada.',
+    notifDesc: 'Toque para abrir diretamente as definições de notificações do telemóvel para pedidos e avisos.',
     storageTitle: 'Armazenamento & Sessão Ativa',
     storageDesc: 'Manter a sessão iniciada entre reinícios e guardar o catálogo offline.',
     audioTitle: 'Som de Alerta de Pedidos',
@@ -512,9 +691,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Ligar e imprimir talões de caixa diretamente por Bluetooth.',
     settingsGuideTitle: (permName) => `Como permitir ${permName} nas definições do telemóvel`,
     guideCapacitorHint:
-      'A abrir Informação da App. Toque em Permissões, ative esta opção e volte à Duluin.',
+      'A abrir Definições de Notificações da App. Ative alertas no ecrã bloqueado e volte à Duluin.',
     guideAndroidChrome:
       'Toque no ícone junto à barra de endereço (ou Definições -> Apps -> Chrome -> Permissões) e selecione Permitir.',
+    guideAndroidNotifExtra:
+      'Notificações no Ecrã Android: Definições do Telemóvel -> Apps -> Chrome (ou Duluin) -> Notificações -> Ativar Pop-ups e Ecrã Bloqueado.',
     guideIosSafari:
       'Abra Definições do iPhone -> Safari (ou Duluin) -> Localização / Notificações, escolha Permitir e volte aqui.',
     guideDesktopChrome:
@@ -522,6 +703,22 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Abra Definições do Navegador -> Privacidade -> Permissões do Site, escolha Permitir e toque em Verificar.',
     readyBannerToast: 'Todas as permissões do telemóvel estão ativas!',
+    actionPhoneNotifSettings: 'Definições HP',
+    diagSectionTitle: 'Diagnóstico e Teste de Notificações Push',
+    diagPermissionLabel: 'Permissão de Notificação',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'Token FCM',
+    diagSwActive: 'Ativo',
+    diagSwInstalling: 'A instalar',
+    diagSwMissing: 'Inativo',
+    diagSwUnsupported: 'Não suportado',
+    diagTokenMissing: 'Não registado',
+    diagTestFlow1Btn: 'Testar Notificação (Sprinter)',
+    diagTestFlow2Btn: 'Testar Notificação (Consumidor)',
+    diagTestingBtn: 'A enviar...',
+    diagTestSent: (title) => `Notificação de teste enviada: "${title}"`,
+    diagTestNeedPerm: 'Permita primeiro as notificações no telemóvel antes de testar.',
+    hideDoneBtn: 'Configurado · Ocultar',
   },
   ms: {
     homeSectionTitle: 'Kebenaran Peranti Diperlukan',
@@ -550,8 +747,8 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     audioTestSuccess: 'Bunyi amaran diaktifkan.',
     gpsTitle: 'Lokasi / GPS',
     gpsDesc: 'Cari kedai berhampiran & simpan koordinat kedai dengan tepat.',
-    notifTitle: 'Pemberitahuan Telefon',
-    notifDesc: 'Terima makluman pesanan baharu, penyediaan & sedia diambil walaupun aplikasi ditutup.',
+    notifTitle: 'Pemberitahuan Skrin Telefon',
+    notifDesc: 'Ketik untuk terus membuka tetapan pemberitahuan telefon agar pesanan masuk & siap diambil sentiasa muncul.',
     storageTitle: 'Storan Kekal & Sesi Login',
     storageDesc: 'Kekalkan log masuk walaupun aplikasi ditutup dan simpan katalog luar talian.',
     audioTitle: 'Bunyi Amaran Pesanan',
@@ -560,9 +757,11 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     bluetoothDesc: 'Sambung & cetak resit juruwang terus melalui Bluetooth.',
     settingsGuideTitle: (permName) => `Cara membenarkan ${permName} di tetapan telefon`,
     guideCapacitorHint:
-      'Membuka Maklumat Aplikasi Telefon. Pilih Kebenaran (Permissions), aktifkan kebenaran ini, lalu kembali ke Duluin.',
+      'Membuka Tetapan Pemberitahuan Aplikasi. Aktifkan pemberitahuan skrin kunci & sepanduk lalu kembali ke Duluin.',
     guideAndroidChrome:
       'Ketik ikon tetapan / kunci di sebelah bar alamat (atau Tetapan Telefon -> Aplikasi -> Chrome -> Kebenaran) dan pilih Benarkan.',
+    guideAndroidNotifExtra:
+      'Pemberitahuan Skrin Android: Buka Tetapan Telefon -> Aplikasi -> Chrome (atau Duluin) -> Pemberitahuan -> Aktifkan Tunjuk Pemberitahuan, Pop-up & Skrin Kunci.',
     guideIosSafari:
       'Buka Tetapan iPhone -> Safari (atau Duluin) -> Lokasi / Pemberitahuan, pilih Benarkan, lalu kembali ke sini.',
     guideDesktopChrome:
@@ -570,5 +769,21 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     guideDesktopOther:
       'Buka Tetapan Pelayar -> Privasi & Keselamatan -> Kebenaran Laman, tukar kepada Benarkan, lalu ketik Semak Semula.',
     readyBannerToast: 'Semua kebenaran telefon telah diaktifkan!',
+    actionPhoneNotifSettings: 'Tetapan Telefon',
+    diagSectionTitle: 'Diagnostik & Ujian Pemberitahuan Push',
+    diagPermissionLabel: 'Kebenaran Pemberitahuan',
+    diagServiceWorkerLabel: 'Service Worker',
+    diagFcmTokenLabel: 'Token FCM',
+    diagSwActive: 'Aktif',
+    diagSwInstalling: 'Memasang',
+    diagSwMissing: 'Belum aktif',
+    diagSwUnsupported: 'Tidak disokong',
+    diagTokenMissing: 'Belum didaftarkan',
+    diagTestFlow1Btn: 'Uji Pemberitahuan (Sprinter)',
+    diagTestFlow2Btn: 'Uji Pemberitahuan (Pengguna)',
+    diagTestingBtn: 'Menghantar...',
+    diagTestSent: (title) => `Pemberitahuan ujian dihantar: "${title}"`,
+    diagTestNeedPerm: 'Benarkan pemberitahuan telefon dahulu sebelum menjalankan ujian.',
+    hideDoneBtn: 'Sudah Diatur · Sembunyikan',
   },
 };

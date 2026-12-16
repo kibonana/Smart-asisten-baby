@@ -304,6 +304,7 @@ export interface SalesOrderItemRecord {
   unitPrice: number;
   lineTotal: number;
   prepStatus?: OrderItemPrepStatus;
+  checked?: boolean;
   originalLineTotal?: number;
 }
 

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, BellRing, CheckCircle2, ExternalLink, Info, X } from 'lucide-react';
+import { Bell, BellRing, CheckCircle2, ExternalLink, Info, Settings, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { DEVICE_PERMISSIONS_COPY } from '../i18n/dictionaries/devicePermissions';
 import type { AppLanguage } from '../i18n/types';
+import { registerDevicePushToken } from '../services/deviceTokenService';
 import {
   getSystemNotificationPermission,
   isSystemNotificationSupported,
@@ -10,8 +11,12 @@ import {
   syncPushSubscriptionWithServer,
 } from '../services/notificationService';
 import {
+  NOTIF_BANNER_CHANGE_EVENT,
   detectDevicePlatform,
+  hideNotificationBanner,
+  isNotificationBannerHidden,
   openDevicePermissionSettings,
+  openPhoneNotificationSettings,
 } from '../services/permissionsService';
 
 interface NotificationBannerCopy {
@@ -223,9 +228,28 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
     getSystemNotificationPermission()
   );
   const [requesting, setRequesting] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(() => isNotificationBannerHidden(role));
   const [justGranted, setJustGranted] = useState(false);
   const [showSettingsGuide, setShowSettingsGuide] = useState(false);
+
+  const handleDismissForever = () => {
+    hideNotificationBanner(role, true);
+    setDismissed(true);
+    setJustGranted(false);
+  };
+
+  useEffect(() => {
+    setDismissed(isNotificationBannerHidden(role));
+    const onHiddenChange = () => {
+      if (isNotificationBannerHidden(role)) {
+        setDismissed(true);
+      }
+    };
+    window.addEventListener(NOTIF_BANNER_CHANGE_EVENT, onHiddenChange);
+    return () => {
+      window.removeEventListener(NOTIF_BANNER_CHANGE_EVENT, onHiddenChange);
+    };
+  }, [role]);
 
   useEffect(() => {
     if (!supported) return;
@@ -249,6 +273,14 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
       phone,
       trackedReceipts,
     });
+    void registerDevicePushToken({
+      role,
+      token,
+      storeId,
+      phone,
+      trackedReceipts,
+      promptIfDefault: false,
+    });
   }, [permission, role, token, storeId, phone, trackedReceipts]);
 
   if (!supported || dismissed) return null;
@@ -268,7 +300,39 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
           phone,
           trackedReceipts,
         });
+        await registerDevicePushToken({
+          role,
+          token,
+          storeId,
+          phone,
+          trackedReceipts,
+          promptIfDefault: false,
+        });
         window.setTimeout(() => setJustGranted(false), 3500);
+      } else if (next === 'denied') {
+        const res = await openDevicePermissionSettings('notifications');
+        if (res === 'guide') {
+          setShowSettingsGuide(true);
+        }
+      }
+    } finally {
+      setRequesting(false);
+    }
+  };
+
+  const handleDirectPhoneSettings = async () => {
+    setRequesting(true);
+    try {
+      const res = await openPhoneNotificationSettings({
+        role,
+        token,
+        storeId,
+        phone,
+        trackedReceipts,
+      });
+      setPermission(getSystemNotificationPermission());
+      if (res.settingsOutcome === 'guide') {
+        setShowSettingsGuide((prev) => !prev);
       }
     } finally {
       setRequesting(false);
@@ -277,9 +341,19 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
 
   if (justGranted) {
     return (
-      <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold text-emerald-800">
-        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-        <span>{copy.grantedText}</span>
+      <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs font-bold text-emerald-800">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{copy.grantedText}</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleDismissForever}
+          aria-label={copy.closeAria}
+          className="text-emerald-700 hover:text-emerald-950 p-1 cursor-pointer shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
       </div>
     );
   }
@@ -298,8 +372,8 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
               : permCopy.guideDesktopOther;
     return (
       <div className="rounded-2xl bg-amber-50/90 border border-amber-200 px-3.5 py-2.5 space-y-2 text-xs text-amber-900">
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex items-start gap-2 min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
             <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <span>
               {copy.deniedBefore}
@@ -307,7 +381,7 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
               {copy.deniedAfter}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={async () => {
@@ -323,16 +397,21 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
             </button>
             <button
               type="button"
-              onClick={() => setDismissed(true)}
-              aria-label={copy.closeAria}
-              className="text-amber-700 hover:text-amber-900 p-1 cursor-pointer shrink-0"
+              onClick={handleDismissForever}
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-white/90 hover:bg-white border border-amber-300 text-amber-950 font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <X className="w-3.5 h-3.5" />
+              <span>{permCopy.hideDoneBtn}</span>
             </button>
           </div>
         </div>
         {showSettingsGuide && (
-          <p className="text-[11px] text-amber-900/90 leading-relaxed pl-6">{guideText}</p>
+          <div className="text-[11px] text-amber-900/90 leading-relaxed pl-6 space-y-1">
+            <p>{guideText}</p>
+            {(plat === 'android_chrome' || plat === 'capacitor_android') && (
+              <p className="font-semibold">{permCopy.guideAndroidNotifExtra}</p>
+            )}
+          </div>
         )}
       </div>
     );
@@ -347,43 +426,81 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
           ? copy.descSprinter
           : copy.descStaff;
 
+  const plat = detectDevicePlatform();
+  const inlineGuideText =
+    plat === 'capacitor_android' || plat === 'capacitor_ios'
+      ? permCopy.guideCapacitorHint
+      : plat === 'android_chrome'
+        ? permCopy.guideAndroidChrome
+        : plat === 'ios_safari'
+          ? permCopy.guideIosSafari
+          : plat === 'desktop_chrome'
+            ? permCopy.guideDesktopChrome
+            : permCopy.guideDesktopOther;
+
   return (
     <div
       className={`rounded-2xl bg-gradient-to-r from-[#E0F2FE] via-white to-[#ECFDF5] border border-sky-200 ${
         compact ? 'px-3.5 py-2.5' : 'px-4 py-3'
-      } flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs`}
+      } space-y-2 shadow-xs`}
     >
-      <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-        <span className="w-9 h-9 rounded-xl bg-sky-100 border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
-          <BellRing className="w-4 h-4" />
-        </span>
-        <div className="min-w-0">
-          <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B]">
-            {copy.title}
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#475569] leading-snug">{descriptionText}</p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <button
+          type="button"
+          onClick={() => void handleDirectPhoneSettings()}
+          className="flex items-start sm:items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+        >
+          <span className="w-9 h-9 rounded-xl bg-sky-100 border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
+            <BellRing className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] group-hover:text-[#0284C7] transition-colors">
+              {copy.title}
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#475569] leading-snug">{descriptionText}</p>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+          <button
+            type="button"
+            disabled={requesting}
+            onClick={() => void handleEnable()}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>{requesting ? copy.enablingBtn : copy.enableBtn}</span>
+          </button>
+          <button
+            type="button"
+            disabled={requesting}
+            onClick={() => void handleDirectPhoneSettings()}
+            title={permCopy.actionOpenPhoneSettings}
+            aria-label={permCopy.actionOpenPhoneSettings}
+            className="w-8 h-8 rounded-full hover:bg-sky-100 text-[#0369A1] flex items-center justify-center cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleDismissForever}
+            aria-label={copy.laterAria}
+            title={permCopy.hideDoneBtn}
+            className="w-8 h-8 rounded-full hover:bg-sky-100 text-[#64748B] flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-        <button
-          type="button"
-          disabled={requesting}
-          onClick={() => void handleEnable()}
-          className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
-        >
-          <Bell className="w-3.5 h-3.5" />
-          <span>{requesting ? copy.enablingBtn : copy.enableBtn}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setDismissed(true)}
-          aria-label={copy.laterAria}
-          className="w-8 h-8 rounded-full hover:bg-sky-100 text-[#64748B] flex items-center justify-center cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+      {showSettingsGuide && (
+        <div className="text-[11px] text-[#334155] bg-white/85 border border-sky-200/80 rounded-xl px-3 py-2 space-y-1">
+          <p>{inlineGuideText}</p>
+          {(plat === 'android_chrome' || plat === 'capacitor_android') && (
+            <p className="font-semibold text-[#0F172A]">{permCopy.guideAndroidNotifExtra}</p>
+          )}
+        </div>
+      )}
     </div>
   );
 };
