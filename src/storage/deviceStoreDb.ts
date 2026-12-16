@@ -1247,6 +1247,57 @@ export async function deleteDeviceProduct(storeId: number, productId: number): P
   return true;
 }
 
+export async function adjustDeviceProductsStock(
+  storeId: number,
+  items: Array<{ productId?: number; quantity?: number; prepStatus?: string }>,
+  direction: 'decrement' | 'restore'
+): Promise<ProductRecord[]> {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const deltaByProductId = new Map<number, number>();
+  for (const item of items) {
+    if (item.prepStatus === 'empty') continue;
+    const pid = Number(item.productId) || 0;
+    const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+    if (pid <= 0 || qty <= 0) continue;
+    deltaByProductId.set(pid, (deltaByProductId.get(pid) || 0) + qty);
+  }
+  if (deltaByProductId.size === 0) return [];
+
+  const db = await openDeviceDb();
+  const txRead = db.transaction(STORE_PRODUCTS, 'readonly');
+  const all = (await reqToPromise(txRead.objectStore(STORE_PRODUCTS).getAll())) as ProductRecord[];
+  const now = new Date().toISOString();
+  const modified: ProductRecord[] = [];
+
+  for (const prod of all) {
+    if ((prod.storeId ?? prod.store_id) !== storeId) continue;
+    const delta = deltaByProductId.get(Number(prod.id));
+    if (!delta) continue;
+    const currentStock = Math.max(0, Math.round(Number(prod.stockQty) || 0));
+    const nextStock =
+      direction === 'decrement'
+        ? Math.max(0, currentStock - delta)
+        : Math.min(1_000_000, currentStock + delta);
+    if (nextStock !== currentStock) {
+      modified.push({
+        ...prod,
+        stockQty: nextStock,
+        updatedAt: now,
+      });
+    }
+  }
+
+  if (modified.length === 0) return [];
+
+  const txWrite = db.transaction(STORE_PRODUCTS, 'readwrite');
+  const os = txWrite.objectStore(STORE_PRODUCTS);
+  for (const prod of modified) {
+    os.put(prod);
+  }
+  await txDone(txWrite);
+  return modified;
+}
+
 // --- TARGETED DEVELOPER HOME ADS ---
 
 function splitVideos(videos: AdVideoRecord[]): {

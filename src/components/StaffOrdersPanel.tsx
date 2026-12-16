@@ -37,6 +37,11 @@ import {
   salesOrderToReceiptPayload,
   subscribePrinterStatus,
 } from '../utils/bluetoothPrinter';
+import {
+  cleanOrderPrefix,
+  formatStoreDisplayOrderNumber,
+  getOrderDisplayNumber,
+} from '../utils/orderNumber';
 import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 
@@ -1951,7 +1956,8 @@ export const ConnectPrinterBar: React.FC<ConnectPrinterBarProps> = ({ onNotice }
   };
 
   const sampleLines = buildReceiptTextLines({
-    receiptNumber: 'DLN-SAMPLE-001',
+    receiptNumber: formatStoreDisplayOrderNumber(copy.sampleStoreName, 1),
+    displayOrderNumber: formatStoreDisplayOrderNumber(copy.sampleStoreName, 1),
     storeName: copy.sampleStoreName,
     customerName: copy.sampleCustomer,
     createdAt: new Date(),
@@ -2181,7 +2187,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               {mode === 'incoming' ? copy.reviewOrderSub : copy.historyDetailSub} · {storeName}
             </p>
             <h3 className="font-display text-lg font-extrabold text-[#1E293B] leading-snug break-words">
-              {order.customerName || copy.defaultCustomer} ({order.receiptNumber})
+              {order.customerName || copy.defaultCustomer} ({getOrderDisplayNumber(order, storeName)})
             </h3>
           </div>
           <button
@@ -2494,7 +2500,8 @@ const FallbackReceiptModal: React.FC<FallbackReceiptModalProps> = ({
               {copy.fallbackTitle}
             </h3>
             <p className="text-xs text-[#475569] leading-snug break-words">
-              {storeName} · {copy.fallbackOrderPrefix} {order.receiptNumber}
+              {storeName} · {cleanOrderPrefix(copy.fallbackOrderPrefix)}{' '}
+              {getOrderDisplayNumber(order, storeName)}
             </p>
           </div>
           <button
@@ -2669,7 +2676,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       setReviewOrder((prev) =>
         prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
       );
-      onOrderPaymentUpdated?.(updatedOrder, copy.verifyPaymentOkMsg(order.receiptNumber));
+      onOrderPaymentUpdated?.(
+        updatedOrder,
+        copy.verifyPaymentOkMsg(getOrderDisplayNumber(updatedOrder, store.name))
+      );
     } catch (err: unknown) {
       onNotice?.({
         type: 'err',
@@ -2698,7 +2708,10 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       setReviewOrder((prev) =>
         prev?.receiptNumber === order.receiptNumber ? updatedOrder : prev
       );
-      onOrderPaymentUpdated?.(updatedOrder, copy.simulateWebhookOkMsg(order.receiptNumber));
+      onOrderPaymentUpdated?.(
+        updatedOrder,
+        copy.simulateWebhookOkMsg(getOrderDisplayNumber(updatedOrder, store.name))
+      );
     } catch (err: unknown) {
       onNotice?.({
         type: 'err',
@@ -2727,7 +2740,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
         await finalizeOrderPrinted(
           order,
           printRes.deviceName || 'Printer Bluetooth',
-          copy.movedToHistoryMsg(tr(printRes.message), order.receiptNumber)
+          copy.movedToHistoryMsg(tr(printRes.message), getOrderDisplayNumber(order, store.name))
         );
         return;
       }
@@ -2751,14 +2764,15 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
     if (!fallbackState) return;
     setCompletingFallback(true);
     try {
+      const fallbackDisplayNum = getOrderDisplayNumber(fallbackState.order, store.name);
       triggerHiddenIframePrint(
         fallbackState.receiptLines,
-        prepCopy.receiptTitle(fallbackState.order.receiptNumber)
+        prepCopy.receiptTitle(fallbackDisplayNum)
       );
       await finalizeOrderPrinted(
         fallbackState.order,
         prepCopy.printerBrowserLabel,
-        copy.browserPrintedMsg(fallbackState.order.receiptNumber)
+        copy.browserPrintedMsg(fallbackDisplayNum)
       );
     } catch (err: unknown) {
       onNotice?.({
@@ -2777,7 +2791,7 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
       await finalizeOrderPrinted(
         fallbackState.order,
         prepCopy.printerSimLabel,
-        copy.simConfirmedMsg(fallbackState.order.receiptNumber)
+        copy.simConfirmedMsg(getOrderDisplayNumber(fallbackState.order, store.name))
       );
     } catch (err: unknown) {
       onNotice?.({
@@ -2930,8 +2944,8 @@ export const StaffIncomingOrdersView: React.FC<StaffIncomingOrdersViewProps> = (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
                     <span className="font-display font-extrabold text-[#1E293B]">
-                      {prepCopy.orderNumberPrefix}
-                      {order.receiptNumber}
+                      {cleanOrderPrefix(prepCopy.orderNumberPrefix)}{' '}
+                      {getOrderDisplayNumber(order, store.name)}
                     </span>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
@@ -3106,14 +3120,15 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
         });
         return;
       }
+      const historyDisplayNum = getOrderDisplayNumber(order, store.name);
       const started = triggerHiddenIframePrint(
         printRes.receiptLines,
-        prepCopy.receiptTitle(order.receiptNumber)
+        prepCopy.receiptTitle(historyDisplayNum)
       );
       onNotice?.({
         type: started ? 'ok' : 'err',
         text: started
-          ? copy.reprintBrowserOkMsg(order.receiptNumber)
+          ? copy.reprintBrowserOkMsg(historyDisplayNum)
           : tr(printRes.message || copy.prepPrintErr),
       });
     } catch (err: unknown) {
@@ -3265,7 +3280,7 @@ export const StaffOrderHistoryView: React.FC<StaffOrderHistoryViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569]">
-                    <span className="font-mono">{order.receiptNumber}</span>
+                    <span className="font-mono">{getOrderDisplayNumber(order, store.name)}</span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
                       {itemCount} {copy.itemsUnit}

@@ -23,6 +23,7 @@ export interface StorePublicInfo {
   isBranch?: boolean;
   branchLabel?: string;
   isActive: boolean;
+  isOpen?: boolean;
   isRegistered?: boolean;
   isSubscriptionValid: boolean;
   blockReason: string;
@@ -381,6 +382,9 @@ export interface SalesOrderRecord {
   storeId: number;
   store_id?: number;
   receiptNumber: string;
+  displayOrderNumber?: string;
+  orderSequence?: number;
+  orderDateKey?: string;
   sessionId: string;
   customerName: string;
   whatsappNumber: string;
@@ -446,12 +450,24 @@ export interface BrandSalesSummary {
   topBrandUnits: number;
 }
 
-export type DevTab = 'pelanggan' | 'tagihan' | 'kategori' | 'iklan' | 'hapus';
+export type DevTab = 'pelanggan' | 'tagihan' | 'kategori' | 'iklan' | 'info' | 'hapus';
 
 export interface DeveloperStateRecord {
   lastTab: DevTab;
   lastActivityText: string;
   lastUpdatedAt: string;
+}
+
+export interface AppInfoItemRecord {
+  id: string;
+  question: string;
+  answerImageUrl: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface DeveloperStoreBackupRow {

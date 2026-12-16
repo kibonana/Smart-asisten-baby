@@ -90,15 +90,17 @@ export function subscribeLocalPushBroadcasts(
  */
 export async function triggerSprinterOrderNotification(params: {
   orderId: string;
+  displayOrderNumber?: string;
   storeId: number;
   customerName: string;
   itemCount: number;
   fireLocalPreview?: boolean;
 }): Promise<{ ok: boolean; title: string; body: string }> {
   const orderId = String(params.orderId || '').trim();
+  const displayLabel = String(params.displayOrderNumber || orderId).trim() || orderId;
   const customerName = String(params.customerName || 'Konsumen').trim() || 'Konsumen';
   const itemCount = Math.max(1, Number(params.itemCount) || 1);
-  const title = `Order Baru Masuk (#${orderId})`;
+  const title = `Order Baru Masuk (${displayLabel})`;
   const body = `Ada pesanan baru dari ${customerName} - ${itemCount} item. Segera siapkan!`;
 
   const deepLink: DuluinNotificationDeepLink = {
@@ -155,14 +157,16 @@ export async function triggerSprinterOrderNotification(params: {
  */
 export async function triggerConsumerReadyNotification(params: {
   orderId: string;
+  displayOrderNumber?: string;
   storeId: number;
   storeName: string;
   phone?: string;
   fireLocalPreview?: boolean;
 }): Promise<{ ok: boolean; title: string; body: string }> {
   const orderId = String(params.orderId || '').trim();
+  const displayLabel = String(params.displayOrderNumber || orderId).trim() || orderId;
   const storeName = String(params.storeName || 'Toko').trim() || 'Toko';
-  const title = `Pesanan Siap Diambil! (#${orderId})`;
+  const title = `Pesanan Siap Diambil! (${displayLabel})`;
   const body = `Pesanan Anda di ${storeName} sudah selesai disiapkan oleh Sprinter. Silakan diambil.`;
 
   const deepLink: DuluinNotificationDeepLink = {

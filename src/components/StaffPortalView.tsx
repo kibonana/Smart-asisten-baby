@@ -27,6 +27,7 @@ import {
   Paintbrush,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -47,6 +48,11 @@ import {
   resolveCategoryName,
   slugifyStoreCategoryName,
 } from '../constants/categories';
+import {
+  cleanColonLabel,
+  cleanOrderPrefix,
+  getOrderDisplayNumber,
+} from '../utils/orderNumber';
 import { dataRepository } from '../services/dataRepository';
 import {
   authenticateStaffPortalLogin,
@@ -98,6 +104,7 @@ import {
   StaffIncomingOrdersView,
   StaffOrderHistoryView,
 } from './StaffOrdersPanel';
+import { StoreBarcodeCard } from './StoreBarcodeCard';
 import { useI18n } from '../i18n/I18nContext';
 import { STAFF_PORTAL_COPY } from '../i18n/dictionaries/staffPortal';
 import {
@@ -124,7 +131,7 @@ interface StaffPortalViewProps {
   onBackgroundChanged?: (dataUrl: string) => void;
 }
 
-type StaffTab = 'products' | 'inventory' | 'incoming' | 'history' | 'dashboard' | 'backup';
+type StaffTab = 'overview' | 'products' | 'inventory' | 'incoming' | 'history' | 'dashboard' | 'backup' | 'barcode';
 
 interface ProductFormState {
   id?: number;
@@ -365,9 +372,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [savingBackground, setSavingBackground] = useState(false);
 
   // Navigation Tabs & Staged Catalog Flow (Category -> Brand -> SKU)
-  const [activeTab, setActiveTab] = useState<StaffTab>(() =>
-    initialSession?.role === 'owner' ? 'dashboard' : 'products'
-  );
+  const [activeTab, setActiveTab] = useState<StaffTab>('overview');
+  const [showOwnerFeeDetail, setShowOwnerFeeDetail] = useState(false);
   const [catalogCategory, setCatalogCategory] = useState<CategorySlug | null>(null);
   const [catalogBrand, setCatalogBrand] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
@@ -376,6 +382,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [staffCategories, setStaffCategories] = useState<StoreCategoryRecord[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
+  const [togglingStoreOpen, setTogglingStoreOpen] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -486,7 +493,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setLoggedInStore(initialStaffAuth.store);
       setStaffAccount(initialStaffAuth.staffAccount || null);
       if (identityChanged && !focusReceiptNumber) {
-        setActiveTab(initialStaffAuth.role === 'owner' ? 'dashboard' : 'products');
+        setActiveTab('overview');
       }
     } else if (initialOwnerAuth) {
       const nextIdentity = `${initialOwnerAuth.store.id}:owner:`;
@@ -499,7 +506,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setLoggedInStore(initialOwnerAuth.store);
       setStaffAccount(null);
       if (identityChanged && !focusReceiptNumber) {
-        setActiveTab('dashboard');
+        setActiveTab('overview');
       }
     }
   }, [initialStaffAuth, initialOwnerAuth, focusReceiptNumber]);
@@ -607,11 +614,12 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           const isReadyForCashierNow =
             orderStatus === 'ready_for_pickup' && prevOrderPart !== 'ready_for_pickup';
 
+          const orderDisplayLabel = getOrderDisplayNumber(order, loggedInStore?.name);
           if (isPaidOnlineNow || isNewCashOrder) {
             latestAlert = {
               id: `${order.receiptNumber}-${Date.now()}`,
               kind: isPaidOnlineNow ? 'paid_online' : 'cash',
-              receiptNumber: order.receiptNumber,
+              receiptNumber: orderDisplayLabel,
               customerName: order.customerName,
               totalAmount: Number(order.totalAmount) || 0,
             };
@@ -619,8 +627,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-${isPaidOnlineNow ? 'paid' : 'new-cash'}`,
               title: isPaidOnlineNow
-                ? copy.notifPaidTitle(order.receiptNumber)
-                : copy.notifCashTitle(order.receiptNumber),
+                ? copy.notifPaidTitle(orderDisplayLabel)
+                : copy.notifCashTitle(orderDisplayLabel),
               body: `${order.customerName || copy.notifConsumerFallback} · ${formatRupiah(Number(order.totalAmount) || 0)}`,
               tag: `duluin-store-${storeId}-${order.receiptNumber}`,
               data: {
@@ -633,7 +641,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (isReadyForCashierNow) {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-ready`,
-              title: copy.notifReadyTitle(order.receiptNumber),
+              title: copy.notifReadyTitle(orderDisplayLabel),
               body: copy.notifReadyBody(order.customerName || copy.notifConsumerFallback),
               tag: `duluin-cashier-ready-${storeId}-${order.receiptNumber}`,
               data: {
@@ -646,7 +654,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (orderStatus === 'preparing' && prevOrderPart !== 'preparing') {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-preparing`,
-              title: copy.notifPreparingTitle(order.receiptNumber),
+              title: copy.notifPreparingTitle(orderDisplayLabel),
               body: copy.notifPreparingBody(
                 order.assignedSprinterName || copy.sprinterFallback,
                 order.customerName || copy.notifConsumerFallback
@@ -662,7 +670,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           } else if (orderStatus === 'cancelled' && prevOrderPart !== 'cancelled') {
             void triggerSystemNotification({
               dedupeKey: `staff-${storeId}-${order.receiptNumber}-cancelled`,
-              title: copy.notifCancelledTitle(order.receiptNumber),
+              title: copy.notifCancelledTitle(orderDisplayLabel),
               body: copy.notifCancelledBody(order.customerName || copy.notifConsumerFallback),
               tag: `duluin-cancel-${storeId}-${order.receiptNumber}`,
               data: {
@@ -798,6 +806,33 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           const fallbackBg = await dataRepository.getCustomBackground(storeId).catch(() => '');
           setCustomBackgroundUrl(fallbackBg);
           onBackgroundChanged?.(fallbackBg);
+        })();
+      } else if (topic === 'store') {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/stores/${storeId}`);
+            const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo }>(res);
+            if (res.ok && parsed.isJson && parsed.data?.store) {
+              const latest = {
+                ...parsed.data.store,
+                isOpen: parsed.data.store.isOpen !== false,
+              };
+              setLoggedInStore(latest);
+              updateSavedStoreSession({ store: latest });
+              return;
+            }
+          } catch {
+            // fallback to Firestore
+          }
+          if (isFirebaseConfigured) {
+            const remote = await fetchStoreFromFirestore(storeId).catch(() => null);
+            if (remote?.store) {
+              setLoggedInStore((prev) =>
+                prev ? { ...prev, ...remote.store } : remote.store
+              );
+              updateSavedStoreSession({ store: remote.store });
+            }
+          }
         })();
       }
     };
@@ -1011,7 +1046,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setStaffRole(result.role);
       setLoggedInStore(result.store);
       setStaffAccount(result.staffAccount || null);
-      setActiveTab(result.role === 'owner' ? 'dashboard' : 'products');
+      setActiveTab('overview');
       setCatalogCategory(null);
       setCatalogBrand(null);
       setPasswordInput('');
@@ -1786,6 +1821,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const handleResetCustomBackground = async () => {
     if (!loggedInStore) return;
     setSavingBackground(true);
+    setBannerMessage(null);
     try {
       await dataRepository.clearCustomBackground(loggedInStore.id);
       setCustomBackgroundUrl('');
@@ -1793,6 +1829,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       setBannerMessage({
         type: 'ok',
         text: copy.okBgReset,
+      });
+    } catch (err: unknown) {
+      setBannerMessage({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.errBgSave)),
       });
     } finally {
       setSavingBackground(false);
@@ -1988,6 +2029,35 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
     }
   };
 
+  const handleToggleStoreOpen = async () => {
+    if (!loggedInStore || togglingStoreOpen) return;
+    const currentOpen = loggedInStore.isOpen !== false;
+    const nextOpen = !currentOpen;
+    setTogglingStoreOpen(true);
+    setBannerMessage(null);
+    try {
+      const updated = await dataRepository.setStoreOpenStatus(
+        loggedInStore.id,
+        nextOpen,
+        staffToken,
+        loggedInStore
+      );
+      setLoggedInStore(updated);
+      updateSavedStoreSession({ store: updated });
+      setBannerMessage({
+        type: 'ok',
+        text: nextOpen ? copy.okStoreOpened : copy.okStoreClosed,
+      });
+    } catch (err: unknown) {
+      setBannerMessage({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.errStoreOpenToggle)),
+      });
+    } finally {
+      setTogglingStoreOpen(false);
+    }
+  };
+
   if (staffRole === 'sprinter' || staffAccount?.role === 'sprinter') {
     return (
       <SprinterPortalView
@@ -2000,6 +2070,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       />
     );
   }
+
+  const isStoreOpen = loggedInStore.isOpen !== false;
 
   const netFormPricePreview = dataRepository.computeDiscountedPricing({
     originalPrice: Number(form.originalPrice) || 0,
@@ -2018,46 +2090,46 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const todayTotalTx = todayHistorySummary.count + incomingOrders.length;
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* MOCKUP 3 TOP HEADER */}
+    <div className="min-h-[100dvh] flex flex-col">
+      {/* COMPACT STORE PORTAL TOP HEADER */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 min-h-[60px] py-2 flex items-center justify-between gap-2">
-          {activeTab !== 'products' ? (
+        <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 min-h-[52px] py-1.5 flex items-center justify-between gap-2">
+          {activeTab !== 'overview' ? (
             <button
               type="button"
               onClick={() => {
-                setActiveTab('products');
+                setActiveTab('overview');
                 setOrdersSubTab('incoming');
               }}
               aria-label={copy.backToStoreMenuAria}
-              className="w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
           ) : (
-            <span className="w-10 h-10 shrink-0" aria-hidden="true" />
+            <span className="w-9 h-9 shrink-0" aria-hidden="true" />
           )}
 
           <div className="min-w-0 flex-1 text-center px-1">
-            <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-              <span className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B]">
+            <div className="inline-flex items-center justify-center gap-1.5">
+              <span className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
                 {copy.storeMenuPrefix}
               </span>
               <span className="inline-flex items-center gap-1">
-                <DuluinLogoMark className="w-6 h-6 shrink-0" />
-                <span className="font-display text-sm sm:text-lg font-black text-[#DC2626]">
+                <DuluinLogoMark className="w-5 h-5 shrink-0" />
+                <span className="font-display text-sm sm:text-base font-black text-[#DC2626]">
                   Duluin
                 </span>
               </span>
             </div>
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug break-words">
+            <p className="text-[11px] font-semibold text-slate-500 leading-tight truncate">
               {loggedInStore.name}
               {loggedInStore.isBranch ? ` (${loggedInStore.branchLabel || copy.branchFallback})` : ''} ·{' '}
               {staffAccount?.name || loggedInStore.userId}
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <LanguageSwitcher />
             <button
               type="button"
@@ -2066,11 +2138,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 setOrdersSubTab('incoming');
               }}
               aria-label={copy.bellOrdersAria}
-              className="relative w-10 h-10 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer"
+              className="relative w-9 h-9 rounded-full hover:bg-slate-100 text-[#1E293B] flex items-center justify-center cursor-pointer"
             >
               <Bell className="w-5 h-5" />
               {incomingOrders.length > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center">
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center">
                   {incomingOrders.length}
                 </span>
               )}
@@ -2079,7 +2151,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </div>
       </header>
 
-      <main className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 pt-4 sm:pt-5 pb-28 sm:pb-32 space-y-4 overflow-x-clip">
+      <main className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-4 pb-20 space-y-2.5 sm:space-y-3.5 overflow-x-clip">
         <NotificationPermissionBanner
           role={staffRole}
           token={staffToken}
@@ -2091,26 +2163,26 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         {orderAlertToast && (
           <div
             role="alert"
-            className={`sticky top-16 z-30 rounded-2xl p-3.5 sm:p-4 border shadow-lg flex flex-wrap items-center justify-between gap-3 ${
+            className={`sticky top-14 z-30 rounded-2xl p-3 border shadow-lg flex flex-wrap items-center justify-between gap-2 ${
               orderAlertToast.kind === 'paid_online'
                 ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
                 : 'bg-amber-50 border-amber-300 text-amber-950'
             }`}
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <Bell className="w-5 h-5 shrink-0 text-emerald-700 animate-bounce" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 shrink-0 text-emerald-700 animate-bounce" />
               <div className="min-w-0">
-                <p className="font-display text-sm font-extrabold">
+                <p className="font-display text-xs sm:text-sm font-extrabold truncate">
                   {orderAlertToast.kind === 'paid_online'
                     ? copy.toastPaidOnline
                     : copy.toastNewCash}
                 </p>
-                <p className="text-xs font-semibold">
+                <p className="text-[11px] font-semibold truncate">
                   {orderAlertToast.customerName} · {formatRupiah(orderAlertToast.totalAmount)}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -2118,7 +2190,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   setOrdersSubTab('incoming');
                   setOrderAlertToast(null);
                 }}
-                className="min-h-[38px] px-4 py-1.5 rounded-full bg-white border border-emerald-300 text-[#1E293B] text-xs font-extrabold cursor-pointer"
+                className="min-h-[34px] px-3 py-1 rounded-full bg-white border border-emerald-300 text-[#1E293B] text-xs font-extrabold cursor-pointer"
               >
                 {copy.openOrdersBtn}
               </button>
@@ -2126,320 +2198,352 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 type="button"
                 onClick={() => setOrderAlertToast(null)}
                 aria-label={copy.closeLabel}
-                className="w-8 h-8 rounded-full bg-white/80 flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 rounded-full bg-white/80 flex items-center justify-center cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         )}
 
-        {/* 1. MOCKUP 3 WARM SUMMARY CARD (REAL REVENUE & OWNER-ONLY BILLING SPLIT) */}
-        <section className="rounded-2xl bg-gradient-to-br from-[#FFFDF7] to-[#FEF9EE] border border-amber-200/80 p-4 sm:p-5 shadow-xs space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 items-start">
-            <div className="space-y-1">
-              <p className="text-xs font-semibold text-slate-600">{copy.todayRevenueLabel}</p>
-              <p className="font-display text-2xl sm:text-3xl font-black text-[#1E293B] tabular-nums">
-                {formatRupiah(todayTotalRevenue)}
-              </p>
-              <span className="inline-block px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                {copy.freeNoSubBadge}
-              </span>
-            </div>
+        {/* SLIM CONTEXTUAL BAR ON SUB-TABS (gives full viewport to active tab!) */}
+        {activeTab !== 'overview' && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-white/95 border border-slate-200 px-3 py-2 shadow-xs">
+            <span className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+              {activeTab === 'incoming'
+                ? copy.tileNewOrders
+                : activeTab === 'history'
+                  ? copy.btnOrderHistory
+                  : activeTab === 'products'
+                    ? copy.tileCatalog
+                    : activeTab === 'inventory'
+                      ? copy.tilePricesDiscounts
+                      : activeTab === 'dashboard'
+                        ? copy.tileOwnerMenu
+                        : activeTab === 'barcode'
+                          ? copy.btnStoreBarcode
+                          : copy.btnPrinterBackup}
+            </span>
 
-            <div className="sm:border-l sm:border-amber-200/70 sm:pl-4 space-y-1">
-              <p className="text-xs font-semibold text-slate-600">{copy.todayTxLabel}</p>
-              <p className="font-display text-xl sm:text-2xl font-black text-[#1E293B] tabular-nums">
-                {copy.ordersCount(todayTotalTx)}
-              </p>
-              <p className="text-xs text-slate-600 font-medium tabular-nums">
-                {copy.txBreakdown(todayHistorySummary.count, incomingOrders.length)}
-              </p>
-            </div>
-          </div>
-
-          {/* Strictly Owner-Only Billing Recap inside Summary Card (hidden from regular Staff) */}
-          {ownerToken && (
-            <div className="pt-3 border-t border-amber-200/80 space-y-2">
-              <p className="text-xs font-semibold text-slate-600">
-                {copy.appFeeTitle(formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL))}
-              </p>
-              <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] tabular-nums">
-                {copy.totalFeeDue(formatRupiah(ownerBillingRecap?.totalServiceFee || 0))}
-              </p>
-              <p className="text-xs text-slate-600 tabular-nums">
-                {copy.devShareLabel}{' '}
-                <strong className="text-[#1E293B]">
-                  {formatRupiah(ownerBillingRecap?.totalDeveloperShare || 0)}
-                </strong>{' '}
-                | {copy.storeIncentiveLabel}{' '}
-                <strong className="text-emerald-700">
-                  {formatRupiah(ownerBillingRecap?.totalStoreShare || 0)}
-                </strong>
-              </p>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                {copy.appFeeFormulaNote(
-                  formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL),
-                  formatRupiah(ownerFeeConfig?.storeShare ?? 1500),
-                  formatRupiah(ownerFeeConfig?.developerShare ?? 3500)
-                )}
-              </p>
-              {ownerBillingRecap && (
-                <div
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold ${
-                    ownerBillingRecap.dueStatus === 'overdue'
-                      ? 'bg-rose-100 text-rose-800'
-                      : ownerBillingRecap.dueStatus === 'settled'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100/80 text-amber-900'
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isStoreOpen}
+              onClick={() => void handleToggleStoreOpen()}
+              disabled={togglingStoreOpen}
+              className={`min-h-[32px] px-3 py-1 rounded-full border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 shrink-0 ${
+                isStoreOpen
+                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                  : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+              }`}
+            >
+              {togglingStoreOpen ? (
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+              ) : (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isStoreOpen ? 'bg-emerald-500' : 'bg-slate-400'
                   }`}
-                >
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {ownerBillingRecap.dueStatus === 'settled'
-                      ? copy.feeSettled
-                      : ownerBillingRecap.dueStatus === 'overdue'
-                        ? copy.feeOverdue(ownerBillingRecap.maxLateDays)
-                        : copy.feeDueRemaining(
-                            ownerBillingRecap.daysRemaining,
-                            ownerBillingRecap.maxLateDays
-                          )}
+                />
+              )}
+              <span>{copy.storeOpenControlLabel}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  isStoreOpen ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
+                }`}
+              >
+                {isStoreOpen ? copy.storeOpenBadge : copy.storeClosedBadge}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* OVERVIEW HUB (FITS 1 MOBILE SCREEN CLEANLY — NO VERTICAL SCROLL) */}
+        {activeTab === 'overview' && (
+          <div className="space-y-2.5 sm:space-y-3.5">
+            {/* 1. COMPACT WARM SUMMARY CARD */}
+            <section className="rounded-2xl bg-gradient-to-br from-[#FFFDF7] to-[#FEF9EE] border border-amber-200/80 p-3.5 sm:p-4 shadow-xs space-y-2.5">
+              <div className="grid grid-cols-2 gap-3 items-start">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-[11px] font-semibold text-slate-600 truncate">
+                    {copy.todayRevenueLabel}
+                  </p>
+                  <p className="font-display text-lg sm:text-2xl font-black text-[#1E293B] tabular-nums truncate">
+                    {formatRupiah(todayTotalRevenue)}
+                  </p>
+                  <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                    {copy.freeNoSubBadge}
                   </span>
                 </div>
+
+                <div className="border-l border-amber-200/70 pl-3 space-y-0.5 min-w-0">
+                  <p className="text-[11px] font-semibold text-slate-600 truncate">
+                    {copy.todayTxLabel}
+                  </p>
+                  <p className="font-display text-lg sm:text-2xl font-black text-[#1E293B] tabular-nums truncate">
+                    {copy.ordersCount(todayTotalTx)}
+                  </p>
+                  <p className="text-[11px] text-slate-600 font-medium tabular-nums truncate">
+                    {copy.txBreakdown(todayHistorySummary.count, incomingOrders.length)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Strictly Owner-Only Billing Recap (Compact 1-row bar with tap-to-expand details) */}
+              {ownerToken && (
+                <div className="pt-2 border-t border-amber-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-extrabold text-[#1E293B] tabular-nums truncate">
+                        {copy.totalFeeDue(formatRupiah(ownerBillingRecap?.totalServiceFee || 0))}
+                      </p>
+                      <p className="text-[10px] text-slate-600 tabular-nums truncate">
+                        {copy.storeIncentiveLabel}{' '}
+                        <strong className="text-emerald-700">
+                          {formatRupiah(ownerBillingRecap?.totalStoreShare || 0)}
+                        </strong>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowOwnerFeeDetail((v) => !v)}
+                      className="px-2.5 py-1 rounded-full bg-white border border-amber-300 text-[11px] font-extrabold text-amber-900 cursor-pointer shrink-0"
+                    >
+                      {showOwnerFeeDetail ? copy.closeLabel : 'Rincian'}
+                    </button>
+                  </div>
+
+                  {showOwnerFeeDetail && (
+                    <div className="rounded-xl bg-white/90 border border-amber-200 p-2.5 space-y-1.5 text-[11px] text-slate-600">
+                      <p className="font-semibold text-slate-700">
+                        {copy.appFeeTitle(
+                          formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL)
+                        )}
+                      </p>
+                      <p className="tabular-nums">
+                        {copy.devShareLabel}{' '}
+                        <strong className="text-[#1E293B]">
+                          {formatRupiah(ownerBillingRecap?.totalDeveloperShare || 0)}
+                        </strong>{' '}
+                        | {copy.storeIncentiveLabel}{' '}
+                        <strong className="text-emerald-700">
+                          {formatRupiah(ownerBillingRecap?.totalStoreShare || 0)}
+                        </strong>
+                      </p>
+                      <p className="text-[10px] text-slate-500 leading-snug">
+                        {copy.appFeeFormulaNote(
+                          formatRupiah(ownerFeeConfig?.totalFee ?? DEFAULT_SERVICE_FEE_TOTAL),
+                          formatRupiah(ownerFeeConfig?.storeShare ?? 1500),
+                          formatRupiah(ownerFeeConfig?.developerShare ?? 3500)
+                        )}
+                      </p>
+                      {ownerBillingRecap && (
+                        <div
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold ${
+                            ownerBillingRecap.dueStatus === 'overdue'
+                              ? 'bg-rose-100 text-rose-800'
+                              : ownerBillingRecap.dueStatus === 'settled'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100/80 text-amber-900'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>
+                            {ownerBillingRecap.dueStatus === 'settled'
+                              ? copy.feeSettled
+                              : ownerBillingRecap.dueStatus === 'overdue'
+                                ? copy.feeOverdue(ownerBillingRecap.maxLateDays)
+                                : copy.feeDueRemaining(
+                                    ownerBillingRecap.daysRemaining,
+                                    ownerBillingRecap.maxLateDays
+                                  )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-        </section>
+            </section>
 
-        {/* 2. MOCKUP 3 4-TILE COLORFUL ACTION ICON GRID */}
-        <section className="space-y-2.5">
-          <div className="grid grid-cols-4 gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('incoming');
-                setOrdersSubTab('incoming');
-              }}
-              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
-                activeTab === 'incoming' || activeTab === 'history'
-                  ? 'border-sky-400 ring-2 ring-sky-100'
-                  : 'border-slate-200 hover:border-sky-300'
-              }`}
-            >
-              <span className="relative w-11 h-11 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shadow-xs">
-                <ShoppingCart className="w-5 h-5" />
-                {incomingOrders.length > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-black flex items-center justify-center">
-                    {incomingOrders.length}
-                  </span>
-                )}
-              </span>
-              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                {copy.tileNewOrders}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('products');
-                setCatalogCategory(null);
-                setCatalogBrand(null);
-                setSearchFilter('');
-              }}
-              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
-                activeTab === 'products'
-                  ? 'border-emerald-400 ring-2 ring-emerald-100'
-                  : 'border-slate-200 hover:border-emerald-300'
-              }`}
-            >
-              <span className="w-11 h-11 rounded-2xl bg-[#10B981] text-white flex items-center justify-center shadow-xs">
-                <Package className="w-5 h-5" />
-              </span>
-              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                {copy.tileCatalog}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('inventory')}
-              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
-                activeTab === 'inventory'
-                  ? 'border-amber-400 ring-2 ring-amber-100'
-                  : 'border-slate-200 hover:border-amber-300'
-              }`}
-            >
-              <span className="w-11 h-11 rounded-2xl bg-[#F59E0B] text-white flex items-center justify-center shadow-xs">
-                <Coins className="w-5 h-5" />
-              </span>
-              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                {copy.tilePricesDiscounts}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`rounded-2xl bg-white border p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-2 ${
-                activeTab === 'dashboard'
-                  ? 'border-purple-400 ring-2 ring-purple-100'
-                  : 'border-slate-200 hover:border-purple-300'
-              }`}
-            >
-              <span className="w-11 h-11 rounded-2xl bg-[#8B5CF6] text-white flex items-center justify-center shadow-xs">
-                <Store className="w-5 h-5" />
-              </span>
-              <span className="font-display text-[11px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
-                {copy.tileOwnerMenu}
-              </span>
-            </button>
-          </div>
-
-          {/* Quick Secondary Strip for History, Printer & Backup, and Logout */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('history');
-                  setOrdersSubTab('history');
-                }}
-                className={`min-h-[36px] px-3.5 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                  activeTab === 'history'
-                    ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>{copy.btnOrderHistory}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('backup')}
-                className={`min-h-[36px] px-3.5 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                  activeTab === 'backup'
-                    ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{copy.btnPrinterBackup}</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleLogoutPortal}
-              className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{copy.logoutToHome}</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Active Priority Orders Preview right below grid on Products overview */}
-        {activeTab === 'products' && incomingOrders.length > 0 && (
-          <section className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                {copy.activePriorityOrdersTitle}
-              </h2>
+            {/* 2. 4-TILE COLORFUL ACTION ICON GRID */}
+            <section className="grid grid-cols-4 gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('incoming');
                   setOrdersSubTab('incoming');
                 }}
-                className="text-xs sm:text-sm font-extrabold text-[#0369A1] hover:underline cursor-pointer"
+                className="rounded-2xl bg-white border border-slate-200 hover:border-sky-300 p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-1.5"
               >
-                {copy.viewAllCount(incomingOrders.length)}
+                <span className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center shadow-xs">
+                  <ShoppingCart className="w-5 h-5" />
+                  {incomingOrders.length > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-4.5 px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-black flex items-center justify-center">
+                      {incomingOrders.length}
+                    </span>
+                  )}
+                </span>
+                <span className="font-display text-[10px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                  {copy.tileNewOrders}
+                </span>
               </button>
-            </div>
 
-            <div className="space-y-2.5">
-              {incomingOrders.slice(0, 2).map((order) => {
-                const statusBadge =
-                  order.paymentStatus === 'paid'
-                    ? { label: copy.badgePaid, cls: 'bg-emerald-100 text-emerald-800' }
-                    : (order.paymentMethod || 'cash') === 'cash'
-                      ? { label: copy.badgeCashAtStore, cls: 'bg-amber-100 text-amber-900' }
-                      : { label: copy.badgeAwaitingPay, cls: 'bg-orange-100 text-orange-800' };
-                const prepLabel =
-                  order.status === 'ready_for_pickup'
-                    ? copy.prepReadyBy(order.assignedSprinterName ?? undefined)
-                    : order.status === 'preparing'
-                      ? copy.prepBy(order.assignedSprinterName || copy.sprinterFallback)
-                      : copy.prepWaitingSprinter;
-                const prepTextClass =
-                  order.status === 'ready_for_pickup'
-                    ? 'text-emerald-700'
-                    : order.status === 'preparing'
-                      ? 'text-[#0369A1]'
-                      : 'text-amber-700';
-                const emptyCount = order.items.filter((it) => it.prepStatus === 'empty').length;
-                const itemsText = order.items
-                  .slice(0, 3)
-                  .map((it) =>
-                    it.prepStatus === 'empty'
-                      ? `${it.productName} ${copy.emptyItemTag}`
-                      : `${it.productName}${it.quantity > 1 ? ` x${it.quantity}` : ''}`
-                  )
-                  .join(', ');
-                return (
-                  <button
-                    key={order.receiptNumber}
-                    type="button"
-                    onClick={() => {
-                      setLocalFocusReceipt(order.receiptNumber);
-                      setActiveTab('incoming');
-                      setOrdersSubTab('incoming');
-                    }}
-                    className="w-full text-left rounded-2xl bg-white hover:bg-sky-50/40 border border-slate-200 hover:border-sky-300 p-4 shadow-xs space-y-2 transition-colors cursor-pointer"
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('products');
+                  setCatalogCategory(null);
+                  setCatalogBrand(null);
+                  setSearchFilter('');
+                }}
+                className="rounded-2xl bg-white border border-slate-200 hover:border-emerald-300 p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-1.5"
+              >
+                <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#10B981] text-white flex items-center justify-center shadow-xs">
+                  <Package className="w-5 h-5" />
+                </span>
+                <span className="font-display text-[10px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                  {copy.tileCatalog}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('inventory')}
+                className="rounded-2xl bg-white border border-slate-200 hover:border-amber-300 p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-1.5"
+              >
+                <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#F59E0B] text-white flex items-center justify-center shadow-xs">
+                  <Coins className="w-5 h-5" />
+                </span>
+                <span className="font-display text-[10px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                  {copy.tilePricesDiscounts}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('dashboard')}
+                className="rounded-2xl bg-white border border-slate-200 hover:border-purple-300 p-2.5 sm:p-3.5 text-center transition-all cursor-pointer shadow-xs flex flex-col items-center gap-1.5"
+              >
+                <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#8B5CF6] text-white flex items-center justify-center shadow-xs">
+                  <Store className="w-5 h-5" />
+                </span>
+                <span className="font-display text-[10px] sm:text-xs font-extrabold text-[#1E293B] leading-tight">
+                  {copy.tileOwnerMenu}
+                </span>
+              </button>
+            </section>
+
+            {/* 3. TOKO AKTIF SWITCH + QUICK SECONDARY ACTIONS */}
+            <section className="rounded-2xl bg-white border border-slate-200 p-3 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      isStoreOpen ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+                    {copy.storeOpenControlLabel}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isStoreOpen}
+                  onClick={() => void handleToggleStoreOpen()}
+                  disabled={togglingStoreOpen}
+                  className={`min-h-[34px] px-3 py-1 rounded-full border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 shrink-0 ${
+                    isStoreOpen
+                      ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  {togglingStoreOpen && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                      isStoreOpen ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
+                    }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-display text-sm font-extrabold text-[#1E293B]">
-                        {copy.orderNumberPrefix} #{order.receiptNumber}
-                      </span>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${statusBadge.cls}`}
-                      >
-                        {statusBadge.label}
-                      </span>
-                    </div>
+                    {isStoreOpen ? copy.storeOpenBadge : copy.storeClosedBadge}
+                  </span>
+                </button>
+              </div>
 
-                    <div className="space-y-1 text-xs text-slate-600">
-                      <p className="flex items-center gap-1.5 font-semibold text-[#1E293B]">
-                        <User className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>
-                          {order.customerName} ({order.whatsappNumber || '-'})
-                        </span>
-                      </p>
-                      <p className={`text-[11px] font-extrabold ${prepTextClass}`}>
-                        {prepLabel}
-                        {emptyCount > 0 ? ` · ${copy.emptyItemsCount(emptyCount)}` : ''}
-                      </p>
-                      <p className="flex items-start gap-1.5">
-                        <ShoppingBag className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
-                        <span>{itemsText || copy.productsCountFallback(order.items.length)}</span>
-                      </p>
-                    </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('barcode')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{copy.btnStoreBarcode}</span>
+                </button>
 
-                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-extrabold text-[#1E293B]">
-                        {copy.totalLabel}: {formatRupiah(order.totalAmount)}
-                      </span>
-                      <span className="text-xs font-extrabold text-[#0284C7]">
-                        {copy.viewAllCount(order.items.length)}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('history');
+                    setOrdersSubTab('history');
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{copy.btnOrderHistory}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('backup')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{copy.btnPrinterBackup}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLogoutPortal}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{copy.logoutToHome}</span>
+                </button>
+              </div>
+            </section>
+
+            {/* 4. COMPACT PRIORITY ORDERS ALERT STRIP (tap to open full incoming orders tab) */}
+            {incomingOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('incoming');
+                  setOrdersSubTab('incoming');
+                }}
+                className="w-full text-left rounded-2xl bg-sky-50/90 hover:bg-sky-100/80 border border-sky-200 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-xs cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-[#0284C7] text-white font-mono text-xs font-black flex items-center justify-center shrink-0">
+                    {incomingOrders.length}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+                      {copy.activePriorityOrdersTitle}
+                    </p>
+                    <p className="text-[11px] text-[#0369A1] font-semibold truncate">
+                      {cleanOrderPrefix(copy.orderNumberPrefix)}{' '}
+                      {getOrderDisplayNumber(incomingOrders[0], loggedInStore?.name)} ·{' '}
+                      {incomingOrders[0].customerName}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold text-[#0284C7] shrink-0">
+                  {copy.openOrdersBtn}
+                </span>
+              </button>
+            )}
+          </div>
         )}
 
       {bannerMessage && (
@@ -3119,10 +3223,19 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </section>
       )}
 
+      {/* TAB: BARCODE TOKO */}
+      {activeTab === 'barcode' && (
+        <section className="space-y-5">
+          <StoreBarcodeCard store={loggedInStore} onNotice={setBannerMessage} />
+        </section>
+      )}
+
       {/* TAB: PRINTER, BACKUP & LATAR BELAKANG */}
       {activeTab === 'backup' && (
         <section className="space-y-5">
           <ConnectPrinterBar onNotice={setBannerMessage} />
+
+          <StoreBarcodeCard store={loggedInStore} onNotice={setBannerMessage} />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Backup & Restore Card */}
@@ -4215,12 +4328,25 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           </div>
         </div>
       )}
-      {/* MOCKUP 3 FIXED BOTTOM 4-TAB NAVIGATION BAR */}
+      {/* COMPACT FIXED BOTTOM 4-TAB NAVIGATION BAR */}
       <nav
         aria-label={copy.navAriaLabel}
         className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200 shadow-[0_-8px_24px_rgba(148,163,184,0.14)] pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="max-w-xl mx-auto px-2 min-h-[62px] grid grid-cols-4 items-center">
+        <div className="max-w-xl mx-auto px-2 min-h-[58px] grid grid-cols-4 items-center">
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'overview' || activeTab === 'backup' || activeTab === 'barcode'
+                ? 'text-[#0284C7] font-extrabold'
+                : 'text-slate-500 hover:text-slate-800 font-semibold'
+            }`}
+          >
+            <Store className="w-5 h-5" />
+            <span className="text-[11px] leading-none">Menu Toko</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -4228,7 +4354,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               setCatalogCategory(null);
               setCatalogBrand(null);
             }}
-            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'products' || activeTab === 'inventory'
                 ? 'text-[#059669] font-extrabold'
                 : 'text-slate-500 hover:text-slate-800 font-semibold'
@@ -4244,7 +4370,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               setActiveTab('incoming');
               setOrdersSubTab('incoming');
             }}
-            className={`relative min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`relative min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'incoming' || activeTab === 'history'
                 ? 'text-[#0284C7] font-extrabold'
                 : 'text-slate-500 hover:text-slate-800 font-semibold'
@@ -4264,7 +4390,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'dashboard'
                 ? 'text-purple-700 font-extrabold'
                 : 'text-slate-500 hover:text-slate-800 font-semibold'
@@ -4272,19 +4398,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           >
             <Coins className="w-5 h-5" />
             <span className="text-[11px] leading-none">{copy.navOwnerRecap}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('backup')}
-            className={`min-h-[50px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
-              activeTab === 'backup'
-                ? 'text-[#0284C7] font-extrabold'
-                : 'text-slate-500 hover:text-slate-800 font-semibold'
-            }`}
-          >
-            <Store className="w-5 h-5" />
-            <span className="text-[11px] leading-none">{copy.navProfilePrint}</span>
           </button>
         </div>
       </nav>

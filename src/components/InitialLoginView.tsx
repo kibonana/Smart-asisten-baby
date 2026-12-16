@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Info,
   Loader2,
   Lock,
   LogIn,
@@ -24,6 +25,7 @@ import {
 import type { ConsumerAccount, StorePublicInfo, StoreStaffAccount } from '../types';
 import type { AppLanguage } from '../i18n/types';
 import { useI18n } from '../i18n/I18nContext';
+import { AppInfoCenterView } from './AppInfoCenterView';
 import { SupermarketQueueIllustration } from './DuluinBackdrop';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DuluinLogoMark } from './MockupIcons';
@@ -47,7 +49,7 @@ interface InitialLoginViewProps {
   onDeveloperLoginSuccess: (devToken: string) => void;
 }
 
-type RolePortalMode = 'home' | 'consumer' | 'store' | 'developer';
+type RolePortalMode = 'home' | 'consumer' | 'store' | 'developer' | 'info_center';
 type AuthSubTab = 'login' | 'register';
 
 const DEV_TRIGGER_CLICKS = 6;
@@ -62,6 +64,7 @@ interface InitialLoginCopy {
   storeTitle: string;
   storeFreeBadge: string;
   storeCta: string;
+  infoCenterBtn: string;
   back: string;
   consumerPortal: string;
   loginTab: string;
@@ -111,6 +114,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Toko',
     storeFreeBadge: '100% Gratis',
     storeCta: 'Masuk / Daftar Toko Gratis',
+    infoCenterBtn: 'Pusat Informasi',
     back: 'Kembali',
     consumerPortal: 'Portal Konsumen',
     loginTab: 'Login',
@@ -158,6 +162,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Store',
     storeFreeBadge: '100% Free',
     storeCta: 'Free Store Sign In / Register',
+    infoCenterBtn: 'Information Center',
     back: 'Back',
     consumerPortal: 'Consumer Portal',
     loginTab: 'Sign In',
@@ -205,6 +210,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Geschäft',
     storeFreeBadge: '100% Kostenlos',
     storeCta: 'Kostenlos Anmelden / Registrieren',
+    infoCenterBtn: 'Informationszentrum',
     back: 'Zurück',
     consumerPortal: 'Kundenportal',
     loginTab: 'Anmelden',
@@ -252,6 +258,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Cửa hàng',
     storeFreeBadge: 'Miễn phí 100%',
     storeCta: 'Đăng nhập / Đăng ký Cửa hàng Miễn phí',
+    infoCenterBtn: 'Trung tâm thông tin',
     back: 'Quay lại',
     consumerPortal: 'Cổng Khách hàng',
     loginTab: 'Đăng nhập',
@@ -299,6 +306,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Tindahan',
     storeFreeBadge: '100% Libre',
     storeCta: 'Libreng Pag-login / Pagrehistro ng Tindahan',
+    infoCenterBtn: 'Sentro ng Impormasyon',
     back: 'Bumalik',
     consumerPortal: 'Portal ng Mamimili',
     loginTab: 'Mag-login',
@@ -346,6 +354,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: '매장',
     storeFreeBadge: '100% 무료',
     storeCta: '매장 무료 로그인 / 입점 등록',
+    infoCenterBtn: '정보 센터',
     back: '뒤로',
     consumerPortal: '소비자 포털',
     loginTab: '로그인',
@@ -393,6 +402,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: '店舗',
     storeFreeBadge: '完全無料',
     storeCta: '店舗ログイン / 無料登録',
+    infoCenterBtn: 'インフォメーション',
     back: '戻る',
     consumerPortal: 'お客様ポータル',
     loginTab: 'ログイン',
@@ -440,6 +450,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'المتجر',
     storeFreeBadge: 'مجاني 100%',
     storeCta: 'دخول / تسجيل المتجر مجانًا',
+    infoCenterBtn: 'مركز المعلومات',
     back: 'رجوع',
     consumerPortal: 'بوابة المستهلك',
     loginTab: 'تسجيل الدخول',
@@ -487,6 +498,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: '门店',
     storeFreeBadge: '100% 免费',
     storeCta: '门店免费登录 / 注册',
+    infoCenterBtn: '信息中心',
     back: '返回',
     consumerPortal: '顾客入口',
     loginTab: '登录',
@@ -534,6 +546,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Loja',
     storeFreeBadge: '100% Grátis',
     storeCta: 'Entrar / Registar Loja Grátis',
+    infoCenterBtn: 'Centro de Informações',
     back: 'Voltar',
     consumerPortal: 'Portal do Consumidor',
     loginTab: 'Entrar',
@@ -581,6 +594,7 @@ const INITIAL_LOGIN_COPY: Record<AppLanguage, InitialLoginCopy> = {
     storeTitle: 'Kedai',
     storeFreeBadge: '100% Percuma',
     storeCta: 'Log Masuk / Daftar Kedai Percuma',
+    infoCenterBtn: 'Pusat Informasi',
     back: 'Kembali',
     consumerPortal: 'Portal Pelanggan',
     loginTab: 'Log Masuk',
@@ -798,28 +812,28 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   };
 
   return (
-    <main className="relative min-h-[100dvh] w-full flex flex-col items-center justify-between px-4 pt-12 pb-10 sm:px-6 sm:pt-10 sm:pb-12 overflow-x-clip bg-gradient-to-b from-[#F8FAFC] via-[#F1F5F9] to-[#F8FAFC]">
+    <main className="relative min-h-[100dvh] w-full flex flex-col items-center justify-between px-3.5 pt-3 pb-3 sm:px-6 sm:pt-6 sm:pb-6 overflow-x-clip bg-gradient-to-b from-[#F8FAFC] via-[#F1F5F9] to-[#F8FAFC]">
       {/* Top-right Language Switcher */}
-      <div className="absolute top-3.5 right-3.5 sm:top-6 sm:right-6 z-30">
+      <div className="absolute top-3 right-3 sm:top-5 sm:right-6 z-30">
         <LanguageSwitcher />
       </div>
 
-      {/* Horizontal Duluin Brand Lockup matching mockup (6x click on icon opens Developer Login) */}
-      <header className="relative z-10 w-full max-w-2xl text-center pt-2 pb-3 sm:pb-4 animate-pastel-enter stagger-1">
-        <div className="inline-flex items-center justify-center gap-3">
+      {/* Horizontal Duluin Brand Lockup (6x click on icon opens Developer Login) */}
+      <header className="relative z-10 w-full max-w-2xl text-center pt-1 pb-1.5 sm:pb-3 animate-pastel-enter stagger-1">
+        <div className="inline-flex items-center justify-center gap-2.5">
           <button
             type="button"
             onClick={handleDuluinIconClick}
             aria-label={copy.appIconAriaLabel}
             className="group relative rounded-2xl p-0.5 transition-transform duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-300/60 cursor-pointer"
           >
-            <DuluinLogoMark className="w-12 h-12 sm:w-14 sm:h-14 drop-shadow-[0_6px_14px_rgba(220,38,38,0.25)] transition-transform duration-150 group-hover:scale-[1.04]" />
+            <DuluinLogoMark className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-[0_6px_14px_rgba(220,38,38,0.25)] transition-transform duration-150 group-hover:scale-[1.04]" />
           </button>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-[#DC2626]">
+          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#DC2626]">
             Duluin
           </h1>
         </div>
-        <p className="text-sm sm:text-base font-medium text-[#334155] mt-1.5">
+        <p className="text-xs sm:text-sm font-medium text-[#334155] mt-0.5">
           {copy.subtitle}
         </p>
       </header>
@@ -829,7 +843,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
         className={`relative z-10 w-full flex-1 flex flex-col items-center justify-center ${
           roleMode === 'home'
             ? 'max-w-3xl'
-            : roleMode === 'store' && subTab === 'register'
+            : roleMode === 'info_center' || (roleMode === 'store' && subTab === 'register')
               ? 'max-w-2xl'
               : 'max-w-[440px]'
         }`}
@@ -855,31 +869,31 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
         {roleMode === 'home' && (
           <div className="w-full flex flex-col items-center">
             {/* Supermarket 2-Queue Contrast Scene (Red Long Queue vs. Green Priority 1-Person Lane) */}
-            <div className="relative w-full max-w-2xl rounded-3xl overflow-hidden border border-slate-200/70 shadow-[0_12px_36px_rgba(15,23,42,0.06)] bg-white">
-              <div className="aspect-[16/9] sm:aspect-[2/1] w-full">
+            <div className="relative w-full max-w-2xl rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-200/70 shadow-[0_10px_28px_rgba(15,23,42,0.06)] bg-white">
+              <div className="h-[145px] sm:h-[210px] w-full">
                 <SupermarketQueueIllustration className="w-full h-full object-cover" />
               </div>
-              <div className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-white/55 to-transparent" />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white/75 to-transparent" />
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-6 bg-gradient-to-b from-white/55 to-transparent" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-white/75 to-transparent" />
             </div>
 
-            {/* Two Clean Choice Cards Overlapping Slightly Below Illustration (Matching Mockup) */}
-            <section className="relative z-10 w-full max-w-md sm:max-w-2xl -mt-5 sm:-mt-7 px-1 sm:px-3 grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 animate-pastel-enter stagger-2">
+            {/* Two Clean Choice Cards Overlapping Slightly Below Illustration */}
+            <section className="relative z-10 w-full max-w-md sm:max-w-2xl -mt-4 sm:-mt-6 px-0.5 sm:px-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5 animate-pastel-enter stagger-2">
               {/* Card 1: Konsumen */}
               <button
                 type="button"
                 onClick={() => switchRoleMode('consumer')}
-                className="group text-left bg-white/98 hover:bg-white rounded-3xl border border-slate-200/90 hover:border-blue-300 p-4 sm:p-5 shadow-[0_16px_38px_rgba(15,23,42,0.09)] transition-all cursor-pointer btn-pastel-spring"
+                className="group text-left bg-white/98 hover:bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 hover:border-blue-300 p-3.5 sm:p-4 shadow-[0_12px_30px_rgba(15,23,42,0.08)] transition-all cursor-pointer btn-pastel-spring"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shadow-[0_6px_14px_rgba(37,99,235,0.28)] shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shadow-[0_6px_14px_rgba(37,99,235,0.28)] shrink-0">
                     <ShoppingCart className="w-5 h-5" />
                   </div>
-                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0F172A] tracking-tight">
+                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">
                     {copy.consumerTitle}
                   </h2>
                 </div>
-                <div className="mt-3.5 px-3.5 py-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 group-hover:bg-blue-50/60 group-hover:border-blue-200 flex items-center justify-between gap-2 transition-colors">
+                <div className="mt-2.5 px-3 py-2 rounded-xl border border-slate-200/90 bg-slate-50/70 group-hover:bg-blue-50/60 group-hover:border-blue-200 flex items-center justify-between gap-2 transition-colors">
                   <span className="text-xs sm:text-sm font-bold text-[#0F172A]">
                     {copy.consumerCta}
                   </span>
@@ -891,22 +905,22 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
               <button
                 type="button"
                 onClick={() => switchRoleMode('store')}
-                className="group text-left bg-white/98 hover:bg-white rounded-3xl border border-slate-200/90 hover:border-emerald-300 p-4 sm:p-5 shadow-[0_16px_38px_rgba(15,23,42,0.09)] transition-all cursor-pointer btn-pastel-spring"
+                className="group text-left bg-white/98 hover:bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 hover:border-emerald-300 p-3.5 sm:p-4 shadow-[0_12px_30px_rgba(15,23,42,0.08)] transition-all cursor-pointer btn-pastel-spring"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#10B981] to-[#059669] text-white flex items-center justify-center shadow-[0_6px_14px_rgba(16,185,129,0.28)] shrink-0">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#10B981] to-[#059669] text-white flex items-center justify-center shadow-[0_6px_14px_rgba(16,185,129,0.28)] shrink-0">
                       <Store className="w-5 h-5" />
                     </div>
-                    <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0F172A] tracking-tight">
+                    <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">
                       {copy.storeTitle}
                     </h2>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold shrink-0">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold shrink-0">
                     {copy.storeFreeBadge}
                   </span>
                 </div>
-                <div className="mt-3.5 px-3.5 py-2.5 rounded-xl border border-slate-200/90 bg-slate-50/70 group-hover:bg-emerald-50/60 group-hover:border-emerald-200 flex items-center justify-between gap-2 transition-colors">
+                <div className="mt-2.5 px-3 py-2 rounded-xl border border-slate-200/90 bg-slate-50/70 group-hover:bg-emerald-50/60 group-hover:border-emerald-200 flex items-center justify-between gap-2 transition-colors">
                   <span className="text-xs sm:text-sm font-bold text-[#0F172A]">
                     {copy.storeCta}
                   </span>
@@ -1358,10 +1372,27 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
             </form>
           </section>
         )}
+        {/* PUSAT INFORMASI VIEW */}
+        {roleMode === 'info_center' && (
+          <AppInfoCenterView onBack={() => switchRoleMode('home')} />
+        )}
       </div>
 
-      {/* Subtle spacing footer cushion */}
-      <div className="h-2 shrink-0" />
+      {/* Bottom-right Pusat Informasi entry on Beranda Awal */}
+      {roleMode === 'home' ? (
+        <footer className="relative z-20 w-full flex items-center justify-end pt-2.5">
+          <button
+            type="button"
+            onClick={() => switchRoleMode('info_center')}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white/95 hover:bg-sky-50 border border-slate-200/90 hover:border-sky-300 text-[#0F172A] hover:text-[#0369A1] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-[0_6px_18px_rgba(15,23,42,0.08)] transition-all cursor-pointer whitespace-nowrap"
+          >
+            <Info className="w-4 h-4 text-[#0284C7] shrink-0" />
+            <span>{copy.infoCenterBtn}</span>
+          </button>
+        </footer>
+      ) : (
+        <div className="h-1 shrink-0" />
+      )}
     </main>
   );
 };

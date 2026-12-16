@@ -3,7 +3,10 @@ import {
   AlertTriangle,
   ArrowLeft,
   Banknote,
+  BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CreditCard,
   Download,
@@ -22,6 +25,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Store,
   Tag,
@@ -86,6 +90,7 @@ import type {
 import { useI18n } from '../i18n/I18nContext';
 import { DEVELOPER_PORTAL_COPY } from '../i18n/dictionaries/developerPortal';
 import { localizeBusinessCategoryName } from '../i18n/businessCategories';
+import { DeveloperAppInfoManager } from './DeveloperAppInfoManager';
 import { DuluinLogoMark } from './MockupIcons';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { StoreRegistrationForm } from './StoreRegistrationForm';
@@ -146,6 +151,14 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [showRegisterForm, setShowRegisterForm] = useState(false);
+  const [devFilterModalOpen, setDevFilterModalOpen] = useState(false);
+  const [devStorePage, setDevStorePage] = useState(1);
+  const [billingSubTab, setBillingSubTab] = useState<'rekap' | 'tarif'>('rekap');
+  const [billingFilterModalOpen, setBillingFilterModalOpen] = useState(false);
+  const [billingPage, setBillingPage] = useState(1);
+  const [categoryPage, setCategoryPage] = useState(1);
+  const [systemSubTab, setSystemSubTab] = useState<'tools' | 'delete'>('tools');
+  const [deletePage, setDeletePage] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterProvince, setFilterProvince] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
@@ -525,6 +538,18 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       return true;
     });
   }, [stores, searchQuery, filterProvince, filterCategory, filterCity]);
+
+  useEffect(() => {
+    setDevStorePage(1);
+  }, [searchQuery, filterProvince, filterCategory, filterCity]);
+
+  useEffect(() => {
+    setBillingPage(1);
+  }, [billingSearch, billingCategory, billingProvince, billingCity, billingStatusFilter]);
+
+  useEffect(() => {
+    setDeletePage(1);
+  }, [deleteSearch]);
 
   const deleteFilteredStores = useMemo(() => {
     const q = deleteSearch.trim().toLowerCase();
@@ -1133,96 +1158,138 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const activeCount = stores.filter((s) => s.isActive).length;
   const totalProducts = stores.reduce((sum, s) => sum + (s.productCount || 0), 0);
 
+  const DEV_STORES_PER_PAGE = 3;
+  const devStoreTotalPages = Math.max(1, Math.ceil(filteredStores.length / DEV_STORES_PER_PAGE));
+  const safeDevStorePage = Math.min(devStorePage, devStoreTotalPages);
+  const paginatedStores = filteredStores.slice(
+    (safeDevStorePage - 1) * DEV_STORES_PER_PAGE,
+    safeDevStorePage * DEV_STORES_PER_PAGE
+  );
+  const activeStoreFilterCount = [filterProvince, filterCity, filterCategory].filter(Boolean).length;
+
+  const BILLING_PER_PAGE = 2;
+  const billingTotalPages = Math.max(1, Math.ceil(filteredBillingGroups.length / BILLING_PER_PAGE));
+  const safeBillingPage = Math.min(billingPage, billingTotalPages);
+  const paginatedBillingGroups = filteredBillingGroups.slice(
+    (safeBillingPage - 1) * BILLING_PER_PAGE,
+    safeBillingPage * BILLING_PER_PAGE
+  );
+  const activeBillingFilterCount = [
+    billingCategory,
+    billingProvince,
+    billingCity,
+    billingStatusFilter !== 'all' ? billingStatusFilter : '',
+  ].filter(Boolean).length;
+
+  const CATEGORIES_PER_PAGE = 6;
+  const catTotalPages = Math.max(1, Math.ceil(businessCategories.length / CATEGORIES_PER_PAGE));
+  const safeCatPage = Math.min(categoryPage, catTotalPages);
+  const paginatedCategories = businessCategories.slice(
+    (safeCatPage - 1) * CATEGORIES_PER_PAGE,
+    safeCatPage * CATEGORIES_PER_PAGE
+  );
+
+  const DELETE_PER_PAGE = 4;
+  const deleteTotalPages = Math.max(1, Math.ceil(deleteFilteredStores.length / DELETE_PER_PAGE));
+  const safeDeletePage = Math.min(deletePage, deleteTotalPages);
+  const paginatedDeleteStores = deleteFilteredStores.slice(
+    (safeDeletePage - 1) * DELETE_PER_PAGE,
+    safeDeletePage * DELETE_PER_PAGE
+  );
+
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-28 sm:pb-32 space-y-5 overflow-x-clip">
-      <section className="rounded-3xl bg-white/95 border border-sky-200 p-4 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <DuluinLogoMark className="w-12 h-12 shrink-0" />
-          <div>
-            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B]">
-              {copy.portalTitle}
-            </h1>
-            <p className="text-xs text-[#475569]">
-              {lastActivity?.lastActivityText ? tr(lastActivity.lastActivityText) : copy.defaultActivity}
-            </p>
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-4 pb-6 sm:pb-10 space-y-2.5 sm:space-y-3.5 overflow-x-clip">
+      <section className="rounded-2xl bg-white/95 border border-sky-200 p-3 sm:p-4 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <DuluinLogoMark className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+            <div className="min-w-0">
+              <h1 className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B] truncate">
+                {copy.portalTitle}
+              </h1>
+              <p className="text-[11px] text-[#475569] truncate">
+                {lastActivity?.lastActivityText ? tr(lastActivity.lastActivityText) : copy.defaultActivity}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => devToken && syncDevPortal(devToken)}
+              disabled={loadingStores}
+              aria-label={copy.syncBtn}
+              className="min-h-[34px] px-2.5 sm:px-3.5 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[11px] sm:text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingStores ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{copy.syncBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void unsubscribeCurrentPushDevice();
+                clearDevSession();
+                setDevToken(null);
+                if (onLogoutDeveloper) {
+                  onLogoutDeveloper();
+                } else {
+                  onBackHome();
+                }
+              }}
+              className="min-h-[34px] px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{copy.logoutBtn}</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => devToken && syncDevPortal(devToken)}
-            disabled={loadingStores}
-            className="min-h-[40px] px-3.5 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingStores ? 'animate-spin' : ''}`} />
-            <span>{copy.syncBtn}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              void unsubscribeCurrentPushDevice();
-              clearDevSession();
-              setDevToken(null);
-              if (onLogoutDeveloper) {
-                onLogoutDeveloper();
-              } else {
-                onBackHome();
-              }
-            }}
-            className="min-h-[40px] px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{copy.logoutBtn}</span>
-          </button>
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-sky-100">
+          <div className="rounded-xl bg-[#F8FAFC] border border-sky-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+            <span className="text-[10px] sm:text-xs font-semibold text-[#475569] truncate">{copy.kpiTotalStores}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#1E293B] tabular-nums">{stores.length}</span>
+          </div>
+          <div className="rounded-xl bg-[#ECFDF5] border border-emerald-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+            <span className="text-[10px] sm:text-xs font-semibold text-emerald-800 truncate">{copy.kpiActiveStores}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#059669] tabular-nums">{activeCount}</span>
+          </div>
+          <div className="rounded-xl bg-[#F0F9FF] border border-sky-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+            <span className="text-[10px] sm:text-xs font-semibold text-[#0369A1] truncate">{copy.kpiTotalSkus}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#0284C7] tabular-nums">{totalProducts}</span>
+          </div>
         </div>
       </section>
 
       <NotificationPermissionBanner role="developer" token={devToken} compact />
 
-      <section className="grid grid-cols-3 gap-3">
-        <div className="rounded-2xl bg-white border border-sky-200 p-4 shadow-xs">
-          <p className="text-xs font-semibold text-[#475569]">{copy.kpiTotalStores}</p>
-          <p className="font-display text-2xl font-black text-[#1E293B] mt-1">{stores.length}</p>
-        </div>
-        <div className="rounded-2xl bg-white border border-emerald-200 p-4 shadow-xs">
-          <p className="text-xs font-semibold text-[#475569]">{copy.kpiActiveStores}</p>
-          <p className="font-display text-2xl font-black text-[#059669] mt-1">{activeCount}</p>
-        </div>
-        <div className="rounded-2xl bg-white border border-sky-200 p-4 shadow-xs">
-          <p className="text-xs font-semibold text-[#475569]">{copy.kpiTotalSkus}</p>
-          <p className="font-display text-2xl font-black text-[#0284C7] mt-1">{totalProducts}</p>
-        </div>
-      </section>
-
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+      <section className="flex overflow-x-auto gap-1.5 pb-0.5 lg:grid lg:grid-cols-6">
         <button
           type="button"
           onClick={() => setActiveTab('pelanggan')}
-          className={`min-h-[48px] px-4 py-2.5 rounded-2xl border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTab === 'pelanggan'
               ? 'bg-[#E0F2FE] border-sky-400 text-[#0369A1] shadow-xs'
               : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
           }`}
         >
-          <Store className="w-4 h-4 shrink-0" />
+          <Store className="w-3.5 h-3.5 shrink-0" />
           <span>{copy.tabs.pelanggan}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('tagihan')}
-          className={`min-h-[48px] px-4 py-2.5 rounded-2xl border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTab === 'tagihan'
               ? 'bg-[#FFFDF5] border-amber-400 text-[#92400E] shadow-xs'
               : 'bg-white border-sky-200 text-[#1E293B] hover:bg-amber-50/50'
           }`}
         >
-          <Wallet className="w-4 h-4 shrink-0" />
+          <Wallet className="w-3.5 h-3.5 shrink-0" />
           <span>{copy.tabs.tagihan}</span>
           {billingAttentionCount > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none">
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none">
               {billingAttentionCount}
             </span>
           )}
@@ -1231,46 +1298,59 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('kategori')}
-          className={`min-h-[48px] px-4 py-2.5 rounded-2xl border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTab === 'kategori'
               ? 'bg-[#ECFDF5] border-emerald-400 text-[#047857] shadow-xs'
               : 'bg-white border-sky-200 text-[#1E293B] hover:bg-emerald-50/50'
           }`}
         >
-          <Tag className="w-4 h-4 shrink-0" />
+          <Tag className="w-3.5 h-3.5 shrink-0" />
           <span>{copy.tabs.kategori}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('iklan')}
-          className={`min-h-[48px] px-4 py-2.5 rounded-2xl border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTab === 'iklan'
               ? 'bg-[#FFFBEB] border-amber-400 text-[#92400E] shadow-xs'
               : 'bg-white border-sky-200 text-[#1E293B] hover:bg-amber-50/50'
           }`}
         >
-          <Film className="w-4 h-4 shrink-0" />
+          <Film className="w-3.5 h-3.5 shrink-0" />
           <span>{copy.tabs.iklan}</span>
         </button>
 
         <button
           type="button"
+          onClick={() => setActiveTab('info')}
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+            activeTab === 'info'
+              ? 'bg-[#EEF2FF] border-indigo-400 text-indigo-800 shadow-xs'
+              : 'bg-white border-sky-200 text-[#1E293B] hover:bg-indigo-50/60'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>{copy.tabs.info}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('hapus')}
-          className={`min-h-[48px] px-4 py-2.5 rounded-2xl border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap min-h-[38px] px-3 py-1.5 rounded-xl border font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTab === 'hapus'
               ? 'bg-[#F0F9FF] border-sky-400 text-[#0369A1] shadow-xs'
               : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
           }`}
         >
-          <HardDrive className="w-4 h-4 shrink-0" />
+          <HardDrive className="w-3.5 h-3.5 shrink-0" />
           <span>{copy.tabs.hapus}</span>
         </button>
       </section>
 
       {notice && (
         <div
-          className={`p-3.5 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
+          className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
             notice.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
@@ -1280,37 +1360,213 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="p-1 rounded-full hover:bg-white/70 cursor-pointer"
+            className="p-1 rounded-full hover:bg-white/70 cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
       {activeTab === 'pelanggan' && (
-        <section className="space-y-4">
-          <div className="rounded-3xl bg-white border border-sky-200 p-4 sm:p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                  {copy.registeredStoresTitle(filteredStores.length)}
-                </h2>
-                <p className="text-xs text-[#64748B]">
-                  {copy.registeredStoresDesc}
-                </p>
-              </div>
+        <section className="space-y-2.5">
+          <div className="rounded-2xl bg-white border border-sky-200 p-3 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] truncate">
+                {copy.registeredStoresTitle(filteredStores.length)}
+              </h2>
               <button
                 type="button"
-                onClick={() => setShowRegisterForm((v) => !v)}
-                className="btn-pastel-spring min-h-[42px] px-4 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={() => setShowRegisterForm(true)}
+                className="btn-pastel-spring shrink-0 min-h-[34px] px-3 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
               >
-                {showRegisterForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                <span>{showRegisterForm ? copy.closeFormBtn : copy.registerNewStoreBtn}</span>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{copy.registerNewStoreBtn}</span>
               </button>
             </div>
 
-            {showRegisterForm && (
-              <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-4">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={copy.searchStoresPlaceholder}
+                  className="w-full min-h-[36px] pl-8 pr-3 py-1.5 rounded-xl border border-sky-200 text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setDevFilterModalOpen(true)}
+                className={`shrink-0 min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                  activeStoreFilterCount > 0
+                    ? 'bg-[#E0F2FE] border-sky-400 text-[#0369A1]'
+                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filter</span>
+                {activeStoreFilterCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px] font-extrabold leading-none">
+                    {activeStoreFilterCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {filteredStores.length === 0 ? (
+            <div className="rounded-2xl bg-white border border-sky-200 p-6 text-center text-xs sm:text-sm text-[#64748B]">
+              {copy.noStoresMatch}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {paginatedStores.map((store) => (
+                  <article
+                    key={store.id}
+                    className="rounded-2xl bg-white border border-sky-200 p-3 shadow-xs space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold">
+                            {copy.idBadge(store.id)}
+                          </span>
+                          <h3 className="font-display text-sm font-extrabold text-[#1E293B] truncate">
+                            {store.name}
+                          </h3>
+                          {store.isBranch && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              {copy.branchBadge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#475569] truncate">
+                          <strong>
+                            {store.businessCategory
+                              ? localizeBusinessCategoryName(store.businessCategory, language)
+                              : '-'}
+                          </strong>{' '}
+                          · {copy.productsLabel} <strong>{store.productCount || 0}</strong>
+                          {(store.city || store.province) && (
+                            <> · {[store.city, store.province].filter(Boolean).join(', ')}</>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-[#64748B] truncate">
+                          {copy.ownerShort} <strong>{store.ownerName || '-'}</strong> ·{' '}
+                          <span className="font-mono">{store.userId}</span>
+                        </p>
+                      </div>
+
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                          store.isActive
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {store.isActive ? copy.statusActive : copy.statusInactive}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-sky-100">
+                      <button
+                        type="button"
+                        disabled={togglingStoreId === store.id}
+                        onClick={() => handleToggleStoreActive(store)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                          store.isActive
+                            ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                            : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        }`}
+                      >
+                        {store.isActive ? (
+                          <>
+                            <PauseCircle className="w-3.5 h-3.5" />
+                            <span>{copy.deactivateBtn}</span>
+                          </>
+                        ) : (
+                          <>
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span>{copy.activateBtn}</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditStore(store)}
+                        className="min-h-[32px] px-2.5 py-1 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>{copy.editBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(store)}
+                        className="min-h-[32px] px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{copy.deleteBtn}</span>
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {devStoreTotalPages > 1 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-white border border-sky-200 px-3 py-1.5">
+                  <button
+                    type="button"
+                    disabled={safeDevStorePage <= 1}
+                    onClick={() => setDevStorePage((p) => Math.max(1, p - 1))}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Sebelumnya</span>
+                  </button>
+                  <span className="text-xs font-bold text-[#475569] tabular-nums">
+                    Hal {safeDevStorePage} / {devStoreTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeDevStorePage >= devStoreTotalPages}
+                    onClick={() => setDevStorePage((p) => Math.min(devStoreTotalPages, p + 1))}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <span>Berikutnya</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {showRegisterForm && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+              role="dialog"
+              aria-modal="true"
+              onClick={() => setShowRegisterForm(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-3xl max-w-lg w-full max-h-[88dvh] overflow-y-auto border border-sky-200 p-4 sm:p-5 shadow-2xl space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-100">
+                  <h3 className="font-display text-base font-extrabold text-[#1E293B]">
+                    {copy.registerNewStoreBtn}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowRegisterForm(false)}
+                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
                 <StoreRegistrationForm
                   isOnline={isOnline}
                   onSuccess={async (store) => {
@@ -1322,665 +1578,648 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
                   onCancel={() => setShowRegisterForm(false)}
                 />
               </div>
-            )}
+            </div>
+          )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={copy.searchStoresPlaceholder}
-                  className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-sky-200 text-xs sm:text-sm"
-                />
+          {devFilterModalOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+              role="dialog"
+              aria-modal="true"
+              onClick={() => setDevFilterModalOpen(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-3xl max-w-md w-full border border-sky-200 p-4 sm:p-5 shadow-2xl space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                    Filter Daftar Toko
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setDevFilterModalOpen(false)}
+                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="space-y-2.5">
+                  <select
+                    value={filterProvince}
+                    onChange={(e) => setFilterProvince(e.target.value)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                  >
+                    <option value="">{copy.allProvinces}</option>
+                    {INDONESIA_PROVINCES.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {prov}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={filterCity}
+                    onChange={(e) => setFilterCity(e.target.value)}
+                    placeholder={copy.filterCityPlaceholder}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 text-xs sm:text-sm"
+                  />
+                  <select
+                    value={filterCategory}
+                    onChange={(e) => setFilterCategory(e.target.value)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                  >
+                    <option value="">{copy.allCategories}</option>
+                    {businessCategories.map((cat) => (
+                      <option key={cat.id} value={cat.name}>
+                        {localizeBusinessCategoryName(cat.name, language)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterProvince('');
+                      setFilterCity('');
+                      setFilterCategory('');
+                    }}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDevFilterModalOpen(false)}
+                    className="min-h-[38px] px-5 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Terapkan
+                  </button>
+                </div>
               </div>
-
-              <select
-                value={filterProvince}
-                onChange={(e) => setFilterProvince(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="">{copy.allProvinces}</option>
-                {INDONESIA_PROVINCES.map((prov) => (
-                  <option key={prov} value={prov}>
-                    {prov}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                type="text"
-                value={filterCity}
-                onChange={(e) => setFilterCity(e.target.value)}
-                placeholder={copy.filterCityPlaceholder}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 text-xs sm:text-sm"
-              />
-
-              <select
-                value={filterCategory}
-                onChange={(e) => setFilterCategory(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="">{copy.allCategories}</option>
-                {businessCategories.map((cat) => (
-                  <option key={cat.id} value={cat.name}>
-                    {localizeBusinessCategoryName(cat.name, language)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {filteredStores.length === 0 ? (
-            <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center text-sm text-[#64748B]">
-              {copy.noStoresMatch}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {filteredStores.map((store) => (
-                <article
-                  key={store.id}
-                  className="rounded-2xl bg-white border border-sky-200 p-4 shadow-xs space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-mono text-[11px] font-bold">
-                          {copy.idBadge(store.id)}
-                        </span>
-                        <h3 className="font-display text-base font-extrabold text-[#1E293B]">
-                          {store.name}
-                        </h3>
-                        {store.isBranch && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                            {copy.branchBadge}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-[#475569]">
-                        {copy.categoryLabel}{' '}
-                        <strong>
-                          {store.businessCategory
-                            ? localizeBusinessCategoryName(store.businessCategory, language)
-                            : '-'}
-                        </strong>{' '}
-                        · {copy.productsLabel} <strong>{store.productCount || 0}</strong>
-                      </p>
-                      {(store.city || store.province) && (
-                        <p className="text-xs text-[#475569] inline-flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
-                          <span>{[store.city, store.province].filter(Boolean).join(', ')}</span>
-                        </p>
-                      )}
-                      <p className="text-[11px] text-[#475569]">
-                        {copy.ownerShort} <strong>{store.ownerName || '-'}</strong> · {copy.cashierShort}{' '}
-                        <span className="font-mono">{store.userId}</span> · {copy.ownerIdShort}{' '}
-                        <span className="font-mono">{store.ownerUserId || store.userId}</span>
-                      </p>
-                    </div>
-
-                    <span
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 ${
-                        store.isActive
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-rose-100 text-rose-800'
-                      }`}
-                    >
-                      {store.isActive ? copy.statusActive : copy.statusInactive}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-sky-100">
-                    <button
-                      type="button"
-                      disabled={togglingStoreId === store.id}
-                      onClick={() => handleToggleStoreActive(store)}
-                      className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                        store.isActive
-                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
-                      }`}
-                    >
-                      {store.isActive ? (
-                        <>
-                          <PauseCircle className="w-3.5 h-3.5" />
-                          <span>{copy.deactivateBtn}</span>
-                        </>
-                      ) : (
-                        <>
-                          <PlayCircle className="w-3.5 h-3.5" />
-                          <span>{copy.activateBtn}</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openEditStore(store)}
-                      className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>{copy.editBtn}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(store)}
-                      className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{copy.deleteBtn}</span>
-                    </button>
-                  </div>
-                </article>
-              ))}
             </div>
           )}
         </section>
       )}
 
       {activeTab === 'tagihan' && (
-        <section className="space-y-5">
-          {/* 1. Konfigurasi Tarif Default Biaya Layanan Aplikasi */}
-          <form
-            onSubmit={handleSaveServiceFeeConfig}
-            className="rounded-3xl bg-white border border-sky-200 p-5 shadow-xs space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <span className="w-10 h-10 rounded-2xl bg-[#FFFDF5] border border-amber-200 text-[#92400E] flex items-center justify-center shrink-0">
-                  <Wallet className="w-5 h-5" />
+        <section className="space-y-2.5">
+          {/* Sub-tab switch: Rekap Tagihan vs Tarif Layanan */}
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-white border border-sky-200 p-1.5 shadow-xs">
+            <div className="grid grid-cols-2 gap-1.5 flex-1">
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('rekap')}
+                className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                  billingSubTab === 'rekap'
+                    ? 'bg-[#FFFDF5] border border-amber-300 text-[#92400E]'
+                    : 'text-[#475569] hover:bg-slate-50'
+                }`}
+              >
+                Rekap Tagihan ({filteredBillingGroups.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('tarif')}
+                className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                  billingSubTab === 'tarif'
+                    ? 'bg-[#E0F2FE] border border-sky-300 text-[#0369A1]'
+                    : 'text-[#475569] hover:bg-slate-50'
+                }`}
+              >
+                Tarif Layanan
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={loadingBilling}
+              onClick={() => void refreshDevBillingRecap()}
+              aria-label={copy.refreshRecapBtn}
+              className="shrink-0 min-h-[34px] px-2.5 py-1.5 rounded-xl bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingBilling ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{copy.refreshRecapBtn}</span>
+            </button>
+          </div>
+
+          {billingSubTab === 'tarif' && (
+            <form
+              onSubmit={handleSaveServiceFeeConfig}
+              className="rounded-2xl bg-white border border-sky-200 p-3.5 sm:p-5 shadow-xs space-y-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-[#FFFDF5] border border-amber-200 text-[#92400E] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
                 </span>
                 <div>
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
                     {copy.feeConfigTitle}
                   </h2>
-                  <p className="text-xs text-[#475569]">
+                  <p className="text-[11px] text-[#475569]">
                     {copy.feeConfigDesc}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={loadingBilling}
-                onClick={() => void refreshDevBillingRecap()}
-                className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingBilling ? 'animate-spin' : ''}`} />
-                <span>{copy.refreshRecapBtn}</span>
-              </button>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  {copy.totalFeeLabel}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  value={feeTotalInput}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFeeTotalInput(val);
-                    const totalNum = Math.max(0, Math.round(Number(val) || 0));
-                    const devNum = Math.max(0, Math.round(Number(feeDevShareInput) || 0));
-                    if (totalNum >= devNum) {
-                      setFeeStoreShareInput(String(totalNum - devNum));
-                    }
-                  }}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm font-mono font-bold text-[#1E293B]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#92400E] mb-1">
-                  {copy.devShareLabel}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  value={feeDevShareInput}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFeeDevShareInput(val);
-                    const totalNum = Math.max(0, Math.round(Number(feeTotalInput) || 0));
-                    const devNum = Math.max(0, Math.round(Number(val) || 0));
-                    if (totalNum >= devNum) {
-                      setFeeStoreShareInput(String(totalNum - devNum));
-                    }
-                  }}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-amber-200 bg-[#FFFDF5] text-sm font-mono font-bold text-[#92400E]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-emerald-800 mb-1">
-                  {copy.storeShareLabel}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  value={feeStoreShareInput}
-                  onChange={(e) => setFeeStoreShareInput(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-200 bg-[#ECFDF5] text-sm font-mono font-bold text-emerald-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  {copy.maxLateDaysLabel}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  required
-                  value={feeMaxDaysInput}
-                  onChange={(e) => setFeeMaxDaysInput(e.target.value)}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 text-sm font-mono font-bold text-[#1E293B]"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-xs text-[#475569]">
-                {copy.currentRateSummary(
-                  formatRupiah(feeConfig.totalFee),
-                  formatRupiah(feeConfig.developerShare),
-                  formatRupiah(feeConfig.storeShare),
-                  feeConfig.maxLateDays
-                )}
-              </p>
-              <button
-                type="submit"
-                disabled={savingFeeConfig}
-                className="btn-pastel-spring min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {savingFeeConfig && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{copy.saveRateBtn}</span>
-              </button>
-            </div>
-          </form>
-
-          {/* 2. Filter Multi-Dimensi Rekap Tagihan Toko */}
-          <div className="rounded-3xl bg-white border border-sky-200 p-4 sm:p-5 shadow-xs space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={billingSearch}
-                  onChange={(e) => setBillingSearch(e.target.value)}
-                  placeholder={copy.billingSearchPlaceholder}
-                  className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-sky-200 text-xs sm:text-sm"
-                />
-              </div>
-
-              <select
-                value={billingCategory}
-                onChange={(e) => setBillingCategory(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="">{copy.allCategories}</option>
-                {businessCategories.map((cat) => (
-                  <option key={cat.id} value={cat.name}>
-                    {localizeBusinessCategoryName(cat.name, language)}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={billingProvince}
-                onChange={(e) => {
-                  setBillingProvince(e.target.value);
-                  setBillingCity('');
-                }}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="">{copy.allProvinces}</option>
-                {INDONESIA_PROVINCES.map((prov) => (
-                  <option key={prov} value={prov}>
-                    {prov}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={billingCity}
-                onChange={(e) => setBillingCity(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="">{copy.allCities}</option>
-                {billingAvailableCities.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={billingStatusFilter}
-                onChange={(e) =>
-                  setBillingStatusFilter(
-                    e.target.value as
-                      | 'all'
-                      | 'overdue'
-                      | 'warning'
-                      | 'pending_verification'
-                      | 'unpaid'
-                      | 'paid'
-                  )
-                }
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
-              >
-                <option value="all">{copy.allBillingStatus}</option>
-                <option value="overdue">{copy.filterOverdue}</option>
-                <option value="warning">{copy.filterWarning}</option>
-                <option value="pending_verification">{copy.filterPendingVerif}</option>
-                <option value="unpaid">{copy.filterUnpaid}</option>
-                <option value="paid">{copy.filterPaid}</option>
-              </select>
-            </div>
-
-            {/* 3. Kartu Ringkasan Agregat Sesuai Filter */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="rounded-2xl bg-[#F8FAFC] border border-sky-200 p-3.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
-                  <span>{copy.kpiTxTitle}</span>
-                  <Receipt className="w-4 h-4 text-[#0284C7]" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#1E293B] mb-1">
+                    {copy.totalFeeLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={feeTotalInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFeeTotalInput(val);
+                      const totalNum = Math.max(0, Math.round(Number(val) || 0));
+                      const devNum = Math.max(0, Math.round(Number(feeDevShareInput) || 0));
+                      if (totalNum >= devNum) {
+                        setFeeStoreShareInput(String(totalNum - devNum));
+                      }
+                    }}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-sky-200 text-xs sm:text-sm font-mono font-bold text-[#1E293B]"
+                  />
                 </div>
-                <p className="font-mono text-2xl font-extrabold text-[#1E293B] tabular-nums">
-                  {billingAggregateKpis.totalTransactions}
-                </p>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#92400E] mb-1">
+                    {copy.devShareLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={feeDevShareInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFeeDevShareInput(val);
+                      const totalNum = Math.max(0, Math.round(Number(feeTotalInput) || 0));
+                      const devNum = Math.max(0, Math.round(Number(val) || 0));
+                      if (totalNum >= devNum) {
+                        setFeeStoreShareInput(String(totalNum - devNum));
+                      }
+                    }}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-[#FFFDF5] text-xs sm:text-sm font-mono font-bold text-[#92400E]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-emerald-800 mb-1">
+                    {copy.storeShareLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={feeStoreShareInput}
+                    onChange={(e) => setFeeStoreShareInput(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5] text-xs sm:text-sm font-mono font-bold text-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#1E293B] mb-1">
+                    {copy.maxLateDaysLabel}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    required
+                    value={feeMaxDaysInput}
+                    onChange={(e) => setFeeMaxDaysInput(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-sky-200 text-xs sm:text-sm font-mono font-bold text-[#1E293B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <p className="text-[11px] text-[#475569]">
-                  {copy.txBreakdown(
-                    billingAggregateKpis.cashCount,
-                    billingAggregateKpis.bankCount,
-                    billingAggregateKpis.ewalletCount
+                  {copy.currentRateSummary(
+                    formatRupiah(feeConfig.totalFee),
+                    formatRupiah(feeConfig.developerShare),
+                    formatRupiah(feeConfig.storeShare),
+                    feeConfig.maxLateDays
                   )}
                 </p>
+                <button
+                  type="submit"
+                  disabled={savingFeeConfig}
+                  className="btn-pastel-spring min-h-[38px] px-4 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingFeeConfig && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{copy.saveRateBtn}</span>
+                </button>
               </div>
+            </form>
+          )}
 
-              <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-3.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#0369A1]">
-                  <span>{copy.kpiTotalFeeTitle}</span>
-                  <CreditCard className="w-4 h-4 text-[#0284C7]" />
-                </div>
-                <p className="font-mono text-xl font-extrabold text-[#0369A1] tabular-nums">
-                  {formatRupiah(billingAggregateKpis.totalServiceFee)}
-                </p>
-                <p className="text-[11px] text-[#475569]">
-                  {copy.storeGroupsCount(filteredBillingGroups.length)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-[#FFFDF5] border border-amber-200 p-3.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#92400E]">
-                  <span>{copy.kpiDevShareTitle}</span>
-                  <Banknote className="w-4 h-4 text-amber-600" />
-                </div>
-                <p className="font-mono text-xl font-extrabold text-[#92400E] tabular-nums">
-                  {formatRupiah(billingAggregateKpis.totalDeveloperShare)}
-                </p>
-                <p className="text-[11px] text-[#78350F]">
-                  {copy.perTxSuffix(formatRupiah(feeConfig.developerShare))}
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-200 p-3.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-emerald-800">
-                  <span>{copy.kpiStoreShareTitle}</span>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                </div>
-                <p className="font-mono text-xl font-extrabold text-emerald-800 tabular-nums">
-                  {formatRupiah(billingAggregateKpis.totalStoreShare)}
-                </p>
-                <p className="text-[11px] text-emerald-700">
-                  {copy.perTxSuffix(formatRupiah(feeConfig.storeShare))}
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-3.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-rose-900">
-                  <span>{copy.kpiMonitorTitle}</span>
-                  <Clock className="w-4 h-4 text-rose-600" />
-                </div>
-                <p className="font-mono text-2xl font-extrabold text-rose-800 tabular-nums">
-                  {copy.overdueCountLabel(billingAggregateKpis.overdueCount)}
-                </p>
-                <p className="text-[11px] text-rose-800">
-                  {copy.warningPendingSub(
-                    billingAggregateKpis.warningCount,
-                    billingAggregateKpis.pendingCount
-                  )}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* 4. Daftar Rekap Tagihan Per Grup Toko (Utama + Cabang) */}
-          {filteredBillingGroups.length === 0 ? (
-            <div className="rounded-3xl bg-white border border-sky-200 p-8 text-center text-sm text-[#64748B]">
-              {copy.noBillingMatch}
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              {filteredBillingGroups.map((group) => {
-                const isBusy = settlingRootId === group.rootStoreId;
-                const progressPct = Math.min(
-                  100,
-                  Math.round((group.daysElapsed / Math.max(1, group.maxLateDays)) * 100)
-                );
-                return (
-                  <article
-                    key={group.rootStoreId}
-                    className={`rounded-3xl bg-white border p-4 sm:p-5 shadow-xs space-y-3.5 ${
-                      highlightedRootStoreId === group.rootStoreId ? 'ring-2 ring-amber-400 ' : ''
-                    }${
-                      group.dueStatus === 'overdue'
-                        ? 'border-rose-300'
-                        : group.dueStatus === 'warning'
-                          ? 'border-amber-300'
-                          : 'border-sky-200'
+          {billingSubTab === 'rekap' && (
+            <>
+              {/* Filter bar + compact KPI grid */}
+              <div className="rounded-2xl bg-white border border-sky-200 p-3 shadow-xs space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={billingSearch}
+                      onChange={(e) => setBillingSearch(e.target.value)}
+                      placeholder={copy.billingSearchPlaceholder}
+                      className="w-full min-h-[36px] pl-8 pr-3 py-1.5 rounded-xl border border-sky-200 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBillingFilterModalOpen(true)}
+                    className={`shrink-0 min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                      activeBillingFilterCount > 0
+                        ? 'bg-[#FFFDF5] border-amber-400 text-[#92400E]'
+                        : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
                     }`}
                   >
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                            {group.mainStore.name}
-                          </h3>
-                          <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-[11px] font-bold text-slate-700">
-                            {copy.locationsBadge(group.branches.length)}
-                          </span>
-                          {group.settlementStatus === 'pending_verification' && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold">
-                              {copy.badgePendingVerif}
-                            </span>
-                          )}
-                          {group.dueStatus === 'overdue' && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-extrabold">
-                              {copy.badgeOverdue(group.maxLateDays, group.daysElapsed)}
-                            </span>
-                          )}
-                          {group.dueStatus === 'warning' && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold">
-                              {copy.badgeWarning(group.daysRemaining)}
-                            </span>
-                          )}
-                          {group.totalTransactions === 0 && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
-                              {copy.badgePaid}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-[#475569]">
-                          {copy.ownerShort} <strong>{group.mainStore.ownerName || '-'}</strong> ·{' '}
-                          {group.mainStore.businessCategory
-                            ? localizeBusinessCategoryName(group.mainStore.businessCategory, language)
-                            : '-'}{' '}
-                          ·{' '}
-                          {[group.mainStore.city, group.mainStore.province].filter(Boolean).join(', ') ||
-                            '-'}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {group.totalTransactions > 0 && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleVerifyDevSettlement(group, 'mark_paid')}
-                            className="min-h-[40px] px-4 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            )}
-                            <span>{copy.confirmPaidBtn}</span>
-                          </button>
-                        )}
-                        {(group.settlement?.status === 'paid' ||
-                          group.settlement?.status === 'pending_verification') && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleVerifyDevSettlement(group, 'reopen')}
-                            className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#0369A1] text-xs font-bold cursor-pointer disabled:opacity-60"
-                          >
-                            {copy.reopenBtn}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Ringkasan Angka + Batas 30 Hari */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                      <div className="rounded-2xl bg-[#F8FAFC] border border-sky-100 p-3">
-                        <p className="text-[#64748B]">{copy.incomingTxLabel}</p>
-                        <p className="font-mono text-base font-extrabold text-[#1E293B] mt-0.5">
-                          {copy.txUnit(group.totalTransactions)}
-                        </p>
-                        <p className="text-[11px] text-[#475569]">
-                          {copy.txBreakdownShort(group.cashCount, group.bankCount, group.ewalletCount)}
-                        </p>
-                      </div>
-                      <div className="rounded-2xl bg-[#F0F9FF] border border-sky-100 p-3">
-                        <p className="text-[#0369A1]">{copy.kpiTotalFeeTitle}</p>
-                        <p className="font-mono text-base font-extrabold text-[#0369A1] mt-0.5">
-                          {formatRupiah(group.totalServiceFee)}
-                        </p>
-                      </div>
-                      <div className="rounded-2xl bg-[#FFFDF5] border border-amber-100 p-3">
-                        <p className="text-[#92400E]">{copy.kpiDevShareTitle}</p>
-                        <p className="font-mono text-base font-extrabold text-[#92400E] mt-0.5">
-                          {formatRupiah(group.totalDeveloperShare)}
-                        </p>
-                      </div>
-                      <div className="rounded-2xl bg-[#ECFDF5] border border-emerald-100 p-3">
-                        <p className="text-emerald-800">{copy.kpiStoreShareTitle}</p>
-                        <p className="font-mono text-base font-extrabold text-emerald-800 mt-0.5">
-                          {formatRupiah(group.totalStoreShare)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Progress 30 Hari */}
-                    {group.totalTransactions > 0 && (
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#475569]">
-                          <span>
-                            {copy.runningLateText(group.daysElapsed, group.maxLateDays)}
-                            {group.dueStatus === 'overdue'
-                              ? ` ${copy.lateOverSuffix(group.daysElapsed - group.maxLateDays)}`
-                              : ` ${copy.lateRemSuffix(group.daysRemaining)}`}
-                          </span>
-                          {group.oldestUnpaidAt && (
-                            <span className="font-mono">
-                              {copy.sinceDate(new Date(group.oldestUnpaidAt).toLocaleDateString(locale))}
-                            </span>
-                          )}
-                        </div>
-                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              group.dueStatus === 'overdue'
-                                ? 'bg-rose-500'
-                                : group.dueStatus === 'warning'
-                                  ? 'bg-amber-500'
-                                  : 'bg-sky-500'
-                            }`}
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-                      </div>
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Filter</span>
+                    {activeBillingFilterCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-extrabold leading-none">
+                        {activeBillingFilterCount}
+                      </span>
                     )}
+                  </button>
+                </div>
 
-                    {group.settlement?.ownerNote && (
-                      <p className="text-xs text-[#475569] bg-[#FFFDF5] border border-amber-200 rounded-xl px-3 py-2">
-                        {copy.ownerNotePrefix} <strong>{group.settlement.ownerNote}</strong>
-                      </p>
-                    )}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="rounded-xl bg-[#F8FAFC] border border-sky-100 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-[#475569]">
+                      <span className="truncate">{copy.kpiTxTitle}</span>
+                      <Receipt className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
+                    </div>
+                    <p className="font-mono text-base font-extrabold text-[#1E293B] tabular-nums">
+                      {billingAggregateKpis.totalTransactions}
+                    </p>
+                  </div>
 
-                    {/* Rincian Cabang bila lebih dari 1 lokasi */}
-                    {group.branches.length > 1 && (
-                      <div className="rounded-2xl border border-sky-100 bg-[#F8FAFC] p-3 space-y-1.5">
-                        <p className="text-[11px] font-bold text-[#475569]">
-                          {copy.branchDetailsTitle}
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                          {group.branches.map((br) => (
-                            <div
-                              key={br.storeId}
-                              className="rounded-xl bg-white border border-sky-100 px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <p className="font-bold text-[#1E293B] truncate">
-                                  {br.storeName}
-                                </p>
-                                <p className="text-[11px] text-[#64748B]">
-                                  {copy.txBreakdownShort(br.cashCount, br.bankCount, br.ewalletCount)}
-                                </p>
-                              </div>
-                              <div className="text-right font-mono shrink-0">
-                                <p className="font-bold text-[#0369A1]">
-                                  {formatRupiah(br.totalServiceFee)}
-                                </p>
-                                <p className="text-[10px] text-[#92400E]">
-                                  {copy.devShort(formatRupiah(br.totalDeveloperShare))}
-                                </p>
-                              </div>
+                  <div className="rounded-xl bg-[#FFFDF5] border border-amber-200 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-[#92400E]">
+                      <span className="truncate">{copy.kpiDevShareTitle}</span>
+                      <Banknote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    </div>
+                    <p className="font-mono text-sm font-extrabold text-[#92400E] tabular-nums truncate">
+                      {formatRupiah(billingAggregateKpis.totalDeveloperShare)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-[#ECFDF5] border border-emerald-200 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-emerald-800">
+                      <span className="truncate">{copy.kpiStoreShareTitle}</span>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    </div>
+                    <p className="font-mono text-sm font-extrabold text-emerald-800 tabular-nums truncate">
+                      {formatRupiah(billingAggregateKpis.totalStoreShare)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-rose-50/70 border border-rose-200 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-rose-900">
+                      <span className="truncate">{copy.kpiMonitorTitle}</span>
+                      <Clock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    </div>
+                    <p className="font-mono text-sm font-extrabold text-rose-800 tabular-nums truncate">
+                      {copy.overdueCountLabel(billingAggregateKpis.overdueCount)}
+                    </p>
+                  </div>
+
+                  <div className="hidden sm:block rounded-xl bg-[#F0F9FF] border border-sky-200 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-[#0369A1]">
+                      <span className="truncate">{copy.kpiTotalFeeTitle}</span>
+                      <CreditCard className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
+                    </div>
+                    <p className="font-mono text-sm font-extrabold text-[#0369A1] tabular-nums truncate">
+                      {formatRupiah(billingAggregateKpis.totalServiceFee)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {filteredBillingGroups.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-sky-200 p-6 text-center text-xs sm:text-sm text-[#64748B]">
+                  {copy.noBillingMatch}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {paginatedBillingGroups.map((group) => {
+                    const isBusy = settlingRootId === group.rootStoreId;
+                    const progressPct = Math.min(
+                      100,
+                      Math.round((group.daysElapsed / Math.max(1, group.maxLateDays)) * 100)
+                    );
+                    return (
+                      <article
+                        key={group.rootStoreId}
+                        className={`rounded-2xl bg-white border p-3 sm:p-4 shadow-xs space-y-2.5 ${
+                          highlightedRootStoreId === group.rootStoreId ? 'ring-2 ring-amber-400 ' : ''
+                        }${
+                          group.dueStatus === 'overdue'
+                            ? 'border-rose-300'
+                            : group.dueStatus === 'warning'
+                              ? 'border-amber-300'
+                              : 'border-sky-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                                {group.mainStore.name}
+                              </h3>
+                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-700">
+                                {copy.locationsBadge(group.branches.length)}
+                              </span>
+                              {group.settlementStatus === 'pending_verification' && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                                  {copy.badgePendingVerif}
+                                </span>
+                              )}
+                              {group.dueStatus === 'overdue' && (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-extrabold">
+                                  {copy.badgeOverdue(group.maxLateDays, group.daysElapsed)}
+                                </span>
+                              )}
+                              {group.dueStatus === 'warning' && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                                  {copy.badgeWarning(group.daysRemaining)}
+                                </span>
+                              )}
+                              {group.totalTransactions === 0 && (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
+                                  {copy.badgePaid}
+                                </span>
+                              )}
                             </div>
-                          ))}
+                            <p className="text-[11px] text-[#475569] truncate">
+                              {copy.ownerShort} <strong>{group.mainStore.ownerName || '-'}</strong> ·{' '}
+                              {[group.mainStore.city, group.mainStore.province].filter(Boolean).join(', ') || '-'}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {group.totalTransactions > 0 && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleVerifyDevSettlement(group, 'mark_paid')}
+                                className="min-h-[34px] px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                )}
+                                <span>{copy.confirmPaidBtn}</span>
+                              </button>
+                            )}
+                            {(group.settlement?.status === 'paid' ||
+                              group.settlement?.status === 'pending_verification') && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleVerifyDevSettlement(group, 'reopen')}
+                                className="min-h-[34px] px-3 py-1 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#0369A1] text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {copy.reopenBtn}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="rounded-xl bg-[#F8FAFC] border border-sky-100 px-2.5 py-1.5">
+                            <p className="text-[10px] text-[#64748B]">{copy.incomingTxLabel}</p>
+                            <p className="font-mono text-sm font-extrabold text-[#1E293B]">
+                              {copy.txUnit(group.totalTransactions)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-[#F0F9FF] border border-sky-100 px-2.5 py-1.5">
+                            <p className="text-[10px] text-[#0369A1]">{copy.kpiTotalFeeTitle}</p>
+                            <p className="font-mono text-sm font-extrabold text-[#0369A1]">
+                              {formatRupiah(group.totalServiceFee)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-[#FFFDF5] border border-amber-100 px-2.5 py-1.5">
+                            <p className="text-[10px] text-[#92400E]">{copy.kpiDevShareTitle}</p>
+                            <p className="font-mono text-sm font-extrabold text-[#92400E]">
+                              {formatRupiah(group.totalDeveloperShare)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl bg-[#ECFDF5] border border-emerald-100 px-2.5 py-1.5">
+                            <p className="text-[10px] text-emerald-800">{copy.kpiStoreShareTitle}</p>
+                            <p className="font-mono text-sm font-extrabold text-emerald-800">
+                              {formatRupiah(group.totalStoreShare)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {group.totalTransactions > 0 && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-[#475569]">
+                              <span>
+                                {copy.runningLateText(group.daysElapsed, group.maxLateDays)}
+                                {group.dueStatus === 'overdue'
+                                  ? ` ${copy.lateOverSuffix(group.daysElapsed - group.maxLateDays)}`
+                                  : ` ${copy.lateRemSuffix(group.daysRemaining)}`}
+                              </span>
+                              {group.oldestUnpaidAt && (
+                                <span className="font-mono">
+                                  {copy.sinceDate(new Date(group.oldestUnpaidAt).toLocaleDateString(locale))}
+                                </span>
+                              )}
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  group.dueStatus === 'overdue'
+                                    ? 'bg-rose-500'
+                                    : group.dueStatus === 'warning'
+                                      ? 'bg-amber-500'
+                                      : 'bg-sky-500'
+                                }`}
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {group.settlement?.ownerNote && (
+                          <p className="text-[11px] text-[#475569] bg-[#FFFDF5] border border-amber-200 rounded-xl px-2.5 py-1.5">
+                            {copy.ownerNotePrefix} <strong>{group.settlement.ownerNote}</strong>
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+
+                  {billingTotalPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-white border border-sky-200 px-3 py-1.5">
+                      <button
+                        type="button"
+                        disabled={safeBillingPage <= 1}
+                        onClick={() => setBillingPage((p) => Math.max(1, p - 1))}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Sebelumnya</span>
+                      </button>
+                      <span className="text-xs font-bold text-[#475569] tabular-nums">
+                        Hal {safeBillingPage} / {billingTotalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeBillingPage >= billingTotalPages}
+                        onClick={() => setBillingPage((p) => Math.min(billingTotalPages, p + 1))}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <span>Berikutnya</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {billingFilterModalOpen && (
+                <div
+                  className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+                  role="dialog"
+                  aria-modal="true"
+                  onClick={() => setBillingFilterModalOpen(false)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="bg-white rounded-3xl max-w-md w-full border border-sky-200 p-4 sm:p-5 shadow-2xl space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                        Filter Rekap Tagihan
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setBillingFilterModalOpen(false)}
+                        className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="space-y-2.5">
+                      <select
+                        value={billingCategory}
+                        onChange={(e) => setBillingCategory(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                      >
+                        <option value="">{copy.allCategories}</option>
+                        {businessCategories.map((cat) => (
+                          <option key={cat.id} value={cat.name}>
+                            {localizeBusinessCategoryName(cat.name, language)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={billingProvince}
+                        onChange={(e) => {
+                          setBillingProvince(e.target.value);
+                          setBillingCity('');
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                      >
+                        <option value="">{copy.allProvinces}</option>
+                        {INDONESIA_PROVINCES.map((prov) => (
+                          <option key={prov} value={prov}>
+                            {prov}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={billingCity}
+                        onChange={(e) => setBillingCity(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                      >
+                        <option value="">{copy.allCities}</option>
+                        {billingAvailableCities.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={billingStatusFilter}
+                        onChange={(e) =>
+                          setBillingStatusFilter(
+                            e.target.value as
+                              | 'all'
+                              | 'overdue'
+                              | 'warning'
+                              | 'pending_verification'
+                              | 'unpaid'
+                              | 'paid'
+                          )
+                        }
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs sm:text-sm"
+                      >
+                        <option value="all">{copy.allBillingStatus}</option>
+                        <option value="overdue">{copy.filterOverdue}</option>
+                        <option value="warning">{copy.filterWarning}</option>
+                        <option value="pending_verification">{copy.filterPendingVerif}</option>
+                        <option value="unpaid">{copy.filterUnpaid}</option>
+                        <option value="paid">{copy.filterPaid}</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBillingCategory('');
+                          setBillingProvince('');
+                          setBillingCity('');
+                          setBillingStatusFilter('all');
+                        }}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBillingFilterModalOpen(false)}
+                        className="min-h-[38px] px-5 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        Terapkan
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </section>
       )}
 
       {activeTab === 'kategori' && (
-        <section className="rounded-3xl bg-white border border-sky-200 p-5 shadow-xs space-y-5">
+        <section className="rounded-2xl bg-white border border-sky-200 p-3.5 sm:p-5 shadow-xs space-y-3">
           <div>
-            <h2 className="font-display text-lg font-extrabold text-[#1E293B]">
+            <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
               {copy.bizCatTitle}
             </h2>
-            <p className="text-xs text-[#475569]">
+            <p className="text-[11px] text-[#475569]">
               {copy.bizCatDesc}
             </p>
           </div>
 
-          <form onSubmit={handleCreateCategory} className="flex flex-col sm:flex-row gap-2.5">
+          <form onSubmit={handleCreateCategory} className="flex gap-2">
             <input
               type="text"
               required
@@ -1988,42 +2227,68 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               value={newCategoryName}
               onChange={(e) => setNewCategoryName(e.target.value)}
               placeholder={copy.newCatPlaceholder}
-              className="flex-1 min-h-[44px] px-4 py-2 rounded-2xl border border-sky-200 text-sm"
+              className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 rounded-xl border border-sky-200 text-xs sm:text-sm"
             />
             <button
               type="submit"
               disabled={addingCategory}
-              className="btn-pastel-spring min-h-[44px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="btn-pastel-spring shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#BAE6FD] to-[#A7F3D0] border border-sky-300 text-[#1E293B] font-extrabold text-xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              {addingCategory ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+              {addingCategory ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
               <span>{copy.addCatBtn}</span>
             </button>
           </form>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {businessCategories.map((cat) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {paginatedCategories.map((cat) => (
               <div
                 key={cat.id}
-                className="rounded-2xl bg-[#F8FAFC] border border-sky-100 px-4 py-3 flex items-center justify-between gap-3"
+                className="rounded-xl bg-[#F8FAFC] border border-sky-100 px-3 py-2 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
-                  <p className="font-display text-sm font-extrabold text-[#1E293B]">
+                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
                     {localizeBusinessCategoryName(cat.name, language)}
                   </p>
-                  <p className="text-[11px] text-[#64748B] font-mono">{cat.slug}</p>
+                  <p className="text-[10px] text-[#64748B] font-mono truncate">{cat.slug}</p>
                 </div>
                 <button
                   type="button"
                   disabled={deletingCategoryId === cat.id || businessCategories.length <= 1}
                   onClick={() => handleDeleteCategory(cat)}
-                  className="min-h-[34px] px-3 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3 h-3" />
                   <span>{copy.deleteBtn}</span>
                 </button>
               </div>
             ))}
           </div>
+
+          {catTotalPages > 1 && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={safeCatPage <= 1}
+                onClick={() => setCategoryPage((p) => Math.max(1, p - 1))}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Sebelumnya</span>
+              </button>
+              <span className="text-xs font-bold text-[#475569] tabular-nums">
+                Hal {safeCatPage} / {catTotalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeCatPage >= catTotalPages}
+                onClick={() => setCategoryPage((p) => Math.min(catTotalPages, p + 1))}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <span>Berikutnya</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </section>
       )}
 
@@ -2042,116 +2307,179 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         />
       )}
 
-      {activeTab === 'hapus' && (
-        <section className="space-y-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="rounded-3xl bg-white border border-sky-200 p-5 shadow-xs space-y-3">
-              <div className="flex items-center gap-2.5">
-                <Smartphone className="w-5 h-5 text-[#0284C7]" />
-                <h2 className="font-display text-base font-extrabold text-[#1E293B]">
-                  {copy.apkSectionTitle}
-                </h2>
-              </div>
-              <p className="text-xs text-[#475569]">
-                {copy.currentApkLine} <strong>v{CURRENT_APP_VERSION}</strong>{' '}
-                {copy.codeLabel(CURRENT_APP_VERSION_CODE)}
-              </p>
-              <button
-                type="button"
-                onClick={openAppVersionModal}
-                className="min-h-[42px] px-5 py-2 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Smartphone className="w-4 h-4" />
-                <span>{copy.openApkModalBtn}</span>
-              </button>
-            </div>
+      {activeTab === 'info' && (
+        <DeveloperAppInfoManager
+          onChanged={(activityText) => {
+            void recordActivity('info', activityText);
+          }}
+        />
+      )}
 
-            <div className="rounded-3xl bg-white border border-sky-200 p-5 shadow-xs space-y-3">
-              <div className="flex items-center gap-2.5">
-                <HardDrive className="w-5 h-5 text-[#059669]" />
-                <h2 className="font-display text-base font-extrabold text-[#1E293B]">
-                  {copy.backupSectionTitle}
-                </h2>
-              </div>
-              <p className="text-xs text-[#475569]">
-                {copy.backupSectionDesc}
-              </p>
-              <div className="flex flex-wrap items-center gap-2.5">
+      {activeTab === 'hapus' && (
+        <section className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-white border border-sky-200 p-1.5 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setSystemSubTab('tools')}
+              className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                systemSubTab === 'tools'
+                  ? 'bg-[#E0F2FE] border border-sky-300 text-[#0369A1]'
+                  : 'text-[#475569] hover:bg-slate-50'
+              }`}
+            >
+              APK & Backup
+            </button>
+            <button
+              type="button"
+              onClick={() => setSystemSubTab('delete')}
+              className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                systemSubTab === 'delete'
+                  ? 'bg-rose-50 border border-rose-300 text-rose-700'
+                  : 'text-[#475569] hover:bg-slate-50'
+              }`}
+            >
+              Hapus Toko ({stores.length})
+            </button>
+          </div>
+
+          {systemSubTab === 'tools' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div className="rounded-2xl bg-white border border-sky-200 p-3.5 sm:p-4 shadow-xs space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-[#0284C7]" />
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                    {copy.apkSectionTitle}
+                  </h2>
+                </div>
+                <p className="text-xs text-[#475569]">
+                  {copy.currentApkLine} <strong>v{CURRENT_APP_VERSION}</strong>{' '}
+                  {copy.codeLabel(CURRENT_APP_VERSION_CODE)}
+                </p>
                 <button
                   type="button"
-                  disabled={backupBusy}
-                  onClick={handleExportDevBackup}
-                  className="min-h-[42px] px-4 py-2 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-emerald-200 text-[#047857] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onClick={openAppVersionModal}
+                  className="min-h-[38px] px-4 py-1.5 rounded-full bg-[#E0F2FE] hover:bg-[#BAE6FD] border border-sky-200 text-[#0369A1] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>{copy.exportJsonBtn}</span>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>{copy.openApkModalBtn}</span>
                 </button>
-                <label className="min-h-[42px] px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                  <Upload className="w-4 h-4 text-[#0284C7]" />
-                  <span>{copy.importJsonBtn}</span>
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      void handleImportDevBackup(f);
-                    }}
-                  />
-                </label>
               </div>
-            </div>
-          </div>
 
-          <div className="rounded-3xl bg-white border border-rose-200 p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-extrabold text-rose-900">
-                  {copy.permDeleteSectionTitle}
-                </h2>
+              <div className="rounded-2xl bg-white border border-sky-200 p-3.5 sm:p-4 shadow-xs space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-[#059669]" />
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                    {copy.backupSectionTitle}
+                  </h2>
+                </div>
                 <p className="text-xs text-[#475569]">
-                  {copy.permDeleteSectionDesc}
+                  {copy.backupSectionDesc}
                 </p>
-              </div>
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={deleteSearch}
-                  onChange={(e) => setDeleteSearch(e.target.value)}
-                  placeholder={copy.searchStoreShortPlaceholder}
-                  className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-rose-200 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              {deleteFilteredStores.map((s) => (
-                <div
-                  key={s.id}
-                  className="rounded-2xl bg-rose-50/40 border border-rose-100 px-4 py-3 flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <p className="font-display text-sm font-extrabold text-[#1E293B]">
-                      {s.name} ({copy.idBadge(s.id)})
-                    </p>
-                    <p className="text-xs text-[#64748B]">
-                      {s.city || '-'} · {copy.cashierShort} {s.userId}
-                    </p>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setDeleteTarget(s)}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    disabled={backupBusy}
+                    onClick={handleExportDevBackup}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] border border-emerald-200 text-[#047857] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{copy.deleteStoreBtn}</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{copy.exportJsonBtn}</span>
+                  </button>
+                  <label className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#0284C7]" />
+                    <span>{copy.importJsonBtn}</span>
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleImportDevBackup(f);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {systemSubTab === 'delete' && (
+            <div className="rounded-2xl bg-white border border-rose-200 p-3.5 sm:p-4 shadow-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-rose-900">
+                    {copy.permDeleteSectionTitle}
+                  </h2>
+                  <p className="text-[11px] text-[#475569]">
+                    {copy.permDeleteSectionDesc}
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={deleteSearch}
+                    onChange={(e) => setDeleteSearch(e.target.value)}
+                    placeholder={copy.searchStoreShortPlaceholder}
+                    className="w-full min-h-[36px] pl-8 pr-3 py-1 rounded-xl border border-rose-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                {paginatedDeleteStores.map((s) => (
+                  <div
+                    key={s.id}
+                    className="rounded-xl bg-rose-50/40 border border-rose-100 px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+                        {s.name} ({copy.idBadge(s.id)})
+                      </p>
+                      <p className="text-[11px] text-[#64748B] truncate">
+                        {s.city || '-'} · {copy.cashierShort} {s.userId}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(s)}
+                      className="shrink-0 min-h-[32px] px-3 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{copy.deleteStoreBtn}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {deleteTotalPages > 1 && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={safeDeletePage <= 1}
+                    onClick={() => setDeletePage((p) => Math.max(1, p - 1))}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Sebelumnya</span>
+                  </button>
+                  <span className="text-xs font-bold text-[#475569] tabular-nums">
+                    Hal {safeDeletePage} / {deleteTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeDeletePage >= deleteTotalPages}
+                    onClick={() => setDeletePage((p) => Math.min(deleteTotalPages, p + 1))}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <span>Berikutnya</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              ))}
+              )}
             </div>
-          </div>
+          )}
         </section>
       )}
 

@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Banknote,
   Building2,
   Check,
@@ -29,6 +30,10 @@ import { toFriendlyErrorMessage } from '../services/apiClient';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
 import { triggerSprinterOrderNotification } from '../services/notificationTrigger';
+import {
+  formatStoreDisplayOrderNumber,
+  getOrderDisplayNumber,
+} from '../utils/orderNumber';
 import {
   defaultStorePaymentSettingsClient,
   subscribeSingleOrderInFirestore,
@@ -1037,15 +1042,6 @@ interface CheckoutReceiptViewProps {
   onOrderSubmitted?: (order: SalesOrderRecord) => void;
 }
 
-function generateOrderNumber(): string {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
-  const rand = Math.floor(100 + Math.random() * 900);
-  return `DLN-${hh}${mm}${ss}-${rand}`;
-}
-
 export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   store,
   sessionId = '',
@@ -1068,10 +1064,25 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [orderNonce, setOrderNonce] = useState(0);
-  const orderNumber = useMemo(() => {
-    void orderNonce;
-    return generateOrderNumber();
-  }, [orderNonce]);
+  const [previewOrderNumber, setPreviewOrderNumber] = useState<string>(() =>
+    formatStoreDisplayOrderNumber(store.name, 1)
+  );
+
+  useEffect(() => {
+    let active = true;
+    setPreviewOrderNumber(formatStoreDisplayOrderNumber(store.name, 1));
+    void dataRepository
+      .peekNextOrderNumber(store.id, store.name)
+      .then((preview) => {
+        if (active && preview?.displayOrderNumber) {
+          setPreviewOrderNumber(preview.displayOrderNumber);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [store.id, store.name, orderNonce]);
 
   const [paymentSettings, setPaymentSettings] = useState<StorePaymentSettings>(() =>
     defaultStorePaymentSettingsClient(store.id)
@@ -1088,6 +1099,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const completedCallbackSentRef = useRef<string | null>(null);
   const notifiedSprinterOrdersRef = useRef<Set<string>>(new Set());
+  const [step2Tab, setStep2Tab] = useState<'items' | 'payment'>('items');
 
   useEffect(() => {
     let active = true;
@@ -1337,6 +1349,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
         notifiedSprinterOrdersRef.current.add(onlineWaitingOrder.receiptNumber);
         void triggerSprinterOrderNotification({
           orderId: onlineWaitingOrder.receiptNumber,
+          displayOrderNumber: getOrderDisplayNumber(onlineWaitingOrder, store.name),
           storeId: store.id,
           customerName: onlineWaitingOrder.customerName || 'Konsumen',
           itemCount: Array.isArray(onlineWaitingOrder.items)
@@ -1354,7 +1367,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
       return () => window.clearTimeout(t);
     }
     return undefined;
-  }, [onlineWaitingOrder, onOrderSubmitted, store.id]);
+  }, [onlineWaitingOrder, onOrderSubmitted, store.id, store.name]);
 
   const handleCopyValue = async (key: string, value: string) => {
     if (!value) return;
@@ -1379,10 +1392,14 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
     try {
       const nowIso = new Date().toISOString();
+      const allocated = await dataRepository.allocateNextOrderNumber(store.id, store.name);
       const baseOrderPayload = {
         storeId: store.id,
         store_id: store.id,
-        receiptNumber: orderNumber,
+        receiptNumber: allocated.receiptNumber,
+        displayOrderNumber: allocated.displayOrderNumber,
+        orderSequence: allocated.orderSequence,
+        orderDateKey: allocated.orderDateKey,
         sessionId,
         customerName: customerInfo.customerName,
         whatsappNumber: customerInfo.whatsappNumber,
@@ -1428,6 +1445,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
           notifiedSprinterOrdersRef.current.add(order.receiptNumber);
           void triggerSprinterOrderNotification({
             orderId: order.receiptNumber,
+            displayOrderNumber: getOrderDisplayNumber(order, store.name),
             storeId: store.id,
             customerName: order.customerName || 'Konsumen',
             itemCount: Array.isArray(order.items) ? order.items.length : 1,
@@ -1439,7 +1457,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
 
       const intent = await dataRepository.createOnlinePaymentIntent({
         storeId: store.id,
-        receiptNumber: orderNumber,
+        receiptNumber: allocated.receiptNumber,
         paymentMethod: selectedPaymentMethod,
         totalAmount,
       });
@@ -1496,7 +1514,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-[#475569]">{copy.orderNoLabel}</span>
               <span className="font-mono font-bold text-[#0369A1]">
-                {cashSubmittedOrder.receiptNumber}
+                {getOrderDisplayNumber(cashSubmittedOrder, store.name)}
               </span>
             </div>
             {(cashSubmittedOrder.serviceFee ?? cashSubmittedOrder.priorityFee ?? 0) > 0 && (
@@ -1629,7 +1647,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-[#475569]">{copy.orderNoLabel}</span>
                     <span className="font-mono font-bold text-[#0369A1]">
-                      {onlineWaitingOrder.receiptNumber}
+                      {getOrderDisplayNumber(onlineWaitingOrder, store.name)}
                     </span>
                   </div>
                   {onlineWaitingOrder.paymentReference && (
@@ -1722,7 +1740,7 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#475569]">{copy.orderNoLabel}</span>
                     <span className="font-mono text-sm font-extrabold text-[#0369A1]">
-                      {onlineWaitingOrder.receiptNumber}
+                      {getOrderDisplayNumber(onlineWaitingOrder, store.name)}
                     </span>
                   </div>
                   {onlineWaitingOrder.paymentReference && (
@@ -2028,246 +2046,259 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     );
   }
 
-  // STEP 2: Rincian Total Belanja -> Submit Order to Store
+  // STEP 2: Rincian Total Belanja -> Submit Order to Store (Clean 2-Tab Viewport-Fit Layout)
   return (
-    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-28 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pastel-enter">
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+    <main className="max-w-4xl 2xl:max-w-[1200px] mx-auto px-3 sm:px-6 pt-3 sm:pt-6 pb-16 space-y-3 sm:space-y-4">
+      <div className="flex items-center justify-between gap-2 animate-pastel-enter">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onAddMoreProducts}
-            className="min-h-[46px] sm:min-h-[48px] px-4 py-2.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-sm inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(148,163,184,0.16)] btn-pastel-spring"
+            className="min-h-[38px] px-3 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs btn-pastel-spring"
           >
             <ArrowLeft className="w-4 h-4" />
-            {copy.backToCatalog}
+            <span className="hidden sm:inline">{copy.backToCatalog}</span>
           </button>
           <div className="min-w-0">
-            <h1 className="font-display text-lg sm:text-2xl 2xl:text-3xl font-extrabold text-[#1E293B]">
+            <h1 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] truncate">
               {copy.step2Title}
             </h1>
-            <p className="text-xs sm:text-sm text-[#475569]">
-              {store.name} · {copy.orderNoLabel} <span className="font-mono">{orderNumber}</span>
+            <p className="text-[11px] sm:text-xs text-[#475569] truncate">
+              {copy.orderNoLabel} <span className="font-mono font-semibold text-[#1E293B]">{previewOrderNumber}</span>
             </p>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setEditingBiodata(true)}
+          className="min-h-[36px] px-3 py-1 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+        >
+          <Pencil className="w-3.5 h-3.5" />
+          <span>{copy.editDataBtn}</span>
+        </button>
       </div>
 
+      {/* 2-Tab Switcher for Step 2: 1. Daftar Barang | 2. Pembayaran & Kirim */}
+      {cartItems.length > 0 && (
+        <div className="grid grid-cols-2 gap-1.5 bg-white/95 p-1 rounded-2xl border border-sky-200 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setStep2Tab('items')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
+              step2Tab === 'items'
+                ? 'bg-[#0284C7] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            1. Daftar Barang ({totalItems})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStep2Tab('payment')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
+              step2Tab === 'payment'
+                ? 'bg-[#0284C7] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            2. Pembayaran &amp; Kirim
+          </button>
+        </div>
+      )}
+
       {submitError && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm">
           {submitError}
         </div>
       )}
 
-      {/* Purchase Cost Breakdown Card with Customer Info */}
-      <section className="relative bg-white/95 rounded-3xl border border-sky-200 overflow-hidden shadow-[0_18px_48px_rgba(148,163,184,0.18)] animate-pastel-enter stagger-1">
-        <div className="px-5 sm:px-6 py-4 bg-gradient-to-r from-[#E0F2FE] via-[#ECFDF5] to-[#FEF9C3] border-b border-sky-200 text-[#1E293B] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <ShoppingBag className="w-5 h-5 text-[#0284C7]" />
-            <h2 className="font-display text-base sm:text-lg font-extrabold">
-              {copy.orderDetailsHeader}
-            </h2>
+      {/* TAB 1: DAFTAR BARANG & BIODATA RINGKAS */}
+      {(step2Tab === 'items' || cartItems.length === 0) && (
+        <section className="relative bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 overflow-hidden shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
+          <div className="px-4 py-2.5 bg-[#F0F9FF] border-b border-sky-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+              <span className="font-bold text-[#1E293B]">{customerInfo.customerName}</span>
+              <span className="font-mono font-semibold text-[#0369A1]">{customerInfo.whatsappNumber}</span>
+              {customerInfo.note && (
+                <span className="text-slate-500 truncate max-w-[200px]">· {customerInfo.note}</span>
+              )}
+            </div>
+            <span className="font-mono font-extrabold text-[#0369A1] tabular-nums">
+              {formatRupiah(totalAmount)}
+            </span>
           </div>
-          <span className="text-xs sm:text-sm font-bold text-[#0369A1] tabular-nums">
-            {copy.itemsSelected.replace('{{count}}', String(totalItems))}
-          </span>
-        </div>
 
-        {/* Customer Biodata Summary */}
-        <div className="px-5 sm:px-6 py-4 bg-[#F0F9FF] border-b border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-8">
-            <div>
-              <p className="text-xs text-[#475569]">{copy.customerNameLabel}</p>
-              <p className="text-sm sm:text-base font-bold text-[#1E293B]">
-                {customerInfo.customerName}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-[#475569]">{copy.waLabel}</p>
-              <p className="font-mono text-sm sm:text-base font-bold text-[#0369A1]">
-                {customerInfo.whatsappNumber}
-              </p>
-            </div>
-            {customerInfo.note && (
-              <div className="sm:col-span-2">
-                <p className="text-xs text-[#475569]">{copy.customerNoteLabel}</p>
-                <p className="text-xs sm:text-sm text-[#475569]">{customerInfo.note}</p>
+          {cartItems.length === 0 ? (
+            <div className="p-8 text-center space-y-3">
+              <ShoppingBag className="w-10 h-10 text-sky-200 mx-auto" />
+              <div>
+                <p className="font-display text-base font-bold text-[#1E293B]">{copy.emptyCartTitle}</p>
+                <p className="text-xs text-[#475569] mt-1">{copy.emptyCartDesc}</p>
               </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setEditingBiodata(true)}
-            className="min-h-[40px] px-4 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shrink-0 btn-pastel-spring"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            {copy.editDataBtn}
-          </button>
-        </div>
-
-        {cartItems.length === 0 ? (
-          <div className="p-10 text-center space-y-4">
-            <ShoppingBag className="w-12 h-12 text-sky-200 mx-auto" />
-            <div>
-              <p className="font-display text-lg font-bold text-[#1E293B]">{copy.emptyCartTitle}</p>
-              <p className="text-sm text-[#475569] mt-1">{copy.emptyCartDesc}</p>
             </div>
-          </div>
-        ) : (
-          <>
-            <ul className="divide-y divide-sky-100">
-              {cartItems.map(({ product, quantity }) => {
-                const lineSubtotal = product.storePrice * quantity;
-                const maxQty = Math.max(1, product.stockQty || 1);
-                return (
-                  <li
-                    key={product.id}
-                    className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-4 min-w-0">
-                      <ProductVisual
-                        categorySlug={product.categorySlug}
-                        photoUrl={product.primaryPhotoUrl}
-                        alt={product.name}
-                        fit="contain"
-                        className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border border-sky-100 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-[#475569] break-words leading-snug">
-                          {product.brand}
-                          {product.sizeVolume ? ` · ${product.sizeVolume}` : ''}
-                        </p>
-                        <h3 className="font-display text-base sm:text-lg font-bold text-[#1E293B] leading-snug">
-                          {product.name}
-                        </h3>
-                        {product.variant && (
-                          <p className="text-xs text-[#475569]">
-                            {copy.variantLabel} {product.variant}
+          ) : (
+            <>
+              <ul className="divide-y divide-sky-100 max-h-[46dvh] overflow-y-auto">
+                {cartItems.map(({ product, quantity }) => {
+                  const lineSubtotal = product.storePrice * quantity;
+                  const maxQty = Math.max(1, product.stockQty || 1);
+                  return (
+                    <li
+                      key={product.id}
+                      className="p-3 sm:p-4 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ProductVisual
+                          categorySlug={product.categorySlug}
+                          photoUrl={product.primaryPhotoUrl}
+                          alt={product.name}
+                          fit="contain"
+                          className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl border border-sky-100 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <h3 className="font-display text-xs sm:text-sm font-bold text-[#1E293B] leading-snug line-clamp-1">
+                            {product.name}
+                          </h3>
+                          <p className="text-[11px] text-[#475569] truncate">
+                            {product.brand}
+                            {product.sizeVolume ? ` · ${product.sizeVolume}` : ''}
+                            {product.variant ? ` · ${product.variant}` : ''}
                           </p>
-                        )}
-                        <p className="font-mono text-sm font-semibold text-[#0369A1] tabular-nums mt-1">
-                          {formatRupiah(product.storePrice)} / {copy.perUnit}
-                        </p>
+                          <p className="font-mono text-xs font-bold text-[#0369A1] tabular-nums">
+                            {formatRupiah(lineSubtotal)}
+                          </p>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 sm:gap-4 pt-2 sm:pt-0 border-t sm:border-t-0 border-sky-100">
-                      <div className="inline-flex items-center rounded-full border border-sky-200 bg-[#F8FAFC] shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="inline-flex items-center rounded-full border border-sky-200 bg-[#F8FAFC]">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQuantity(product.id, -1)}
+                            aria-label={`${copy.decQtyAria} ${product.name}`}
+                            className="w-8 h-8 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 rounded-l-full cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-7 text-center font-mono text-xs font-bold text-[#1E293B] tabular-nums">
+                            {quantity}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={quantity >= maxQty}
+                            onClick={() => onUpdateQuantity(product.id, 1)}
+                            aria-label={`${copy.incQtyAria} ${product.name}`}
+                            className="w-8 h-8 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 disabled:opacity-40 rounded-r-full cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
                         <button
                           type="button"
-                          onClick={() => onUpdateQuantity(product.id, -1)}
-                          aria-label={`${copy.decQtyAria} ${product.name}`}
-                          className="w-10 h-10 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 rounded-l-full cursor-pointer"
+                          onClick={() => onRemoveItem(product.id)}
+                          aria-label={`${copy.removeAria} ${product.name}`}
+                          className="w-8 h-8 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                         >
-                          <Minus className="w-4 h-4" />
-                        </button>
-                        <span className="w-9 sm:w-10 text-center font-mono text-sm font-bold text-[#1E293B] tabular-nums">
-                          {quantity}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={quantity >= maxQty}
-                          onClick={() => onUpdateQuantity(product.id, 1)}
-                          aria-label={`${copy.incQtyAria} ${product.name}`}
-                          className="w-10 h-10 flex items-center justify-center text-[#1E293B] hover:bg-sky-100 disabled:opacity-40 rounded-r-full cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          <Plus className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
+                    </li>
+                  );
+                })}
+              </ul>
 
-                      <div className="text-right min-w-0 sm:min-w-[110px]">
-                        <p className="text-[11px] text-[#475569]">{copy.subtotalCol}</p>
-                        <p className="font-mono text-sm sm:text-base font-bold text-[#1E293B] tabular-nums">
-                          {formatRupiah(lineSubtotal)}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => onRemoveItem(product.id)}
-                        aria-label={`${copy.removeAria} ${product.name}`}
-                        className="w-10 h-10 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-
-            <div className="px-5 sm:px-6 py-5 bg-[#F0F9FF] border-t border-sky-200 space-y-2.5">
-              <div className="flex items-center justify-between text-sm text-[#475569]">
-                <span>{copy.subtotalProducts.replace('{{count}}', String(totalItems))}</span>
-                <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
-                  {formatRupiah(itemsSubtotal)}
-                </span>
-              </div>
-
-              <div className="flex items-start justify-between gap-3 text-sm text-[#475569]">
-                <div>
-                  <span className="font-medium text-[#1E293B]">{copy.serviceFeeRow}</span>
-                  <p className="text-[11px] text-[#64748B]">{copy.serviceFeeDesc}</p>
+              <div className="px-4 py-3 bg-[#F0F9FF] border-t border-sky-200 space-y-2">
+                <div className="flex items-center justify-between text-xs text-[#475569]">
+                  <span>{copy.subtotalProducts.replace('{{count}}', String(totalItems))}</span>
+                  <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                    {formatRupiah(itemsSubtotal)}
+                  </span>
                 </div>
-                <span className="font-mono font-semibold tabular-nums text-[#1E293B] shrink-0">
-                  {formatRupiah(serviceFee)}
-                </span>
-              </div>
-
-              <div className="pt-2.5 border-t border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-[#1E293B]">{copy.totalAmountLabel}</p>
-                  <p className="text-xs text-[#475569]">
-                    {copy.sentToIncoming.replace('{{store}}', store.name)}
-                  </p>
+                <div className="flex items-center justify-between text-xs text-[#475569]">
+                  <span>{copy.serviceFeeRow}</span>
+                  <span className="font-mono font-semibold tabular-nums text-[#1E293B]">
+                    {formatRupiah(serviceFee)}
+                  </span>
                 </div>
-                <p className="font-mono text-2xl sm:text-3xl font-extrabold text-[#0369A1] tabular-nums">
-                  {formatRupiah(totalAmount)}
-                </p>
+                <div className="pt-2 border-t border-sky-200 flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-bold text-[#1E293B]">{copy.totalAmountLabel}</span>
+                  <span className="font-mono text-lg sm:text-xl font-extrabold text-[#0369A1] tabular-nums">
+                    {formatRupiah(totalAmount)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onAddMoreProducts}
+                    className="min-h-[42px] px-3 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>{copy.addMoreBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStep2Tab('payment')}
+                    className="min-h-[42px] px-3 py-2 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <span>Pilih Bayar</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
               </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: PEMBAYARAN & KIRIM PESANAN */}
+      {cartItems.length > 0 && step2Tab === 'payment' && (
+        <section className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 p-4 sm:p-5 space-y-3 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-100">
+            <div>
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                {copy.paySectionTitle}
+              </h2>
+              <p className="text-[11px] sm:text-xs text-[#475569]">
+                {copy.sentToIncoming.replace('{{store}}', store.name)}
+              </p>
             </div>
-          </>
-        )}
-      </section>
-
-      {/* Payment Method Selector (real-time from Owner settings, filtered to active methods only) */}
-      {cartItems.length > 0 && (
-        <section className="bg-white/95 rounded-3xl border border-sky-200 p-5 sm:p-6 space-y-4 shadow-[0_14px_36px_rgba(148,163,184,0.16)] animate-pastel-enter stagger-2">
-          <div>
-            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-              {copy.paySectionTitle}
-            </h2>
-            <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
-              {copy.paySectionSubtitle}
-            </p>
+            <div className="text-right shrink-0">
+              <p className="text-[10px] font-bold text-slate-500">{copy.totalAmountLabel}</p>
+              <p className="font-mono text-base sm:text-lg font-extrabold text-[#0369A1] tabular-nums">
+                {formatRupiah(totalAmount)}
+              </p>
+            </div>
           </div>
 
           {activeMethods.length === 0 ? (
-            <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-3 text-rose-800">
+            <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5 text-rose-800">
               <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-bold">{copy.payNoMethodTitle}</p>
+                <p className="text-xs sm:text-sm font-bold">{copy.payNoMethodTitle}</p>
                 <p className="text-xs mt-0.5">{copy.payNoMethodDesc}</p>
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               {activeMethods.includes('cash') && (
                 <button
                   type="button"
                   onClick={() => setSelectedPaymentMethod('cash')}
-                  className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
                     selectedPaymentMethod === 'cash'
                       ? 'bg-[#FEF9C3]/75 border-[#FBBF24] ring-2 ring-[#FDE68A]'
                       : 'bg-[#F8FAFC] border-sky-200 hover:bg-[#F0F9FF]'
                   }`}
                 >
-                  <span className="w-10 h-10 rounded-xl bg-[#FEF3C7] border border-amber-200 text-[#92400E] flex items-center justify-center shrink-0">
-                    <Banknote className="w-5 h-5" />
+                  <span className="w-9 h-9 rounded-xl bg-[#FEF3C7] border border-amber-200 text-[#92400E] flex items-center justify-center shrink-0">
+                    <Banknote className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#1E293B]">{copy.payCashLabel}</p>
-                    <p className="text-xs text-[#475569] mt-0.5">{copy.payCashDesc}</p>
+                    <p className="text-xs sm:text-sm font-extrabold text-[#1E293B]">{copy.payCashLabel}</p>
+                    <p className="text-[11px] text-[#475569]">{copy.payCashDesc}</p>
                   </div>
                 </button>
               )}
@@ -2276,21 +2307,21 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedPaymentMethod('bank_transfer')}
-                  className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
                     selectedPaymentMethod === 'bank_transfer'
                       ? 'bg-[#E0F2FE] border-[#38BDF8] ring-2 ring-[#BAE6FD]'
                       : 'bg-[#F8FAFC] border-sky-200 hover:bg-[#F0F9FF]'
                   }`}
                 >
-                  <span className="w-10 h-10 rounded-xl bg-white border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
-                    <Building2 className="w-5 h-5" />
+                  <span className="w-9 h-9 rounded-xl bg-white border border-sky-200 text-[#0284C7] flex items-center justify-center shrink-0">
+                    <Building2 className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#1E293B]">
+                    <p className="text-xs sm:text-sm font-extrabold text-[#1E293B]">
                       {copy.payBankLabel}
                       {paymentSettings.bankName ? ` · ${paymentSettings.bankName}` : ''}
                     </p>
-                    <p className="text-xs text-[#475569] mt-0.5">
+                    <p className="text-[11px] text-[#475569]">
                       {paymentSettings.bankAccountHolder
                         ? `a.n. ${paymentSettings.bankAccountHolder}`
                         : copy.payBankDesc}
@@ -2303,20 +2334,20 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedPaymentMethod('ewallet_qris')}
-                  className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
                     selectedPaymentMethod === 'ewallet_qris'
                       ? 'bg-[#ECFDF5] border-emerald-400 ring-2 ring-emerald-200'
                       : 'bg-[#F8FAFC] border-sky-200 hover:bg-[#F0F9FF]'
                   }`}
                 >
-                  <span className="w-10 h-10 rounded-xl bg-white border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-                    <QrCode className="w-5 h-5" />
+                  <span className="w-9 h-9 rounded-xl bg-white border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                    <QrCode className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-[#1E293B]">
+                    <p className="text-xs sm:text-sm font-extrabold text-[#1E293B]">
                       {paymentSettings.ewalletProvider || copy.payQrisLabel}
                     </p>
-                    <p className="text-xs text-[#475569] mt-0.5">
+                    <p className="text-[11px] text-[#475569]">
                       {paymentSettings.qrisMerchantName || copy.payQrisDesc}
                     </p>
                   </div>
@@ -2324,40 +2355,39 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
               )}
             </div>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setStep2Tab('items')}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>Cek Daftar Barang</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={cartItems.length === 0 || activeMethods.length === 0 || submitting}
+              onClick={handleSubmitOrder}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed shadow-sm btn-pastel-spring"
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {submitting
+                  ? copy.submittingBtn
+                  : selectedPaymentMethod === 'cash'
+                    ? copy.submitBtn
+                    : copy.paySubmitOnlineBtn}
+              </span>
+            </button>
+          </div>
         </section>
       )}
-
-      {/* Side-by-side Action Row: Stacked on narrow phones, side-by-side on sm+ */}
-      <section aria-label={copy.actionMenuAria} className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-        <button
-          type="button"
-          onClick={onAddMoreProducts}
-          className="min-h-[52px] sm:min-h-[54px] px-4 sm:px-6 py-3.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_10px_24px_rgba(148,163,184,0.16)] btn-pastel-spring"
-        >
-          <Plus className="w-5 h-5 shrink-0" />
-          <span>{copy.addMoreBtn}</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={cartItems.length === 0 || activeMethods.length === 0 || submitting}
-          onClick={handleSubmitOrder}
-          className="min-h-[52px] sm:min-h-[54px] px-4 sm:px-6 py-3.5 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] disabled:from-slate-200 disabled:to-slate-200 disabled:border-slate-200 disabled:text-slate-400 text-[#1E293B] font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_10px_26px_rgba(251,191,36,0.25)] btn-pastel-spring"
-        >
-          {submitting ? (
-            <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
-          ) : (
-            <Send className="w-5 h-5 shrink-0" />
-          )}
-          <span>
-            {submitting
-              ? copy.submittingBtn
-              : selectedPaymentMethod === 'cash'
-                ? copy.submitBtn
-                : copy.paySubmitOnlineBtn}
-          </span>
-        </button>
-      </section>
     </main>
   );
 };

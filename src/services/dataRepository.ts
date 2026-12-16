@@ -10,6 +10,13 @@ import {
 import { safeParseJsonResponse } from './apiClient';
 import { dispatchLocalStoreSync } from '../utils/storeSync';
 import {
+  buildAllocatedOrderNumber,
+  getWibDateKey,
+  parseDailyOrderKey,
+  type AllocatedOrderNumber,
+} from '../utils/orderNumber';
+import {
+  adjustDeviceProductsStock,
   bindDeviceToStore,
   bulkUpsertDeviceProducts,
   clearDeviceCustomBackground,
@@ -80,6 +87,7 @@ import type {
 } from '../types';
 import { isFirebaseConfigured } from './firebase';
 import {
+  allocateNextOrderNumberInFirestore,
   cancelOrderInFirestore,
   claimOrderInFirestore,
   completeOrderReadyInFirestore,
@@ -110,6 +118,7 @@ import {
   listStoreStaffAccountsFromFirestore,
   logStoreActivityInFirestore,
   markOrderPrintedInFirestore,
+  peekNextOrderNumberInFirestore,
   renameStoreCategoryInFirestore,
   saveAppRatingInFirestore,
   saveBusinessCategoryInFirestore,
@@ -120,6 +129,7 @@ import {
   updateOrderItemPrepInFirestore,
   updateProductInventoryInFirestore,
   updateStoreBackgroundInFirestore,
+  updateStoreOpenStatusInFirestore,
   upsertProductInFirestore,
   upsertStoreCategoryInFirestore,
   upsertStoreInFirestore,
@@ -227,6 +237,8 @@ export function normalizeStoreEntity(store: StorePublicInfo): StorePublicInfo {
     ...store,
     id: storeId,
     store_id: storeId,
+    isActive: store.isActive,
+    isOpen: store.isOpen !== false,
     isSubscriptionValid: store.isActive,
     isAdPackageValid: store.isActive,
     adMode: store.adMode || 'developer',
@@ -1573,6 +1585,7 @@ export const dataRepository = {
 
     const allActive = Array.from(mergedMap.values())
       .filter((s) => s.isActive && s.isRegistered !== false)
+      .map((s) => ({ ...s, isOpen: s.isOpen !== false }))
       .sort((a, b) => a.name.localeCompare(b.name, 'id'));
     safeWriteLocalStorageJson(getDiscoveredStoresStorageKey(), allActive);
 
@@ -1951,6 +1964,141 @@ export const dataRepository = {
   ): Promise<HomeAdsPayload> => getHomeAdsForDevice(store, options),
 
   // Sales, Order Lifecycle, Activity, Media & Backup helpers scoped to store_id
+  peekNextOrderNumber: async (
+    storeId: number,
+    storeName?: string
+  ): Promise<AllocatedOrderNumber> => {
+    const sid = assertValidStoreId(storeId);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    const resolvedName =
+      (storeName || (activeStore?.id === sid ? activeStore.name : '') || 'Toko').trim() || 'Toko';
+    const todayKey = getWibDateKey();
+
+    let maxUsedSeq = 0;
+    const lsSeqKey = `duluin_order_seq_v1_${sid}_${todayKey}`;
+    try {
+      const storedRaw = Number(window.localStorage.getItem(lsSeqKey) || '0');
+      if (Number.isInteger(storedRaw) && storedRaw > maxUsedSeq) maxUsedSeq = storedRaw;
+    } catch {
+      // ignore storage errors
+    }
+
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []);
+    for (const o of lsOrders) {
+      if (Number(o.store_id ?? o.storeId) !== sid) continue;
+      const parsed = parseDailyOrderKey(o.receiptNumber);
+      const oDate = (o.orderDateKey || parsed?.dateKey || '').trim();
+      const oSeq = Math.floor(Number(o.orderSequence || parsed?.sequence || 0));
+      if (oDate === todayKey && oSeq > maxUsedSeq) {
+        maxUsedSeq = oSeq;
+      }
+    }
+
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      const fsPreview = await peekNextOrderNumberInFirestore(sid, resolvedName, todayKey).catch(
+        () => null
+      );
+      if (fsPreview && fsPreview.orderDateKey === todayKey) {
+        maxUsedSeq = Math.max(maxUsedSeq, Math.max(0, fsPreview.orderSequence - 1));
+      }
+    }
+
+    if (isOnlineBrowser()) {
+      try {
+        const res = await fetch(
+          `/api/stores/${sid}/orders/next-number-preview?storeName=${encodeURIComponent(resolvedName)}`
+        );
+        if (res.ok) {
+          const parsed = await safeParseJsonResponse<AllocatedOrderNumber>(res);
+          if (parsed.isJson && parsed.data && parsed.data.orderDateKey === todayKey) {
+            maxUsedSeq = Math.max(maxUsedSeq, Math.max(0, parsed.data.orderSequence - 1));
+          }
+        }
+      } catch {
+        // Offline safe
+      }
+    }
+
+    return buildAllocatedOrderNumber(sid, resolvedName, maxUsedSeq + 1, todayKey);
+  },
+  allocateNextOrderNumber: async (
+    storeId: number,
+    storeName?: string
+  ): Promise<AllocatedOrderNumber> => {
+    const sid = assertValidStoreId(storeId);
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    const resolvedName =
+      (storeName || (activeStore?.id === sid ? activeStore.name : '') || 'Toko').trim() || 'Toko';
+    const todayKey = getWibDateKey();
+    const lsSeqKey = `duluin_order_seq_v1_${sid}_${todayKey}`;
+
+    const recordLocalMax = (seq: number) => {
+      try {
+        const cur = Number(window.localStorage.getItem(lsSeqKey) || '0');
+        const next = Math.max(Number.isFinite(cur) ? Math.floor(cur) : 0, Math.floor(seq));
+        window.localStorage.setItem(lsSeqKey, String(next));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    // 1. Atomic multi-device Firestore transaction (per store, resets daily WIB)
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      const fsAllocated = await allocateNextOrderNumberInFirestore(
+        sid,
+        resolvedName,
+        activeStore,
+        todayKey
+      ).catch(() => null);
+      if (fsAllocated) {
+        recordLocalMax(fsAllocated.orderSequence);
+        return fsAllocated;
+      }
+    }
+
+    // 2. Atomic Express SQLite fallback (per store, resets daily WIB)
+    if (isOnlineBrowser()) {
+      try {
+        const res = await fetch(`/api/stores/${sid}/orders/next-number`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ storeName: resolvedName }),
+        });
+        if (res.ok) {
+          const parsed = await safeParseJsonResponse<AllocatedOrderNumber>(res);
+          if (parsed.isJson && parsed.data?.receiptNumber) {
+            recordLocalMax(parsed.data.orderSequence);
+            return parsed.data;
+          }
+        }
+      } catch {
+        // Offline fallback below
+      }
+    }
+
+    // 3. Offline local device sequence (per store, resets daily WIB)
+    let maxUsedSeq = 0;
+    try {
+      const storedRaw = Number(window.localStorage.getItem(lsSeqKey) || '0');
+      if (Number.isInteger(storedRaw) && storedRaw > maxUsedSeq) maxUsedSeq = storedRaw;
+    } catch {
+      // ignore
+    }
+    const deviceOrders = await getDeviceSaleOrdersByStore(sid).catch(() => []);
+    const lsOrders = safeReadLocalStorageJson<SalesOrderRecord[]>(getOrdersStorageKey(sid), []);
+    for (const o of [...deviceOrders, ...lsOrders]) {
+      if (Number(o.store_id ?? o.storeId) !== sid) continue;
+      const parsed = parseDailyOrderKey(o.receiptNumber);
+      const oDate = (o.orderDateKey || parsed?.dateKey || '').trim();
+      const oSeq = Math.floor(Number(o.orderSequence || parsed?.sequence || 0));
+      if (oDate === todayKey && oSeq > maxUsedSeq) {
+        maxUsedSeq = oSeq;
+      }
+    }
+    const nextSeq = maxUsedSeq + 1;
+    recordLocalMax(nextSeq);
+    return buildAllocatedOrderNumber(sid, resolvedName, nextSeq, todayKey);
+  },
   saveSaleOrder: (order: Omit<SalesOrderRecord, 'id'>) => {
     const sid = assertValidStoreId(order.storeId);
     return saveDeviceSaleOrder({ ...order, storeId: sid, store_id: sid });
@@ -1960,12 +2108,27 @@ export const dataRepository = {
   ): Promise<{ order: SalesOrderRecord; syncedToServer: boolean }> => {
     const sid = assertValidStoreId(orderInput.store_id ?? orderInput.storeId);
     const createdAt = orderInput.createdAt || new Date().toISOString();
-    const receiptNumber =
-      (orderInput.receiptNumber || '').trim() ||
-      `DLN-${sid}-${Date.now().toString().slice(-6)}`;
+    const activeStoreForNum = activeAdapter.getActiveStoreSnapshot();
+    let receiptNumber = (orderInput.receiptNumber || '').trim();
+    let displayOrderNumber = (orderInput.displayOrderNumber || '').trim();
+    let orderSequence = orderInput.orderSequence;
+    let orderDateKey = orderInput.orderDateKey;
+    if (!receiptNumber) {
+      const allocated = await dataRepository.allocateNextOrderNumber(
+        sid,
+        activeStoreForNum?.id === sid ? activeStoreForNum.name : undefined
+      );
+      receiptNumber = allocated.receiptNumber;
+      displayOrderNumber = allocated.displayOrderNumber;
+      orderSequence = allocated.orderSequence;
+      orderDateKey = allocated.orderDateKey;
+    }
     const orderRecord: SalesOrderRecord = {
       ...orderInput,
       receiptNumber,
+      ...(displayOrderNumber ? { displayOrderNumber } : {}),
+      ...(orderSequence ? { orderSequence } : {}),
+      ...(orderDateKey ? { orderDateKey } : {}),
       storeId: sid,
       store_id: sid,
       status: 'incoming',
@@ -1987,8 +2150,35 @@ export const dataRepository = {
     safeWriteLocalStorageJson(getOrdersStorageKey(sid), deduped);
     dispatchLocalStoreSync('orders', sid, savedLocal.receiptNumber);
 
-    let syncedToServer = false;
     const activeStore = activeAdapter.getActiveStoreSnapshot();
+    if (!localRes.duplicate && savedLocal.items.length > 0) {
+      const adjustedProducts = await adjustDeviceProductsStock(
+        sid,
+        savedLocal.items,
+        'decrement'
+      ).catch(() => []);
+      if (adjustedProducts.length > 0) {
+        const allLocalProducts = await getAllDeviceProducts(sid, true).catch(() => []);
+        if (allLocalProducts.length > 0) {
+          safeWriteLocalStorageJson(
+            getProductsStorageKey(sid),
+            allLocalProducts.map((p) => normalizeProductEntity(p, sid))
+          );
+        }
+        dispatchLocalStoreSync('products', sid, 'order_decrement');
+        if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+          void Promise.all(
+            adjustedProducts.map((p) =>
+              updateProductInventoryInFirestore(sid, normalizeProductEntity(p, sid), activeStore).catch(
+                () => {}
+              )
+            )
+          );
+        }
+      }
+    }
+
+    let syncedToServer = false;
     if (isStoreSyncEligible(sid, activeStore)) {
       try {
         await createOrderInFirestore(sid, savedLocal, activeStore);
@@ -2605,6 +2795,7 @@ export const dataRepository = {
       lsOrders.find((o) => o.receiptNumber === cleanReceipt) ||
       idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
       null;
+    const wasAlreadyCancelled = targetOrder?.status === 'cancelled';
 
     if (isOnlineBrowser()) {
       try {
@@ -2689,6 +2880,34 @@ export const dataRepository = {
       [persisted, ...lsOrders.filter((o) => o.receiptNumber !== cleanReceipt)].slice(0, 500)
     );
     dispatchLocalStoreSync('orders', sid, cleanReceipt);
+
+    if (!wasAlreadyCancelled && Array.isArray(persisted.items) && persisted.items.length > 0) {
+      const restoredProducts = await adjustDeviceProductsStock(
+        sid,
+        persisted.items,
+        'restore'
+      ).catch(() => []);
+      if (restoredProducts.length > 0) {
+        const allLocalProducts = await getAllDeviceProducts(sid, true).catch(() => []);
+        if (allLocalProducts.length > 0) {
+          safeWriteLocalStorageJson(
+            getProductsStorageKey(sid),
+            allLocalProducts.map((p) => normalizeProductEntity(p, sid))
+          );
+        }
+        dispatchLocalStoreSync('products', sid, 'order_cancel_restore');
+        if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+          void Promise.all(
+            restoredProducts.map((p) =>
+              updateProductInventoryInFirestore(sid, normalizeProductEntity(p, sid), activeStore).catch(
+                () => {}
+              )
+            )
+          );
+        }
+      }
+    }
+
     return persisted;
   },
   listConsumerTrackedOrders: async (options: {
@@ -3127,6 +3346,97 @@ export const dataRepository = {
     if (isStoreSyncEligible(sid, activeStore)) {
       await updateStoreBackgroundInFirestore(sid, '', activeStore);
     }
+  },
+  setStoreOpenStatus: async (
+    storeId: number,
+    isOpen: boolean,
+    staffToken: string | null,
+    storeSnapshot?: StorePublicInfo | null
+  ): Promise<StorePublicInfo> => {
+    const sid = assertValidStoreId(storeId);
+    const openBool = Boolean(isOpen);
+    const activeSnap = storeSnapshot || activeAdapter.getActiveStoreSnapshot();
+    let updatedStore: StorePublicInfo = normalizeStoreEntity({
+      ...(activeSnap || {
+        id: sid,
+        store_id: sid,
+        userId: '',
+        name: `Toko #${sid}`,
+        isActive: true,
+        isSubscriptionValid: true,
+        blockReason: '',
+        adMode: 'developer',
+        isAdPackageValid: true,
+      }),
+      id: sid,
+      store_id: sid,
+      isOpen: openBool,
+    });
+
+    let syncedRemote = false;
+
+    if (
+      staffToken &&
+      staffToken !== 'offline-staff' &&
+      staffToken !== 'offline-owner' &&
+      isOnlineBrowser()
+    ) {
+      try {
+        const res = await fetch('/api/staff/store-open-status', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
+          body: JSON.stringify({ isOpen: openBool }),
+        });
+        const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo; error?: string }>(res);
+        if (parsed.isJson) {
+          if (!res.ok || !parsed.data?.store) {
+            throw new Error(parsed.data?.error || 'Gagal memperbarui status buka/tutup toko.');
+          }
+          updatedStore = normalizeStoreEntity(parsed.data.store);
+          syncedRemote = true;
+        }
+      } catch (err) {
+        if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+    }
+
+    if (isOnlineBrowser() && isStoreSyncEligible(sid, updatedStore)) {
+      try {
+        const fsUpdated = await updateStoreOpenStatusInFirestore(sid, openBool, updatedStore);
+        if (fsUpdated) {
+          updatedStore = normalizeStoreEntity({ ...updatedStore, ...fsUpdated, isOpen: openBool });
+          syncedRemote = true;
+        }
+      } catch (fsErr) {
+        if (!syncedRemote) {
+          throw fsErr;
+        }
+      }
+    }
+
+    if (!syncedRemote && isOnlineBrowser()) {
+      throw new Error('Gagal menyinkronkan status buka/tutup toko.');
+    }
+
+    // Update cached active & discovered store lists immediately so UI reacts even offline
+    await activeAdapter.refreshActiveStore(updatedStore);
+    const cachedList = safeReadLocalStorageJson<StorePublicInfo[]>(
+      getDiscoveredStoresStorageKey(),
+      []
+    );
+    if (cachedList.length > 0) {
+      const nextCached = cachedList.map((item) =>
+        item && item.id === sid ? { ...item, isOpen: openBool } : item
+      );
+      safeWriteLocalStorageJson(getDiscoveredStoresStorageKey(), nextCached);
+    }
+    dispatchLocalStoreSync('store', sid);
+    return updatedStore;
   },
   saveOfflineStoreVerifier,
   saveOfflineOwnerVerifier,

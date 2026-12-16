@@ -141,3 +141,65 @@ export function subscribeToStoreEvents(
     }
   };
 }
+
+export function subscribeToPublicStoresEvents(
+  onEvent: (detail: { storeId?: number; isOpen?: boolean; at?: number }) => void
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+
+  let closed = false;
+  let source: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    try {
+      source = new EventSource('/api/stores/events');
+      source.addEventListener('stores-sync', (ev: MessageEvent) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(String(ev.data || '{}')) as {
+            storeId?: number;
+            isOpen?: boolean;
+            at?: number;
+          };
+          onEvent(parsed);
+        } catch {
+          onEvent({});
+        }
+      });
+
+      source.onerror = () => {
+        if (source) {
+          source.close();
+          source = null;
+        }
+        if (!closed && !reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 4000);
+        }
+      };
+    } catch {
+      // ignore unsupported EventSource errors
+    }
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (source) {
+      source.close();
+      source = null;
+    }
+  };
+}
+

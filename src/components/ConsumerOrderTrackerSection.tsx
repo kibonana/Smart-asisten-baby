@@ -32,6 +32,7 @@ import {
   syncPushSubscriptionWithServer,
   triggerSystemNotification,
 } from '../services/notificationService';
+import { cleanColonLabel, getOrderDisplayNumber } from '../utils/orderNumber';
 import type { SalesOrderRecord, StorePublicInfo } from '../types';
 import {
   STORE_SYNC_WINDOW_EVENT,
@@ -101,19 +102,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   id: {
     defaultTitle: 'Pantau Status Orderan Anda',
     storeFallback: (id) => `Toko #${id}`,
-    notifReadyTitle: (receipt) => `Pesanan #${receipt} Siap Diambil!`,
+    notifReadyTitle: (receipt) => `Pesanan ${receipt} Siap Diambil!`,
     notifReadyBody: (store) => `Belanjaan Anda di ${store} sudah siap di Jalur Prioritas Duluin.`,
-    notifConfirmedTitle: (receipt) => `Pesanan Dikonfirmasi #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pesanan Dikonfirmasi ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} telah menerima pesanan Anda (${count} item · ${total}).`,
-    notifPreparingTitle: (receipt) => `Pesanan #${receipt} Sedang Disiapkan`,
+    notifPreparingTitle: (receipt) => `Pesanan ${receipt} Sedang Disiapkan`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Petugas toko'} di ${store} sedang menyiapkan barang belanja Anda.`,
-    notifPrintedTitle: (receipt) => `Pesanan #${receipt} Selesai Diambil`,
+    notifPrintedTitle: (receipt) => `Pesanan ${receipt} Selesai Diambil`,
     notifPrintedBody: (store) => `Terima kasih telah berbelanja di ${store} melalui Jalur Prioritas Duluin.`,
-    notifCancelledTitle: (receipt) => `Orderan #${receipt} Dibatalkan`,
+    notifCancelledTitle: (receipt) => `Orderan ${receipt} Dibatalkan`,
     notifCancelledBody: (store) => `Pesanan di ${store} telah dibatalkan.`,
     cancelFailFallback: 'Gagal membatalkan orderan. Batas waktu pembatalan mungkin sudah habis.',
     emptyHint: 'Belum ada pesanan aktif yang sedang dipantau.',
-    bannerReadyTitle: (receipt) => `Pesanan #${receipt} Sudah Siap Diambil!`,
+    bannerReadyTitle: (receipt) => `Pesanan ${receipt} Sudah Siap Diambil!`,
     bannerReadyBody: (store, sprinter) =>
       `Belanjaan Anda di ${store} selesai disiapkan${sprinter ? ` oleh ${sprinter}` : ''}. Silakan menuju Kasir Prioritas Duluin.`,
     closeReadyAria: 'Tutup notifikasi pesanan siap',
@@ -132,7 +133,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Total:',
     cancelWindowLabel: (mmss) => `Batas cancel order: ${mmss}`,
     cancelBtn: 'Cancel Orderan',
-    cancelConfirmAsk: (receipt, mmss) => `Yakin ingin membatalkan pesanan #${receipt}? (Sisa waktu ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Yakin ingin membatalkan pesanan ${receipt}? (Sisa waktu ${mmss})`,
     cancelKeepBtn: 'Tidak, Lanjut Pesan',
     cancellingBtn: 'Membatalkan...',
     cancelYesBtn: 'Ya, Batalkan Orderan',
@@ -144,19 +145,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   en: {
     defaultTitle: 'Track Your Order Status',
     storeFallback: (id) => `Store #${id}`,
-    notifReadyTitle: (receipt) => `Order #${receipt} Ready for Pickup!`,
+    notifReadyTitle: (receipt) => `Order ${receipt} Ready for Pickup!`,
     notifReadyBody: (store) => `Your order at ${store} is ready at the Duluin Priority Lane.`,
-    notifConfirmedTitle: (receipt) => `Order Confirmed #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Order Confirmed ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} received your order (${count} items · ${total}).`,
-    notifPreparingTitle: (receipt) => `Preparing Order #${receipt}`,
+    notifPreparingTitle: (receipt) => `Preparing Order ${receipt}`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Store staff'} at ${store} is packing your items.`,
-    notifPrintedTitle: (receipt) => `Order #${receipt} Completed`,
+    notifPrintedTitle: (receipt) => `Order ${receipt} Completed`,
     notifPrintedBody: (store) => `Thank you for shopping at ${store} via Duluin Priority Lane.`,
-    notifCancelledTitle: (receipt) => `Order #${receipt} Cancelled`,
+    notifCancelledTitle: (receipt) => `Order ${receipt} Cancelled`,
     notifCancelledBody: (store) => `Your order at ${store} has been cancelled.`,
     cancelFailFallback: 'Failed to cancel order. The cancellation window may have expired.',
     emptyHint: 'No active orders currently tracked.',
-    bannerReadyTitle: (receipt) => `Order #${receipt} Is Ready for Pickup!`,
+    bannerReadyTitle: (receipt) => `Order ${receipt} Is Ready for Pickup!`,
     bannerReadyBody: (store, sprinter) =>
       `Your groceries at ${store} are packed${sprinter ? ` by ${sprinter}` : ''}. Please head to the Duluin Priority Cashier.`,
     closeReadyAria: 'Dismiss ready order notification',
@@ -175,7 +176,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Total:',
     cancelWindowLabel: (mmss) => `Cancel window: ${mmss}`,
     cancelBtn: 'Cancel Order',
-    cancelConfirmAsk: (receipt, mmss) => `Cancel order #${receipt}? (Time left ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Cancel order ${receipt}? (Time left ${mmss})`,
     cancelKeepBtn: 'No, Keep Order',
     cancellingBtn: 'Cancelling...',
     cancelYesBtn: 'Yes, Cancel Order',
@@ -187,19 +188,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   de: {
     defaultTitle: 'Bestellstatus verfolgen',
     storeFallback: (id) => `Geschäft #${id}`,
-    notifReadyTitle: (receipt) => `Bestellung #${receipt} abholbereit!`,
+    notifReadyTitle: (receipt) => `Bestellung ${receipt} abholbereit!`,
     notifReadyBody: (store) => `Ihr Einkauf bei ${store} steht an der Duluin-Prioritätsspur bereit.`,
-    notifConfirmedTitle: (receipt) => `Bestellung bestätigt #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Bestellung bestätigt ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} hat Ihre Bestellung erhalten (${count} Artikel · ${total}).`,
-    notifPreparingTitle: (receipt) => `Bestellung #${receipt} wird vorbereitet`,
+    notifPreparingTitle: (receipt) => `Bestellung ${receipt} wird vorbereitet`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Ein Mitarbeiter'} bei ${store} stellt Ihre Artikel zusammen.`,
-    notifPrintedTitle: (receipt) => `Bestellung #${receipt} abgeschlossen`,
+    notifPrintedTitle: (receipt) => `Bestellung ${receipt} abgeschlossen`,
     notifPrintedBody: (store) => `Vielen Dank für Ihren Einkauf bei ${store} über die Duluin-Prioritätsspur.`,
-    notifCancelledTitle: (receipt) => `Bestellung #${receipt} storniert`,
+    notifCancelledTitle: (receipt) => `Bestellung ${receipt} storniert`,
     notifCancelledBody: (store) => `Ihre Bestellung bei ${store} wurde storniert.`,
     cancelFailFallback: 'Bestellung konnte nicht storniert werden. Das Storno-Zeitfenster ist eventuell abgelaufen.',
     emptyHint: 'Derzeit werden keine aktiven Bestellungen verfolgt.',
-    bannerReadyTitle: (receipt) => `Bestellung #${receipt} ist abholbereit!`,
+    bannerReadyTitle: (receipt) => `Bestellung ${receipt} ist abholbereit!`,
     bannerReadyBody: (store, sprinter) =>
       `Ihr Einkauf bei ${store} wurde${sprinter ? ` von ${sprinter}` : ''} fertiggestellt. Bitte zur Duluin-Prioritätskasse gehen.`,
     closeReadyAria: 'Abholbenachrichtigung schließen',
@@ -218,7 +219,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Gesamt:',
     cancelWindowLabel: (mmss) => `Storno-Frist: ${mmss}`,
     cancelBtn: 'Bestellung stornieren',
-    cancelConfirmAsk: (receipt, mmss) => `Bestellung #${receipt} wirklich stornieren? (Restzeit ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Bestellung ${receipt} wirklich stornieren? (Restzeit ${mmss})`,
     cancelKeepBtn: 'Nein, behalten',
     cancellingBtn: 'Storniere...',
     cancelYesBtn: 'Ja, stornieren',
@@ -230,19 +231,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   vi: {
     defaultTitle: 'Theo dõi trạng thái đơn hàng',
     storeFallback: (id) => `Cửa hàng #${id}`,
-    notifReadyTitle: (receipt) => `Đơn #${receipt} Đã Sẵn Sàng!`,
+    notifReadyTitle: (receipt) => `Đơn ${receipt} Đã Sẵn Sàng!`,
     notifReadyBody: (store) => `Đơn hàng của bạn tại ${store} đã sẵn sàng tại Làn Ưu Tiên Duluin.`,
-    notifConfirmedTitle: (receipt) => `Đã xác nhận đơn #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Đã xác nhận đơn ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} đã nhận đơn của bạn (${count} món · ${total}).`,
-    notifPreparingTitle: (receipt) => `Đang chuẩn bị đơn #${receipt}`,
+    notifPreparingTitle: (receipt) => `Đang chuẩn bị đơn ${receipt}`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Nhân viên'} tại ${store} đang soạn hàng giúp bạn.`,
-    notifPrintedTitle: (receipt) => `Đơn #${receipt} Đã Hoàn Tất`,
+    notifPrintedTitle: (receipt) => `Đơn ${receipt} Đã Hoàn Tất`,
     notifPrintedBody: (store) => `Cảm ơn bạn đã mua sắm tại ${store} qua Làn Ưu Tiên Duluin.`,
-    notifCancelledTitle: (receipt) => `Đơn #${receipt} Đã Bị Hủy`,
+    notifCancelledTitle: (receipt) => `Đơn ${receipt} Đã Bị Hủy`,
     notifCancelledBody: (store) => `Đơn hàng tại ${store} đã được hủy.`,
     cancelFailFallback: 'Không thể hủy đơn hàng. Có thể thời gian cho phép hủy đã hết.',
     emptyHint: 'Chưa có đơn hàng đang hoạt động nào được theo dõi.',
-    bannerReadyTitle: (receipt) => `Đơn hàng #${receipt} Đã Sẵn Sàng Nhận!`,
+    bannerReadyTitle: (receipt) => `Đơn hàng ${receipt} Đã Sẵn Sàng Nhận!`,
     bannerReadyBody: (store, sprinter) =>
       `Hàng hóa của bạn tại ${store} đã được soạn xong${sprinter ? ` bởi ${sprinter}` : ''}. Vui lòng đến Quầy Ưu Tiên Duluin.`,
     closeReadyAria: 'Đóng thông báo đơn sẵn sàng',
@@ -261,7 +262,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Tổng:',
     cancelWindowLabel: (mmss) => `Thời hạn hủy đơn: ${mmss}`,
     cancelBtn: 'Hủy đơn hàng',
-    cancelConfirmAsk: (receipt, mmss) => `Bạn chắc chắn muốn hủy đơn #${receipt}? (Còn lại ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Bạn chắc chắn muốn hủy đơn ${receipt}? (Còn lại ${mmss})`,
     cancelKeepBtn: 'Không, tiếp tục đặt',
     cancellingBtn: 'Đang hủy...',
     cancelYesBtn: 'Có, Hủy đơn này',
@@ -273,19 +274,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   tl: {
     defaultTitle: 'Subaybayan ang Status ng Order',
     storeFallback: (id) => `Tindahan #${id}`,
-    notifReadyTitle: (receipt) => `Handa na ang Order #${receipt}!`,
+    notifReadyTitle: (receipt) => `Handa na ang Order ${receipt}!`,
     notifReadyBody: (store) => `Handa na ang pinamili mo sa ${store} sa Duluin Priority Lane.`,
-    notifConfirmedTitle: (receipt) => `Nakumpirma ang Order #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Nakumpirma ang Order ${receipt}`,
     notifConfirmedBody: (store, count, total) => `Natanggap ng ${store} ang iyong order (${count} item · ${total}).`,
-    notifPreparingTitle: (receipt) => `Inihahanda ang Order #${receipt}`,
+    notifPreparingTitle: (receipt) => `Inihahanda ang Order ${receipt}`,
     notifPreparingBody: (sprinter, store) => `Inihahanda ni ${sprinter || 'Staff ng tindahan'} sa ${store} ang iyong mga pinamili.`,
-    notifPrintedTitle: (receipt) => `Tapos na ang Order #${receipt}`,
+    notifPrintedTitle: (receipt) => `Tapos na ang Order ${receipt}`,
     notifPrintedBody: (store) => `Salamat sa pamimili sa ${store} gamit ang Duluin Priority Lane.`,
-    notifCancelledTitle: (receipt) => `Kinansela ang Order #${receipt}`,
+    notifCancelledTitle: (receipt) => `Kinansela ang Order ${receipt}`,
     notifCancelledBody: (store) => `Nakansela ang iyong order sa ${store}.`,
     cancelFailFallback: 'Nabigong kanselahin ang order. Maaaring tapos na ang oras ng pagkansela.',
     emptyHint: 'Wala pang aktibong order na sinusubaybayan.',
-    bannerReadyTitle: (receipt) => `Handa nang Kunin ang Order #${receipt}!`,
+    bannerReadyTitle: (receipt) => `Handa nang Kunin ang Order ${receipt}!`,
     bannerReadyBody: (store, sprinter) =>
       `Tapos nang ihanda ang pinamili mo sa ${store}${sprinter ? ` ni ${sprinter}` : ''}. Magtungo sa Duluin Priority Cashier.`,
     closeReadyAria: 'Isara ang abiso ng handang order',
@@ -304,7 +305,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Kabuuan:',
     cancelWindowLabel: (mmss) => `Oras para mag-cancel: ${mmss}`,
     cancelBtn: 'I-cancel ang Order',
-    cancelConfirmAsk: (receipt, mmss) => `Sigurado ka bang ikakansela ang order #${receipt}? (Natitirang oras ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Sigurado ka bang ikakansela ang order ${receipt}? (Natitirang oras ${mmss})`,
     cancelKeepBtn: 'Hindi, Ituloy',
     cancellingBtn: 'Kinakansela...',
     cancelYesBtn: 'Oo, I-cancel',
@@ -316,19 +317,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   ko: {
     defaultTitle: '주문 상태 실시간 확인',
     storeFallback: (id) => `매장 #${id}`,
-    notifReadyTitle: (receipt) => `주문 #${receipt} 픽업 준비 완료!`,
+    notifReadyTitle: (receipt) => `주문 ${receipt} 픽업 준비 완료!`,
     notifReadyBody: (store) => `${store}에서 주문하신 상품이 Duluin 우선 패스트트랙에 준비되었습니다.`,
-    notifConfirmedTitle: (receipt) => `주문 확인 완료 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `주문 확인 완료 ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store}에서 주문을 접수했습니다 (${count}개 품목 · ${total}).`,
-    notifPreparingTitle: (receipt) => `주문 #${receipt} 준비 중`,
+    notifPreparingTitle: (receipt) => `주문 ${receipt} 준비 중`,
     notifPreparingBody: (sprinter, store) => `${store}의 ${sprinter || '담당 직원'}님이 상품을 준비하고 있습니다.`,
-    notifPrintedTitle: (receipt) => `주문 #${receipt} 수령 완료`,
+    notifPrintedTitle: (receipt) => `주문 ${receipt} 수령 완료`,
     notifPrintedBody: (store) => `Duluin 우선 패스트트랙으로 ${store}를 이용해 주셔서 감사합니다.`,
-    notifCancelledTitle: (receipt) => `주문 #${receipt} 취소됨`,
+    notifCancelledTitle: (receipt) => `주문 ${receipt} 취소됨`,
     notifCancelledBody: (store) => `${store} 주문이 취소되었습니다.`,
     cancelFailFallback: '주문을 취소하지 못했습니다. 취소 가능 시간이 지났을 수 있습니다.',
     emptyHint: '현재 추적 중인 진행 주문이 없습니다.',
-    bannerReadyTitle: (receipt) => `주문 #${receipt} 픽업 준비가 완료되었습니다!`,
+    bannerReadyTitle: (receipt) => `주문 ${receipt} 픽업 준비가 완료되었습니다!`,
     bannerReadyBody: (store, sprinter) =>
       `${store}에서 주문하신 상품이${sprinter ? ` ${sprinter}님에 의해` : ''} 준비 완료되었습니다. Duluin 우선 계산대로 이동해 주세요.`,
     closeReadyAria: '준비 완료 알림 닫기',
@@ -347,7 +348,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: '합계:',
     cancelWindowLabel: (mmss) => `취소 가능 남은 시간: ${mmss}`,
     cancelBtn: '주문 취소',
-    cancelConfirmAsk: (receipt, mmss) => `주문 #${receipt}을(를) 취소하시겠습니까? (남은 시간 ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `주문 ${receipt}을(를) 취소하시겠습니까? (남은 시간 ${mmss})`,
     cancelKeepBtn: '아니요, 유지하기',
     cancellingBtn: '취소 중...',
     cancelYesBtn: '네, 주문 취소',
@@ -359,19 +360,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   ja: {
     defaultTitle: 'ご注文状況の追跡',
     storeFallback: (id) => `店舗 #${id}`,
-    notifReadyTitle: (receipt) => `注文 #${receipt} のお渡し準備完了！`,
+    notifReadyTitle: (receipt) => `注文 ${receipt} のお渡し準備完了！`,
     notifReadyBody: (store) => `${store}のご注文商品がDuluin優先レーンに準備できました。`,
-    notifConfirmedTitle: (receipt) => `注文確認完了 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `注文確認完了 ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store}がご注文を受け付けました（${count}点・${total}）。`,
-    notifPreparingTitle: (receipt) => `注文 #${receipt} を準備中`,
+    notifPreparingTitle: (receipt) => `注文 ${receipt} を準備中`,
     notifPreparingBody: (sprinter, store) => `${store}の${sprinter || '店舗スタッフ'}が商品をピッキング中です。`,
-    notifPrintedTitle: (receipt) => `注文 #${receipt} お受け取り完了`,
+    notifPrintedTitle: (receipt) => `注文 ${receipt} お受け取り完了`,
     notifPrintedBody: (store) => `Duluin優先レーンで${store}をご利用いただきありがとうございました。`,
-    notifCancelledTitle: (receipt) => `注文 #${receipt} キャンセル済み`,
+    notifCancelledTitle: (receipt) => `注文 ${receipt} キャンセル済み`,
     notifCancelledBody: (store) => `${store}のご注文はキャンセルされました。`,
     cancelFailFallback: '注文をキャンセルできませんでした。キャンセル期限が過ぎている可能性があります。',
     emptyHint: '現在追跡中の有効なご注文はありません。',
-    bannerReadyTitle: (receipt) => `注文 #${receipt} の準備が完了しました！`,
+    bannerReadyTitle: (receipt) => `注文 ${receipt} の準備が完了しました！`,
     bannerReadyBody: (store, sprinter) =>
       `${store}での商品が${sprinter ? `${sprinter}により` : ''}用意できました。Duluin優先レジへお越しください。`,
     closeReadyAria: '準備完了通知を閉じる',
@@ -390,7 +391,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: '合計:',
     cancelWindowLabel: (mmss) => `キャンセル可能残り時間: ${mmss}`,
     cancelBtn: '注文をキャンセル',
-    cancelConfirmAsk: (receipt, mmss) => `注文 #${receipt} をキャンセルしてもよろしいですか？（残り ${mmss}）`,
+    cancelConfirmAsk: (receipt, mmss) => `注文 ${receipt} をキャンセルしてもよろしいですか？（残り ${mmss}）`,
     cancelKeepBtn: 'いいえ、注文を続ける',
     cancellingBtn: 'キャンセル中...',
     cancelYesBtn: 'はい、キャンセルする',
@@ -402,19 +403,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   ar: {
     defaultTitle: 'تتبع حالة طلبك',
     storeFallback: (id) => `متجر #${id}`,
-    notifReadyTitle: (receipt) => `الطلب #${receipt} جاهز للاستلام!`,
+    notifReadyTitle: (receipt) => `الطلب ${receipt} جاهز للاستلام!`,
     notifReadyBody: (store) => `مشترياتك في ${store} أصبحت جاهزة في مسار الأولوية Duluin.`,
-    notifConfirmedTitle: (receipt) => `تم تأكيد الطلب #${receipt}`,
+    notifConfirmedTitle: (receipt) => `تم تأكيد الطلب ${receipt}`,
     notifConfirmedBody: (store, count, total) => `استلم ${store} طلبك (${count} عناصر · ${total}).`,
-    notifPreparingTitle: (receipt) => `جارٍ تجهيز الطلب #${receipt}`,
+    notifPreparingTitle: (receipt) => `جارٍ تجهيز الطلب ${receipt}`,
     notifPreparingBody: (sprinter, store) => `يقوم ${sprinter || 'موظف المتجر'} في ${store} بتجهيز مشترياتك.`,
-    notifPrintedTitle: (receipt) => `تم استلام الطلب #${receipt}`,
+    notifPrintedTitle: (receipt) => `تم استلام الطلب ${receipt}`,
     notifPrintedBody: (store) => `شكرًا لتسوقك في ${store} عبر مسار الأولوية Duluin.`,
-    notifCancelledTitle: (receipt) => `تم إلغاء الطلب #${receipt}`,
+    notifCancelledTitle: (receipt) => `تم إلغاء الطلب ${receipt}`,
     notifCancelledBody: (store) => `تم إلغاء طلبك في ${store}.`,
     cancelFailFallback: 'تعذر إلغاء الطلب. قد يكون وقت الإلغاء المتاح قد انتهى.',
     emptyHint: 'لا توجد طلبات نشطة قيد التتبع حاليًا.',
-    bannerReadyTitle: (receipt) => `الطلب #${receipt} جاهز الآن للاستلام!`,
+    bannerReadyTitle: (receipt) => `الطلب ${receipt} جاهز الآن للاستلام!`,
     bannerReadyBody: (store, sprinter) =>
       `تم تجهيز مشترياتك في ${store}${sprinter ? ` بواسطة ${sprinter}` : ''}. يرجى التوجه إلى كاشير الأولوية Duluin.`,
     closeReadyAria: 'إغلاق إشعار جاهزية الطلب',
@@ -433,7 +434,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'الإجمالي:',
     cancelWindowLabel: (mmss) => `مهلة الإلغاء: ${mmss}`,
     cancelBtn: 'إلغاء الطلب',
-    cancelConfirmAsk: (receipt, mmss) => `هل أنت متأكد من إلغاء الطلب #${receipt}؟ (الوقت المتبقي ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `هل أنت متأكد من إلغاء الطلب ${receipt}؟ (الوقت المتبقي ${mmss})`,
     cancelKeepBtn: 'لا، متابعة الطلب',
     cancellingBtn: 'جارٍ الإلغاء...',
     cancelYesBtn: 'نعم، إلغاء الطلب',
@@ -445,19 +446,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   zh: {
     defaultTitle: '实时追踪您的订单状态',
     storeFallback: (id) => `门店 #${id}`,
-    notifReadyTitle: (receipt) => `订单 #${receipt} 已备货完成！`,
+    notifReadyTitle: (receipt) => `订单 ${receipt} 已备货完成！`,
     notifReadyBody: (store) => `您在 ${store} 的订单已在 Duluin 优先通道准备就绪。`,
-    notifConfirmedTitle: (receipt) => `订单已确认 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `订单已确认 ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} 已收到您的订单（共 ${count} 件 · ${total}）。`,
-    notifPreparingTitle: (receipt) => `正在准备订单 #${receipt}`,
+    notifPreparingTitle: (receipt) => `正在准备订单 ${receipt}`,
     notifPreparingBody: (sprinter, store) => `${store} 的 ${sprinter || '店员'} 正在为您拣货备货。`,
-    notifPrintedTitle: (receipt) => `订单 #${receipt} 已完成取货`,
+    notifPrintedTitle: (receipt) => `订单 ${receipt} 已完成取货`,
     notifPrintedBody: (store) => `感谢您通过 Duluin 优先通道在 ${store} 购物。`,
-    notifCancelledTitle: (receipt) => `订单 #${receipt} 已取消`,
+    notifCancelledTitle: (receipt) => `订单 ${receipt} 已取消`,
     notifCancelledBody: (store) => `您在 ${store} 的订单已取消。`,
     cancelFailFallback: '取消订单失败，可能已超过可取消时限。',
     emptyHint: '当前暂无正在追踪的进行中订单。',
-    bannerReadyTitle: (receipt) => `订单 #${receipt} 已可前往取货！`,
+    bannerReadyTitle: (receipt) => `订单 ${receipt} 已可前往取货！`,
     bannerReadyBody: (store, sprinter) =>
       `您在 ${store} 的商品已${sprinter ? `由 ${sprinter} ` : ''}备齐，请前往 Duluin 优先收银台取货。`,
     closeReadyAria: '关闭取货提醒',
@@ -476,7 +477,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: '合计：',
     cancelWindowLabel: (mmss) => `可取消倒计时：${mmss}`,
     cancelBtn: '取消订单',
-    cancelConfirmAsk: (receipt, mmss) => `确定要取消订单 #${receipt} 吗？（剩余 ${mmss}）`,
+    cancelConfirmAsk: (receipt, mmss) => `确定要取消订单 ${receipt} 吗？（剩余 ${mmss}）`,
     cancelKeepBtn: '不，继续下单',
     cancellingBtn: '正在取消...',
     cancelYesBtn: '确认取消订单',
@@ -488,19 +489,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   pt: {
     defaultTitle: 'Acompanhar o Estado do Pedido',
     storeFallback: (id) => `Loja #${id}`,
-    notifReadyTitle: (receipt) => `Pedido #${receipt} Pronto para Levantamento!`,
+    notifReadyTitle: (receipt) => `Pedido ${receipt} Pronto para Levantamento!`,
     notifReadyBody: (store) => `As suas compras em ${store} estão prontas na Via Prioritária Duluin.`,
-    notifConfirmedTitle: (receipt) => `Pedido Confirmado #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pedido Confirmado ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} recebeu o seu pedido (${count} itens · ${total}).`,
-    notifPreparingTitle: (receipt) => `A Preparar Pedido #${receipt}`,
+    notifPreparingTitle: (receipt) => `A Preparar Pedido ${receipt}`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Equipa'} em ${store} está a preparar os seus artigos.`,
-    notifPrintedTitle: (receipt) => `Pedido #${receipt} Concluído`,
+    notifPrintedTitle: (receipt) => `Pedido ${receipt} Concluído`,
     notifPrintedBody: (store) => `Obrigado por comprar em ${store} pela Via Prioritária Duluin.`,
-    notifCancelledTitle: (receipt) => `Pedido #${receipt} Cancelado`,
+    notifCancelledTitle: (receipt) => `Pedido ${receipt} Cancelado`,
     notifCancelledBody: (store) => `O seu pedido em ${store} foi cancelado.`,
     cancelFailFallback: 'Falha ao cancelar o pedido. O prazo de cancelamento pode ter terminado.',
     emptyHint: 'Ainda não existem pedidos ativos em acompanhamento.',
-    bannerReadyTitle: (receipt) => `Pedido #${receipt} Já Está Pronto!`,
+    bannerReadyTitle: (receipt) => `Pedido ${receipt} Já Está Pronto!`,
     bannerReadyBody: (store, sprinter) =>
       `As suas compras em ${store} foram preparadas${sprinter ? ` por ${sprinter}` : ''}. Dirija-se à Caixa Prioritária Duluin.`,
     closeReadyAria: 'Fechar aviso de pedido pronto',
@@ -519,7 +520,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Total:',
     cancelWindowLabel: (mmss) => `Prazo para cancelar: ${mmss}`,
     cancelBtn: 'Cancelar Pedido',
-    cancelConfirmAsk: (receipt, mmss) => `Tem a certeza que deseja cancelar #${receipt}? (Resta ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Tem a certeza que deseja cancelar ${receipt}? (Resta ${mmss})`,
     cancelKeepBtn: 'Não, Manter Pedido',
     cancellingBtn: 'A cancelar...',
     cancelYesBtn: 'Sim, Cancelar',
@@ -531,19 +532,19 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
   ms: {
     defaultTitle: 'Pantau Status Pesanan Anda',
     storeFallback: (id) => `Kedai #${id}`,
-    notifReadyTitle: (receipt) => `Pesanan #${receipt} Sedia Diambil!`,
+    notifReadyTitle: (receipt) => `Pesanan ${receipt} Sedia Diambil!`,
     notifReadyBody: (store) => `Barang belanja anda di ${store} sudah sedia di Laluan Keutamaan Duluin.`,
-    notifConfirmedTitle: (receipt) => `Pesanan Disahkan #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pesanan Disahkan ${receipt}`,
     notifConfirmedBody: (store, count, total) => `${store} telah menerima pesanan anda (${count} item · ${total}).`,
-    notifPreparingTitle: (receipt) => `Pesanan #${receipt} Sedang Disediakan`,
+    notifPreparingTitle: (receipt) => `Pesanan ${receipt} Sedang Disediakan`,
     notifPreparingBody: (sprinter, store) => `${sprinter || 'Petugas kedai'} di ${store} sedang menyediakan barang anda.`,
-    notifPrintedTitle: (receipt) => `Pesanan #${receipt} Selesai Diambil`,
+    notifPrintedTitle: (receipt) => `Pesanan ${receipt} Selesai Diambil`,
     notifPrintedBody: (store) => `Terima kasih kerana membeli-belah di ${store} melalui Laluan Keutamaan Duluin.`,
-    notifCancelledTitle: (receipt) => `Pesanan #${receipt} Dibatalkan`,
+    notifCancelledTitle: (receipt) => `Pesanan ${receipt} Dibatalkan`,
     notifCancelledBody: (store) => `Pesanan di ${store} telah dibatalkan.`,
     cancelFailFallback: 'Gagal membatalkan pesanan. Tempoh had pembatalan mungkin sudah tamat.',
     emptyHint: 'Belum ada pesanan aktif yang sedang dipantau.',
-    bannerReadyTitle: (receipt) => `Pesanan #${receipt} Sudah Sedia Diambil!`,
+    bannerReadyTitle: (receipt) => `Pesanan ${receipt} Sudah Sedia Diambil!`,
     bannerReadyBody: (store, sprinter) =>
       `Barang anda di ${store} telah siap disediakan${sprinter ? ` oleh ${sprinter}` : ''}. Sila ke Kaunter Keutamaan Duluin.`,
     closeReadyAria: 'Tutup notifikasi pesanan sedia',
@@ -562,7 +563,7 @@ const ORDER_TRACKER_COPY: Record<AppLanguage, OrderTrackerCopy> = {
     totalLabel: 'Jumlah:',
     cancelWindowLabel: (mmss) => `Had batal pesanan: ${mmss}`,
     cancelBtn: 'Batal Pesanan',
-    cancelConfirmAsk: (receipt, mmss) => `Pasti mahu batalkan pesanan #${receipt}? (Baki masa ${mmss})`,
+    cancelConfirmAsk: (receipt, mmss) => `Pasti mahu batalkan pesanan ${receipt}? (Baki masa ${mmss})`,
     cancelKeepBtn: 'Tidak, Teruskan Pesanan',
     cancellingBtn: 'Membatalkan...',
     cancelYesBtn: 'Ya, Batalkan Pesanan',
@@ -756,9 +757,10 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
       for (const ord of newlyReady) {
         markReadyNotificationSeen(ord.receiptNumber);
         const sName = resolveOrderStoreName(ord);
+        const ordLabel = getOrderDisplayNumber(ord, sName);
         void triggerSystemNotification({
           dedupeKey: `consumer-${ord.receiptNumber}-ready_for_pickup`,
-          title: c.notifReadyTitle(ord.receiptNumber),
+          title: c.notifReadyTitle(ordLabel).replace(/#\s*(?=\S)/g, ''),
           body: c.notifReadyBody(sName),
           tag: `duluin-ready-${ord.receiptNumber}`,
           data: {
@@ -793,10 +795,11 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
       map.set(ord.receiptNumber, currStatus);
 
       const sName = resolveOrderStoreName(ord);
+      const ordLabel = getOrderDisplayNumber(ord, sName);
       if (currStatus === 'incoming' && !prevStatus) {
         void triggerSystemNotification({
           dedupeKey: `consumer-${ord.receiptNumber}-incoming`,
-          title: c.notifConfirmedTitle(ord.receiptNumber),
+          title: c.notifConfirmedTitle(ordLabel).replace(/#\s*(?=\S)/g, ''),
           body: c.notifConfirmedBody(
             sName,
             ord.items.length,
@@ -813,7 +816,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
       } else if (currStatus === 'preparing') {
         void triggerSystemNotification({
           dedupeKey: `consumer-${ord.receiptNumber}-preparing`,
-          title: c.notifPreparingTitle(ord.receiptNumber),
+          title: c.notifPreparingTitle(ordLabel).replace(/#\s*(?=\S)/g, ''),
           body: c.notifPreparingBody(ord.assignedSprinterName ?? undefined, sName),
           tag: `duluin-preparing-${ord.receiptNumber}`,
           data: {
@@ -826,7 +829,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
       } else if (currStatus === 'printed') {
         void triggerSystemNotification({
           dedupeKey: `consumer-${ord.receiptNumber}-printed`,
-          title: c.notifPrintedTitle(ord.receiptNumber),
+          title: c.notifPrintedTitle(ordLabel).replace(/#\s*(?=\S)/g, ''),
           body: c.notifPrintedBody(sName),
           tag: `duluin-printed-${ord.receiptNumber}`,
           data: {
@@ -839,7 +842,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
       } else if (currStatus === 'cancelled') {
         void triggerSystemNotification({
           dedupeKey: `consumer-${ord.receiptNumber}-cancelled`,
-          title: c.notifCancelledTitle(ord.receiptNumber),
+          title: c.notifCancelledTitle(ordLabel).replace(/#\s*(?=\S)/g, ''),
           body: c.notifCancelledBody(sName),
           tag: `duluin-cancelled-${ord.receiptNumber}`,
           data: {
@@ -906,7 +909,11 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
             </span>
             <div className="min-w-0 space-y-0.5">
               <p className="font-display text-sm sm:text-base font-black text-emerald-950">
-                {copy.bannerReadyTitle(readyOrder.receiptNumber)}
+                {copy
+                  .bannerReadyTitle(
+                    getOrderDisplayNumber(readyOrder, resolveOrderStoreName(readyOrder))
+                  )
+                  .replace(/#\s*(?=\S)/g, '')}
               </p>
               <p className="text-xs font-semibold text-emerald-900 leading-relaxed">
                 {copy.bannerReadyBody(resolveOrderStoreName(readyOrder), readyOrder.assignedSprinterName ?? undefined)}
@@ -1004,7 +1011,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                     <span className="font-mono font-extrabold text-[#0369A1]">
-                      #{order.receiptNumber}
+                      {getOrderDisplayNumber(order, orderStoreName)}
                     </span>
                     <span className="text-slate-300" aria-hidden="true">
                       ·
@@ -1103,7 +1110,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
                   {feeAmount > 0 && <span>{copy.serviceFeeAddon(formatRupiah(feeAmount))}</span>}
                 </div>
                 <span className="font-mono text-sm font-extrabold text-[#1E293B] tabular-nums">
-                  {copy.totalLabel} {formatRupiah(order.totalAmount)}
+                  {cleanColonLabel(copy.totalLabel)}: {formatRupiah(order.totalAmount)}
                 </span>
               </div>
 
@@ -1131,7 +1138,12 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
                   ) : (
                     <div className="rounded-xl bg-rose-50 border border-rose-300 p-3 space-y-2.5">
                       <p className="text-xs font-bold text-rose-900">
-                        {copy.cancelConfirmAsk(order.receiptNumber, formatCountdownMmSs(cancelRemainingMs))}
+                        {copy
+                          .cancelConfirmAsk(
+                            getOrderDisplayNumber(order, orderStoreName),
+                            formatCountdownMmSs(cancelRemainingMs)
+                          )
+                          .replace(/#\s*(?=\S)/g, '')}
                       </p>
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         <button
@@ -1186,7 +1198,7 @@ export const ConsumerOrderTrackerSection: React.FC<ConsumerOrderTrackerSectionPr
                   <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span>
                     {copy.showOrderNumberPre}{' '}
-                    <strong className="font-mono">#{order.receiptNumber}</strong>{' '}
+                    <strong className="font-mono">{getOrderDisplayNumber(order, orderStoreName)}</strong>{' '}
                     {copy.showOrderNumberPost}
                   </span>
                 </div>

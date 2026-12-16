@@ -57,6 +57,13 @@ import {
   interleaveAdsFairlyByBrand,
   normalizeAdBrandKey,
 } from '../src/utils/adBrandUtils.ts';
+import {
+  buildAllocatedOrderNumber,
+  formatStoreDisplayOrderNumber,
+  getWibDateKey,
+  parseDailyOrderKey,
+  type AllocatedOrderNumber,
+} from '../src/utils/orderNumber.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -235,6 +242,7 @@ export function initDatabase(): void {
       staff_password_hash TEXT NOT NULL DEFAULT '',
       owner_password_hash TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
+      is_open INTEGER NOT NULL DEFAULT 1,
       is_registered INTEGER NOT NULL DEFAULT 1,
       is_trial INTEGER NOT NULL DEFAULT 0,
       ad_mode TEXT NOT NULL DEFAULT 'developer',
@@ -338,6 +346,7 @@ export function initDatabase(): void {
 
   const storeColumns: Array<[string, string]> = [
     ['ad_mode', `TEXT NOT NULL DEFAULT 'developer'`],
+    ['is_open', `INTEGER NOT NULL DEFAULT 1`],
     ['is_registered', `INTEGER NOT NULL DEFAULT 1`],
     ['custom_background', `TEXT NOT NULL DEFAULT ''`],
     ['owner_user_id', `TEXT NOT NULL DEFAULT ''`],
@@ -693,6 +702,14 @@ function createMultiStoreTables(): void {
       UNIQUE(store_id, receipt_number)
     );
     CREATE INDEX IF NOT EXISTS idx_payment_intents_ref ON payment_intents(payment_reference);
+
+    CREATE TABLE IF NOT EXISTS store_daily_order_counters (
+      store_id INTEGER NOT NULL,
+      date_key TEXT NOT NULL,
+      last_seq INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      PRIMARY KEY (store_id, date_key)
+    );
   `);
 }
 
@@ -828,6 +845,9 @@ function ensureInventoryAndOrderColumns(): void {
       ['ready_at', `TEXT`],
       ['cancelled_at', `TEXT`],
       ['cancel_reason', `TEXT NOT NULL DEFAULT ''`],
+      ['display_order_number', `TEXT NOT NULL DEFAULT ''`],
+      ['order_sequence', `INTEGER NOT NULL DEFAULT 0`],
+      ['order_date_key', `TEXT NOT NULL DEFAULT ''`],
     ];
     for (const [col, def] of orderCols) {
       if (!hasColumn('sales_orders', col)) {
@@ -902,6 +922,7 @@ function mapStorePublic(row: any): StorePublicInfo {
     isBranch: Boolean(row.is_branch),
     branchLabel: String(row.branch_label || ''),
     isActive: Boolean(row.is_active),
+    isOpen: row.is_open === undefined || row.is_open === null ? true : Boolean(row.is_open),
     isRegistered: Boolean(row.is_registered),
     isSubscriptionValid: check.valid,
     blockReason: check.reason,
@@ -1798,6 +1819,22 @@ export function setStoreActiveStatus(storeId: number, isActive: boolean): StoreA
   return mapStoreAdmin(row);
 }
 
+export function setStoreOpenStatus(storeId: number, isOpen: boolean): StoreAdminRecord | null {
+  const info = db
+    .prepare(
+      `UPDATE stores SET is_open = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+    )
+    .run(isOpen ? 1 : 0, storeId);
+  if (info.changes === 0) return null;
+  const row = db
+    .prepare(
+      `SELECT s.*, (SELECT COUNT(*) FROM products p WHERE p.store_id = s.id) as product_count
+       FROM stores s WHERE s.id = ?`
+    )
+    .get(storeId);
+  return mapStoreAdmin(row);
+}
+
 export function deleteStorePermanently(storeId: number): boolean {
   const info = db.prepare(`DELETE FROM stores WHERE id = ?`).run(storeId);
   return info.changes > 0;
@@ -1820,6 +1857,7 @@ export function ensureCloudStoreInLocalDb(input: {
   isBranch?: boolean;
   branchLabel?: string;
   isActive?: boolean;
+  isOpen?: boolean;
   isTrial?: boolean;
   adMode?: string;
   createdAt?: string;
@@ -1849,8 +1887,8 @@ export function ensureCloudStoreInLocalDb(input: {
          id, store_code, user_id, owner_user_id, name, owner_name, address, province, city,
          business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
          name_normalized, address_normalized, staff_password_hash, owner_password_hash,
-         is_active, is_registered, is_trial, ad_mode, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 1, ?, ?, ?, ?)`
+         is_active, is_open, is_registered, is_trial, ad_mode, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, 1, ?, ?, ?, ?)`
     ).run(
       storeId,
       storeCode,
@@ -1870,6 +1908,7 @@ export function ensureCloudStoreInLocalDb(input: {
       normalizeStoreIdentity(cleanName),
       normalizeStoreIdentity(cleanAddress),
       input.isActive === false ? 0 : 1,
+      input.isOpen === false ? 0 : 1,
       input.isTrial ? 1 : 0,
       input.adMode === 'store' ? 'store' : 'developer',
       input.createdAt || nowIso,
@@ -3486,6 +3525,9 @@ interface RawSalesOrderRow {
   id: number;
   store_id: number;
   receipt_number: string;
+  display_order_number?: string;
+  order_sequence?: number;
+  order_date_key?: string;
   session_id: string;
   customer_name: string;
   whatsapp_number: string;
@@ -3524,7 +3566,7 @@ interface RawSalesOrderRow {
   created_at: string;
 }
 
-const SALES_ORDER_SELECT_COLS = `id, store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+const SALES_ORDER_SELECT_COLS = `id, store_id, receipt_number, display_order_number, order_sequence, order_date_key, session_id, customer_name, whatsapp_number, note,
   subtotal_amount, original_subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share, total_amount, is_priority_order, status, printed_at,
   printer_name, assigned_sprinter_id, assigned_sprinter_user_id, assigned_sprinter_name,
   claimed_at, preparing_started_at, ready_at, cancelled_at, cancel_reason,
@@ -3626,11 +3668,24 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
         ? row.original_subtotal_amount
         : row.subtotal_amount;
 
+    const resolvedOrderSeq =
+      typeof row.order_sequence === 'number' && row.order_sequence > 0
+        ? row.order_sequence
+        : parseDailyOrderKey(row.receipt_number)?.sequence || undefined;
+    const resolvedOrderDateKey =
+      (row.order_date_key || '').trim() ||
+      parseDailyOrderKey(row.receipt_number)?.dateKey ||
+      undefined;
+    const resolvedDisplayOrderNumber = (row.display_order_number || '').trim() || undefined;
+
     return {
       id: row.id,
       storeId: row.store_id,
       store_id: row.store_id,
       receiptNumber: row.receipt_number,
+      ...(resolvedDisplayOrderNumber ? { displayOrderNumber: resolvedDisplayOrderNumber } : {}),
+      ...(resolvedOrderSeq ? { orderSequence: resolvedOrderSeq } : {}),
+      ...(resolvedOrderDateKey ? { orderDateKey: resolvedOrderDateKey } : {}),
       sessionId: row.session_id,
       customerName: row.customer_name,
       whatsappNumber: row.whatsapp_number,
@@ -3683,9 +3738,62 @@ function hydrateSalesOrders(orderRows: RawSalesOrderRow[]): SalesOrderRecord[] {
   });
 }
 
+function getStoreMaxDailySequence(storeId: number, dateKey: string): number {
+  const counterRow = db
+    .prepare(`SELECT last_seq FROM store_daily_order_counters WHERE store_id = ? AND date_key = ?`)
+    .get(storeId, dateKey) as { last_seq?: number } | undefined;
+  const orderRow = db
+    .prepare(
+      `SELECT MAX(order_sequence) as max_seq FROM sales_orders WHERE store_id = ? AND order_date_key = ?`
+    )
+    .get(storeId, dateKey) as { max_seq?: number } | undefined;
+  const fromCounter = Math.max(0, Math.floor(Number(counterRow?.last_seq) || 0));
+  const fromOrders = Math.max(0, Math.floor(Number(orderRow?.max_seq) || 0));
+  return Math.max(fromCounter, fromOrders);
+}
+
+export function peekNextStoreOrderNumber(
+  storeId: number,
+  storeName?: string,
+  dateKeyOverride?: string
+): AllocatedOrderNumber {
+  const dateKey =
+    dateKeyOverride && /^\d{8}$/.test(dateKeyOverride) ? dateKeyOverride : getWibDateKey();
+  const resolvedStoreName = (storeName || getStoreById(storeId)?.name || 'Toko').trim() || 'Toko';
+  const nextSeq = getStoreMaxDailySequence(storeId, dateKey) + 1;
+  return buildAllocatedOrderNumber(storeId, resolvedStoreName, nextSeq, dateKey);
+}
+
+export function allocateNextStoreOrderNumber(
+  storeId: number,
+  storeName?: string,
+  dateKeyOverride?: string
+): AllocatedOrderNumber {
+  const dateKey =
+    dateKeyOverride && /^\d{8}$/.test(dateKeyOverride) ? dateKeyOverride : getWibDateKey();
+  const resolvedStoreName = (storeName || getStoreById(storeId)?.name || 'Toko').trim() || 'Toko';
+  let allocatedSeq = 1;
+  const tx = db.transaction(() => {
+    const currentMax = getStoreMaxDailySequence(storeId, dateKey);
+    allocatedSeq = currentMax + 1;
+    db.prepare(
+      `INSERT INTO store_daily_order_counters (store_id, date_key, last_seq, updated_at)
+       VALUES (?, ?, ?, datetime('now', 'localtime'))
+       ON CONFLICT(store_id, date_key) DO UPDATE SET
+         last_seq = MAX(last_seq, excluded.last_seq),
+         updated_at = datetime('now', 'localtime')`
+    ).run(storeId, dateKey, allocatedSeq);
+  });
+  tx();
+  return buildAllocatedOrderNumber(storeId, resolvedStoreName, allocatedSeq, dateKey);
+}
+
 export function recordStoreSale(input: {
   storeId: number;
-  receiptNumber: string;
+  receiptNumber?: string;
+  displayOrderNumber?: string;
+  orderSequence?: number;
+  orderDateKey?: string;
   sessionId?: string;
   customerName?: string;
   whatsappNumber?: string;
@@ -3724,9 +3832,33 @@ export function recordStoreSale(input: {
   createdAt?: string;
   items: SalesOrderItemRecord[];
 }): { saved: boolean; duplicate: boolean; order: SalesOrderRecord | null } {
-  const receiptNumber = input.receiptNumber.trim();
-  if (!receiptNumber || !Array.isArray(input.items) || input.items.length === 0) {
+  if (!Array.isArray(input.items) || input.items.length === 0) {
     throw new Error('Data transaksi dan item belanja wajib lengkap.');
+  }
+
+  let receiptNumber = String(input.receiptNumber || '').trim();
+  let orderSequence = Math.max(0, Math.floor(Number(input.orderSequence) || 0));
+  let orderDateKey = String(input.orderDateKey || '').trim();
+  let displayOrderNumber = String(input.displayOrderNumber || '').trim().slice(0, 140);
+
+  if (!receiptNumber) {
+    const allocated = allocateNextStoreOrderNumber(input.storeId);
+    receiptNumber = allocated.receiptNumber;
+    displayOrderNumber = allocated.displayOrderNumber;
+    orderSequence = allocated.orderSequence;
+    orderDateKey = allocated.orderDateKey;
+  } else {
+    const parsed = parseDailyOrderKey(receiptNumber);
+    if (parsed) {
+      if (!orderSequence) orderSequence = parsed.sequence;
+      if (!orderDateKey) orderDateKey = parsed.dateKey;
+    }
+    if (!displayOrderNumber && orderSequence > 0) {
+      const st = getStoreById(input.storeId);
+      if (st?.name) {
+        displayOrderNumber = formatStoreDisplayOrderNumber(st.name, orderSequence);
+      }
+    }
   }
 
   const existing = db
@@ -3838,7 +3970,8 @@ export function recordStoreSale(input: {
     const info = db
       .prepare(
         `INSERT INTO sales_orders (
-           store_id, receipt_number, session_id, customer_name, whatsapp_number, note,
+           store_id, receipt_number, display_order_number, order_sequence, order_date_key,
+           session_id, customer_name, whatsapp_number, note,
            subtotal_amount, original_subtotal_amount, priority_fee, service_fee, developer_fee_share, store_fee_share,
            total_amount, is_priority_order,
            status, printed_at, printer_name,
@@ -3848,11 +3981,14 @@ export function recordStoreSale(input: {
            payment_target_summary, qris_payload, payment_verified_source,
            payment_commit_hash, payment_verification_proof, paid_at, payment_updated_at,
            payment_expires_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.storeId,
         receiptNumber,
+        displayOrderNumber,
+        orderSequence,
+        orderDateKey,
         (input.sessionId || '').trim(),
         (input.customerName || '').trim(),
         (input.whatsappNumber || '').trim(),
@@ -3891,12 +4027,30 @@ export function recordStoreSale(input: {
         normalizedCreatedAt
       );
 
+    if (orderSequence > 0 && /^\d{8}$/.test(orderDateKey)) {
+      db.prepare(
+        `INSERT INTO store_daily_order_counters (store_id, date_key, last_seq, updated_at)
+         VALUES (?, ?, ?, datetime('now', 'localtime'))
+         ON CONFLICT(store_id, date_key) DO UPDATE SET
+           last_seq = MAX(last_seq, excluded.last_seq),
+           updated_at = datetime('now', 'localtime')`
+      ).run(input.storeId, orderDateKey, orderSequence);
+    }
+
     createdOrderId = Number(info.lastInsertRowid);
     const insertItem = db.prepare(
       `INSERT INTO sales_order_items (
          order_id, store_id, product_id, product_name, brand, variant, category_slug,
          quantity, unit_price, line_total, prep_status, checked, original_line_total, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    const decrementStock = db.prepare(
+      `UPDATE store_inventory
+       SET stock_qty = MAX(0, stock_qty - ?),
+           updated_at = datetime('now', 'localtime')
+       WHERE product_id = ?
+         AND EXISTS (SELECT 1 FROM products WHERE id = ? AND store_id = ?)`
     );
 
     let totalUnits = 0;
@@ -3911,11 +4065,12 @@ export function recordStoreSale(input: {
         Math.round(Number(item.originalLineTotal) || qty * unitPrice)
       );
       const effectiveLineTotal = prepStatus === 'empty' ? 0 : rawLineTotal;
+      const productIdNum = Number(item.productId) || 0;
       totalUnits += qty;
       insertItem.run(
         createdOrderId,
         input.storeId,
-        Number(item.productId) || 0,
+        productIdNum,
         (item.productName || 'Produk').trim(),
         (item.brand || 'Umum').trim() || 'Umum',
         String(item.variant || '').trim().slice(0, 120),
@@ -3928,6 +4083,9 @@ export function recordStoreSale(input: {
         origLineTotal,
         normalizedCreatedAt
       );
+      if (status !== 'cancelled' && prepStatus !== 'empty' && productIdNum > 0) {
+        decrementStock.run(qty, productIdNum, productIdNum, input.storeId);
+      }
     }
 
     if (input.sessionId) {
@@ -4530,6 +4688,29 @@ export function cancelConsumerOrder(
        WHERE id = ? AND store_id = ?`
     ).run(nowIso, reason, row.id, storeId);
 
+    const orderItems = db
+      .prepare(
+        `SELECT product_id, quantity, prep_status
+         FROM sales_order_items
+         WHERE order_id = ?`
+      )
+      .all(row.id) as Array<{ product_id: number; quantity: number; prep_status: string }>;
+
+    const restoreStock = db.prepare(
+      `UPDATE store_inventory
+       SET stock_qty = MIN(1000000, stock_qty + ?),
+           updated_at = datetime('now', 'localtime')
+       WHERE product_id = ?
+         AND EXISTS (SELECT 1 FROM products WHERE id = ? AND store_id = ?)`
+    );
+    for (const item of orderItems) {
+      const pid = Number(item.product_id) || 0;
+      const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+      if (pid > 0 && qty > 0 && normalizeItemPrepStatus(item.prep_status) !== 'empty') {
+        restoreStock.run(qty, pid, pid, storeId);
+      }
+    }
+
     const updated = db
       .prepare(`SELECT ${SALES_ORDER_SELECT_COLS} FROM sales_orders WHERE id = ? AND store_id = ?`)
       .get(row.id, storeId) as RawSalesOrderRow | undefined;
@@ -4917,8 +5098,8 @@ export function reprovisionStoreFromDeviceIfAbsent(
         id, store_code, user_id, owner_user_id, name, owner_name, address, province, city,
         business_category, latitude, longitude, parent_store_id, is_branch, branch_label,
         name_normalized, address_normalized, staff_password_hash, owner_password_hash,
-        is_active, is_registered, ad_mode
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'developer')`
+        is_active, is_open, is_registered, ad_mode
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 'developer')`
     ).run(
       requestedId,
       `DLN-${crypto.randomUUID().slice(0, 8)}`,
@@ -4938,7 +5119,8 @@ export function reprovisionStoreFromDeviceIfAbsent(
       normalizeStoreIdentity(storeInfo.name),
       normalizeStoreIdentity(storeInfo.address || ''),
       staffHash,
-      ownerHash
+      ownerHash,
+      storeInfo.isOpen === false ? 0 : 1
     );
   }
 

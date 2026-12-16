@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import * as webpush from 'web-push';
 import {
   BANNER_UPLOAD_DIR,
+  allocateNextStoreOrderNumber,
   buildBillingRecapGroups,
   bulkUpsertProducts,
   cancelConsumerOrder,
@@ -64,6 +65,7 @@ import {
   logActivity,
   logSearchHistory,
   markStoreOrderPrinted,
+  peekNextStoreOrderNumber,
   recordStoreSale,
   registerConsumer,
   registerFreeStore,
@@ -77,6 +79,7 @@ import {
   searchProducts,
   setAppSetting,
   setStoreActiveStatus,
+  setStoreOpenStatus,
   setStoreCustomBackground,
   settleOnlinePaymentRecord,
   toggleStoreStaffAccountActive,
@@ -104,6 +107,7 @@ import {
   type FcmDeviceTokenRecord,
   type PushSubscriptionRecord,
 } from './server/db.ts';
+import { getOrderDisplayNumber } from './src/utils/orderNumber.ts';
 import { getFirestoreDoc, patchFirestoreDoc } from './server/firestoreRest.ts';
 import {
   normalizeServiceFeeConfig,
@@ -314,6 +318,7 @@ type StoreSyncTopic =
   | 'push_alert';
 
 const storeEventClients = new Map<number, Set<Response>>();
+const publicStoreListEventClients = new Set<Response>();
 
 function broadcastStoreEvent(
   storeId: number,
@@ -333,6 +338,21 @@ function broadcastStoreEvent(
       clientRes.write(`event: store-sync\ndata: ${payload}\n\n`);
     } catch {
       clients.delete(clientRes);
+    }
+  }
+}
+
+function broadcastPublicStoresEvent(detail?: Record<string, unknown>): void {
+  if (publicStoreListEventClients.size === 0) return;
+  const payload = JSON.stringify({
+    at: Date.now(),
+    ...(detail || {}),
+  });
+  for (const clientRes of publicStoreListEventClients) {
+    try {
+      clientRes.write(`event: stores-sync\ndata: ${payload}\n\n`);
+    } catch {
+      publicStoreListEventClients.delete(clientRes);
     }
   }
 }
@@ -629,6 +649,7 @@ async function startServer() {
         isBranch: Boolean(fsStore.isBranch),
         branchLabel: String(fsStore.branchLabel || ''),
         isActive: fsStore.isActive !== false,
+        isOpen: fsStore.isOpen !== false,
         isTrial: Boolean(fsStore.isTrial),
         adMode: String(fsStore.adMode || 'developer'),
         createdAt: typeof fsStore.createdAt === 'string' ? fsStore.createdAt : undefined,
@@ -720,11 +741,16 @@ async function startServer() {
       ]);
       const itemCount = Array.isArray(matchedOrder?.items) ? matchedOrder.items.length : 0;
       const customerLabel = matchedOrder?.customerName || 'Konsumen';
+      const paidStoreName = getStoreById(params.storeId)?.name;
+      const paidDisplayNum = getOrderDisplayNumber(
+        matchedOrder || { receiptNumber: params.receiptNumber },
+        paidStoreName
+      );
       dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
         title:
           sub.role === 'sprinter'
-            ? `Order Baru Masuk (#${params.receiptNumber})`
-            : `Pembayaran Lunas #${params.receiptNumber}`,
+            ? `Order Baru Masuk (${paidDisplayNum})`
+            : `Pembayaran Lunas ${paidDisplayNum}`,
         body:
           sub.role === 'sprinter'
             ? `Ada pesanan baru dari ${customerLabel} - ${itemCount} item. Segera siapkan!`
@@ -747,7 +773,7 @@ async function startServer() {
       });
       if (sprinterFcmTokens.length > 0) {
         void dispatchFcmTokensPush(sprinterFcmTokens, {
-          title: `Order Baru Masuk (#${params.receiptNumber})`,
+          title: `Order Baru Masuk (${paidDisplayNum})`,
           body: `Ada pesanan baru dari ${customerLabel} - ${itemCount} item. Segera siapkan!`,
           tag: `duluin-paid-sprinter-${params.storeId}-${params.receiptNumber}`,
           data: {
@@ -765,7 +791,7 @@ async function startServer() {
         whatsappNumber: matchedOrder?.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Pembayaran Terverifikasi #${params.receiptNumber}`,
+        title: `Pembayaran Terverifikasi ${paidDisplayNum}`,
         body: 'Pembayaran berhasil dikonfirmasi. Pesanan Anda segera diteruskan ke petugas toko.',
         tag: `duluin-paid-consumer-${params.receiptNumber}`,
         data: {
@@ -884,6 +910,31 @@ async function startServer() {
     }
   });
 
+  app.get('/api/stores/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    publicStoreListEventClients.add(res);
+    res.write(`event: connected\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        publicStoreListEventClients.delete(res);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      publicStoreListEventClients.delete(res);
+    });
+  });
+
   app.post('/api/stores/register', (req, res) => {
     try {
       const body = req.body ?? {};
@@ -918,6 +969,7 @@ async function startServer() {
         },
       }));
 
+      broadcastPublicStoresEvent({ storeId: store.id, action: 'register' });
       res.status(201).json({ role: 'owner', token, store });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal mendaftarkan toko baru.' });
@@ -1306,6 +1358,42 @@ async function startServer() {
     }
   });
 
+  app.get('/api/stores/:storeId/orders/next-number-preview', (req, res) => {
+    try {
+      const storeId = Number(req.params.storeId);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const storeName =
+        typeof req.query.storeName === 'string' && req.query.storeName.trim()
+          ? req.query.storeName.trim()
+          : undefined;
+      const preview = peekNextStoreOrderNumber(storeId, storeName);
+      res.json(preview);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memuat pratinjau nomor pesanan.' });
+    }
+  });
+
+  app.post('/api/stores/:storeId/orders/next-number', (req, res) => {
+    try {
+      const storeId = Number(req.params.storeId);
+      if (!Number.isInteger(storeId) || storeId <= 0) {
+        res.status(400).json({ error: 'ID toko tidak valid.' });
+        return;
+      }
+      const storeName =
+        typeof req.body?.storeName === 'string' && req.body.storeName.trim()
+          ? req.body.storeName.trim()
+          : undefined;
+      const allocated = allocateNextStoreOrderNumber(storeId, storeName);
+      res.json(allocated);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal membuat nomor pesanan harian.' });
+    }
+  });
+
   app.post('/api/orders/record', async (req, res) => {
     try {
       const storeId = await validateStoreForConsumerOrder(req.body?.storeId, res);
@@ -1313,9 +1401,21 @@ async function startServer() {
 
       const receiptNumber =
         typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+      const displayOrderNumber =
+        typeof req.body?.displayOrderNumber === 'string'
+          ? req.body.displayOrderNumber.trim().slice(0, 140)
+          : '';
+      const orderSequence =
+        typeof req.body?.orderSequence === 'number' && Number.isFinite(req.body.orderSequence)
+          ? Math.max(0, Math.floor(req.body.orderSequence))
+          : 0;
+      const orderDateKey =
+        typeof req.body?.orderDateKey === 'string' && /^\d{8}$/.test(req.body.orderDateKey.trim())
+          ? req.body.orderDateKey.trim()
+          : '';
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      if (!receiptNumber || rawItems.length === 0) {
-        res.status(400).json({ error: 'Nomor struk dan item belanja wajib diisi.' });
+      if (rawItems.length === 0) {
+        res.status(400).json({ error: 'Item belanja wajib diisi.' });
         return;
       }
 
@@ -1387,7 +1487,10 @@ async function startServer() {
 
       const result = recordStoreSale({
         storeId,
-        receiptNumber,
+        receiptNumber: receiptNumber || undefined,
+        displayOrderNumber: displayOrderNumber || undefined,
+        orderSequence: orderSequence || undefined,
+        orderDateKey: orderDateKey || undefined,
         sessionId: typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '',
         customerName: typeof req.body?.customerName === 'string' ? req.body.customerName.trim().slice(0, 100) : '',
         whatsappNumber: typeof req.body?.whatsappNumber === 'string' ? req.body.whatsappNumber.trim().slice(0, 40) : '',
@@ -1434,8 +1537,9 @@ async function startServer() {
         items,
       });
 
+      const finalReceiptNumber = result.order?.receiptNumber || receiptNumber;
       broadcastStoreEvent(storeId, 'orders', {
-        receiptNumber,
+        receiptNumber: finalReceiptNumber,
         isPriorityOrder: isPriorityReq,
         paymentMethod,
         paymentStatus,
@@ -1443,7 +1547,12 @@ async function startServer() {
 
       const recordedOrder = result.order;
       if (!result.duplicate && recordedOrder) {
+        broadcastStoreEvent(storeId, 'products', {
+          receiptNumber: finalReceiptNumber,
+          reason: 'order_stock_decrement',
+        });
         const recordedStore = getStoreById(storeId);
+        const orderLabel = getOrderDisplayNumber(recordedOrder, recordedStore?.name);
         const staffSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'sprinter', 'owner']);
         const methodText =
           paymentMethod === 'cash'
@@ -1454,19 +1563,19 @@ async function startServer() {
         dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
           title:
             sub.role === 'sprinter'
-              ? `Order Baru Masuk (#${receiptNumber})`
-              : `Pesanan Baru #${receiptNumber}`,
+              ? `Order Baru Masuk (${orderLabel})`
+              : `Pesanan Baru ${orderLabel}`,
           body:
             sub.role === 'sprinter'
               ? `Ada pesanan baru dari ${recordedOrder.customerName || 'Konsumen'} - ${recordedOrder.items.length} item. Segera siapkan!`
               : `${recordedOrder.customerName || 'Konsumen'} · Rp ${totalAmount.toLocaleString('id-ID')} (${methodText})`,
-          tag: `duluin-new-order-${storeId}-${receiptNumber}`,
+          tag: `duluin-new-order-${storeId}-${finalReceiptNumber}`,
           data: {
             targetRole: sub.role,
             storeId,
-            receiptNumber,
+            receiptNumber: finalReceiptNumber,
             status: 'incoming',
-            url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+            url: `/?notifRole=${sub.role}&storeId=${storeId}&receipt=${encodeURIComponent(finalReceiptNumber)}`,
           },
         }));
 
@@ -1476,33 +1585,33 @@ async function startServer() {
         });
         if (sprinterFcmTokens.length > 0) {
           void dispatchFcmTokensPush(sprinterFcmTokens, {
-            title: `Order Baru Masuk (#${receiptNumber})`,
+            title: `Order Baru Masuk (${orderLabel})`,
             body: `Ada pesanan baru dari ${recordedOrder.customerName || 'Konsumen'} - ${recordedOrder.items.length} item. Segera siapkan!`,
-            tag: `duluin-new-order-${storeId}-${receiptNumber}`,
+            tag: `duluin-new-order-${storeId}-${finalReceiptNumber}`,
             data: {
               targetRole: 'sprinter',
               storeId,
-              receiptNumber,
+              receiptNumber: finalReceiptNumber,
               status: 'incoming',
-              url: `/?notifRole=sprinter&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+              url: `/?notifRole=sprinter&storeId=${storeId}&receipt=${encodeURIComponent(finalReceiptNumber)}`,
             },
           });
         }
 
         const consumerSubs = listPushSubscriptionsForConsumerOrder({
-          receiptNumber,
+          receiptNumber: finalReceiptNumber,
           whatsappNumber: recordedOrder.whatsappNumber,
         });
         dispatchWebPushToSubscriptions(consumerSubs, () => ({
-          title: `Pesanan Dikonfirmasi #${receiptNumber}`,
+          title: `Pesanan Dikonfirmasi ${orderLabel}`,
           body: `${recordedStore?.name || 'Toko'} menerima pesanan Anda (${recordedOrder.items.length} item · Rp ${totalAmount.toLocaleString('id-ID')}).`,
-          tag: `duluin-confirmed-${receiptNumber}`,
+          tag: `duluin-confirmed-${finalReceiptNumber}`,
           data: {
             targetRole: 'consumer',
             storeId,
-            receiptNumber,
+            receiptNumber: finalReceiptNumber,
             status: 'incoming',
-            url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(receiptNumber)}`,
+            url: `/?notifRole=consumer&storeId=${storeId}&receipt=${encodeURIComponent(finalReceiptNumber)}`,
           },
         }));
 
@@ -1596,11 +1705,17 @@ async function startServer() {
         receiptNumber,
         status: 'cancelled',
       });
+      broadcastStoreEvent(storeId, 'products', {
+        receiptNumber,
+        reason: 'order_cancel_stock_restore',
+      });
 
       const cancelledOrder = result.order;
+      const cancelledStore = getStoreById(storeId);
+      const cancelledLabel = getOrderDisplayNumber(cancelledOrder, cancelledStore?.name);
       const staffSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'sprinter', 'owner']);
       dispatchWebPushToSubscriptions(staffSubs, (sub) => ({
-        title: `Orderan Dibatalkan #${receiptNumber}`,
+        title: `Orderan Dibatalkan ${cancelledLabel}`,
         body: `${cancelledOrder.customerName || 'Konsumen'} membatalkan pesanan.`,
         tag: `duluin-cancel-${storeId}-${receiptNumber}`,
         data: {
@@ -1617,7 +1732,7 @@ async function startServer() {
         whatsappNumber: cancelledOrder.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Orderan #${receiptNumber} Dibatalkan`,
+        title: `Orderan ${cancelledLabel} Dibatalkan`,
         body: 'Pembatalan pesanan Anda telah dikonfirmasi.',
         tag: `duluin-cancelled-${receiptNumber}`,
         data: {
@@ -2844,6 +2959,36 @@ async function startServer() {
     }
   });
 
+  app.patch('/api/staff/store-open-status', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      if (typeof req.body?.isOpen !== 'boolean') {
+        res.status(400).json({ error: 'Parameter status buka/tutup toko (isOpen) tidak valid.' });
+        return;
+      }
+      const storeId = req.staffStoreId!;
+      const isOpen = req.body.isOpen;
+      const updated = setStoreOpenStatus(storeId, isOpen);
+      if (!updated) {
+        res.status(404).json({ error: 'Toko tidak ditemukan.' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const existingFsStore = await getFirestoreDoc(`stores/${storeId}`).catch(() => null);
+      if (existingFsStore) {
+        await patchFirestoreDoc(
+          `stores/${storeId}`,
+          { isOpen, updatedAt: nowIso },
+          ['isOpen', 'updatedAt']
+        ).catch(() => {});
+      }
+      broadcastStoreEvent(storeId, 'store', { isOpen });
+      broadcastPublicStoresEvent({ storeId, isOpen });
+      res.json({ store: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal memperbarui status buka/tutup toko.' });
+    }
+  });
+
   app.put('/api/staff/background', requireNonSprinterStaffAuth, (req: StaffRequest, res) => {
     try {
       const rawUrl = typeof req.body?.backgroundUrl === 'string' ? req.body.backgroundUrl.trim() : '';
@@ -3484,12 +3629,14 @@ async function startServer() {
         assignedSprinterName: claimedOrder.assignedSprinterName,
       });
 
+      const claimedStoreName = getStoreById(storeId)?.name;
+      const claimedDisplayNum = getOrderDisplayNumber(claimedOrder, claimedStoreName);
       const consumerSubs = listPushSubscriptionsForConsumerOrder({
         receiptNumber,
         whatsappNumber: claimedOrder.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Pesanan #${receiptNumber} Sedang Disiapkan`,
+        title: `Pesanan ${claimedDisplayNum} Sedang Disiapkan`,
         body: `${sprinterName} sedang menyiapkan barang belanja Anda.`,
         tag: `duluin-preparing-${receiptNumber}`,
         data: {
@@ -3503,7 +3650,7 @@ async function startServer() {
 
       const cashierSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'owner']);
       dispatchWebPushToSubscriptions(cashierSubs, (sub) => ({
-        title: `Sedang Disiapkan #${receiptNumber}`,
+        title: `Sedang Disiapkan ${claimedDisplayNum}`,
         body: `${sprinterName} mulai menyiapkan pesanan ${claimedOrder.customerName || 'Konsumen'}.`,
         tag: `duluin-cashier-prep-${storeId}-${receiptNumber}`,
         data: {
@@ -3628,12 +3775,13 @@ async function startServer() {
 
       const readyStore = getStoreById(storeId);
       const readyStoreName = readyStore?.name || 'Toko';
+      const readyDisplayNum = getOrderDisplayNumber(result.order, readyStore?.name);
       const consumerSubs = listPushSubscriptionsForConsumerOrder({
         receiptNumber,
         whatsappNumber: result.order.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Pesanan Siap Diambil! (#${receiptNumber})`,
+        title: `Pesanan Siap Diambil! (${readyDisplayNum})`,
         body: `Pesanan Anda di ${readyStoreName} sudah selesai disiapkan oleh Sprinter. Silakan diambil.`,
         tag: `duluin-ready-${receiptNumber}`,
         data: {
@@ -3652,7 +3800,7 @@ async function startServer() {
       });
       if (consumerFcmTokens.length > 0) {
         void dispatchFcmTokensPush(consumerFcmTokens, {
-          title: `Pesanan Siap Diambil! (#${receiptNumber})`,
+          title: `Pesanan Siap Diambil! (${readyDisplayNum})`,
           body: `Pesanan Anda di ${readyStoreName} sudah selesai disiapkan oleh Sprinter. Silakan diambil.`,
           tag: `duluin-ready-${receiptNumber}`,
           data: {
@@ -3667,7 +3815,7 @@ async function startServer() {
 
       const cashierSubs = listPushSubscriptionsForStoreStaff(storeId, ['staff', 'owner']);
       dispatchWebPushToSubscriptions(cashierSubs, (sub) => ({
-        title: `Siap Cetak Struk #${receiptNumber}`,
+        title: `Siap Cetak Struk ${readyDisplayNum}`,
         body: `Sprinter selesai menyiapkan orderan ${result.order?.customerName || 'Konsumen'}.`,
         tag: `duluin-cashier-ready-${storeId}-${receiptNumber}`,
         data: {
@@ -3829,12 +3977,13 @@ async function startServer() {
         paymentStatus: updated.paymentStatus,
       });
 
+      const printedDisplayNum = getOrderDisplayNumber(updated, getStoreById(storeId)?.name);
       const consumerSubs = listPushSubscriptionsForConsumerOrder({
         receiptNumber,
         whatsappNumber: updated.whatsappNumber,
       });
       dispatchWebPushToSubscriptions(consumerSubs, () => ({
-        title: `Pesanan #${receiptNumber} Selesai Diambil`,
+        title: `Pesanan ${printedDisplayNum} Selesai Diambil`,
         body: 'Terima kasih telah berbelanja lewat Jalur Prioritas Duluin!',
         tag: `duluin-printed-${receiptNumber}`,
         data: {
@@ -3995,6 +4144,7 @@ async function startServer() {
         lastActivityText: `Memperbarui data toko "${updated.name}"`,
       });
       broadcastStoreEvent(storeId, 'store');
+      broadcastPublicStoresEvent({ storeId });
       res.json({ store: updated, state });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal memperbarui data toko.' });
@@ -4020,6 +4170,8 @@ async function startServer() {
           ? `Mengaktifkan kembali toko "${updated.name}"`
           : `Menonaktifkan sementara toko "${updated.name}"`,
       });
+      broadcastStoreEvent(storeId, 'store');
+      broadcastPublicStoresEvent({ storeId, isActive });
       res.json({ store: updated, state });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Gagal mengubah status toko.' });

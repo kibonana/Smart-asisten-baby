@@ -1,6 +1,7 @@
 import { formatRupiah } from '../constants/categories';
 import { toFriendlyErrorMessage } from '../services/apiClient';
 import type { CartItem, SalesOrderItemRecord, SalesOrderRecord } from '../types';
+import { getOrderDisplayNumber } from './orderNumber';
 
 interface BluetoothRemoteGATTCharacteristicLike {
   properties: {
@@ -51,6 +52,7 @@ export interface PrintableReceiptItem {
 
 export interface ReceiptPrintPayload {
   receiptNumber: string;
+  displayOrderNumber?: string;
   storeName: string;
   customerName?: string;
   whatsappNumber?: string;
@@ -267,6 +269,7 @@ export function salesOrderToReceiptPayload(
   const resolvedFee = Math.max(0, Math.round(Number(order.serviceFee ?? order.priorityFee) || 0));
   return {
     receiptNumber: order.receiptNumber,
+    displayOrderNumber: getOrderDisplayNumber(order, storeName),
     storeName,
     customerName: order.customerName,
     whatsappNumber: order.whatsappNumber,
@@ -285,11 +288,12 @@ export function salesOrderToReceiptPayload(
 export function buildReceiptTextLines(payload: ReceiptPrintPayload): string[] {
   const normalizedItems = normalizeItems(payload.items);
   const formattedDateTime = format24HourDateTime(payload.createdAt);
+  const orderDisplay = payload.displayOrderNumber || payload.receiptNumber;
 
   const lines: string[] = [
     toAsciiThermal(payload.storeName).toUpperCase(),
     'Duluin - Jalur Prioritas Belanja',
-    `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
+    `No. Order: ${toAsciiThermal(orderDisplay)}`,
     `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
   ];
 
@@ -364,7 +368,7 @@ export function buildEscPosReceipt(payload: ReceiptPrintPayload): Uint8Array {
   pushBytes(0x1b, 0x45, 0x00);
   pushText([
     'Duluin - Jalur Prioritas Belanja',
-    `No. Order: ${toAsciiThermal(payload.receiptNumber)}`,
+    `No. Order: ${toAsciiThermal(payload.displayOrderNumber || payload.receiptNumber)}`,
     `Waktu    : ${toAsciiThermal(formattedDateTime)}`,
     ...(payload.customerName
       ? [`Konsumen : ${toAsciiThermal(payload.customerName)}`]

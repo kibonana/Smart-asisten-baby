@@ -70,6 +70,10 @@
         "isActive": {
           "type": "boolean"
         },
+        "isOpen": {
+          "type": "boolean",
+          "description": "Operational store status (true = Buka/Aktif, false = Tutup/Offline)"
+        },
         "isRegistered": {
           "type": "boolean"
         },
@@ -297,6 +301,9 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "displayOrderNumber": { "type": "string", "maxLength": 140 },
+        "orderSequence": { "type": "integer" },
+        "orderDateKey": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[0-9]{8}$" },
         "sessionId": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "whatsappNumber": { "type": "string", "maxLength": 40 },
@@ -503,6 +510,23 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["tokenId", "fcmToken", "role", "updatedAt"]
+    },
+    "AppInfoItem": {
+      "title": "AppInfoItem",
+      "description": "Developer-managed Q&A item with proportional answer image displayed in Pusat Informasi",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "question": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "answerImageUrl": { "type": "string", "minLength": 10, "maxLength": 650000 },
+        "imageWidth": { "type": "integer" },
+        "imageHeight": { "type": "integer" },
+        "sortOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "question", "answerImageUrl", "sortOrder", "isActive", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -561,6 +585,10 @@
     "/device_tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/DeviceToken" },
       "description": "Registered FCM/WebPush device tokens indexed by role and outletId"
+    },
+    "/app_info_items/{itemId}": {
+      "schema": { "$ref": "#/entities/AppInfoItem" },
+      "description": "Developer-managed App Info Q&A items synced live to Pusat Informasi on the initial home screen"
     }
   }
 }

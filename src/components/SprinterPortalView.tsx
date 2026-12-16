@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Inbox,
@@ -18,11 +19,13 @@ import {
   X,
 } from 'lucide-react';
 import { formatRupiah, resolveCategoryName } from '../constants/categories';
-import { toFriendlyErrorMessage } from '../services/apiClient';
+import { safeParseJsonResponse, toFriendlyErrorMessage } from '../services/apiClient';
+import { updateSavedStoreSession } from '../services/authService';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
 import {
   subscribeStoreCategoriesInFirestore,
+  subscribeStoreInFirestore,
   subscribeStoreOrdersInFirestore,
 } from '../services/firestoreSync';
 import { triggerSystemNotification } from '../services/notificationService';
@@ -39,6 +42,7 @@ import type {
   StoreStaffAccount,
 } from '../types';
 import { format24HourTime } from '../utils/bluetoothPrinter';
+import { getOrderDisplayNumber } from '../utils/orderNumber';
 import {
   STORE_SYNC_WINDOW_EVENT,
   dispatchLocalStoreSync,
@@ -126,19 +130,31 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     [sprinterAccount, store.userId, copy.defaultSprinterName]
   );
 
+  const [currentStore, setCurrentStore] = useState<StorePublicInfo>(store);
+  useEffect(() => {
+    setCurrentStore(store);
+  }, [store]);
+
   const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
   const [storeCategories, setStoreCategories] = useState<StoreCategoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeSubTab, setActiveSubTab] = useState<'incoming' | 'ready'>('incoming');
+  const [orderPage, setOrderPage] = useState(1);
+  const SPRINTER_ORDERS_PER_PAGE = 3;
   const [selectedReceiptNumber, setSelectedReceiptNumber] = useState<string | null>(null);
   const [selectedCategorySlug, setSelectedCategorySlug] = useState<string | null>(null);
   const [claimingReceipt, setClaimingReceipt] = useState<string | null>(null);
   const [updatingItemKey, setUpdatingItemKey] = useState<string | null>(null);
   const [completingReady, setCompletingReady] = useState(false);
+  const [togglingStoreOpen, setTogglingStoreOpen] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const knownIncomingReceiptsRef = React.useRef<Set<string>>(new Set());
   const sprinterHydratedRef = React.useRef(false);
+
+  useEffect(() => {
+    setOrderPage(1);
+  }, [activeSubTab]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -176,7 +192,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               const safeItems = getSafeOrderItems(ord);
               void triggerSystemNotification({
                 dedupeKey: `sprinter-new-${store.id}-${ord.receiptNumber}`,
-                title: `Order Baru Masuk (#${ord.receiptNumber})`,
+                title: `Order Baru Masuk (${getOrderDisplayNumber(ord, store.name)})`,
                 body: `Ada pesanan baru dari ${ord.customerName || c.defaultCustomerName} - ${safeItems.length} item. Segera siapkan!`,
                 tag: `duluin-new-order-${store.id}-${ord.receiptNumber}`,
                 data: {
@@ -219,6 +235,23 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
         void loadOrders(true);
       } else if (ev.topic === 'products') {
         void loadCategories();
+      } else if (ev.topic === 'store') {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/stores/${storeId}`);
+            const parsed = await safeParseJsonResponse<{ store?: StorePublicInfo }>(res);
+            if (res.ok && parsed.isJson && parsed.data?.store) {
+              const latest = {
+                ...parsed.data.store,
+                isOpen: parsed.data.store.isOpen !== false,
+              };
+              setCurrentStore(latest);
+              updateSavedStoreSession({ store: latest });
+            }
+          } catch {
+            // fallback handled by Firestore
+          }
+        })();
       } else if (ev.topic === 'push_alert' && ev.payload) {
         if (ev.payload.targetRole === 'sprinter') {
           void triggerSystemNotification({
@@ -246,10 +279,16 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
 
+    let unsubFsStore: () => void = () => {};
     let unsubFsOrders: () => void = () => {};
     let unsubFsCats: () => void = () => {};
 
     if (isFirebaseConfigured) {
+      unsubFsStore = subscribeStoreInFirestore(storeId, (remoteStore) => {
+        if (!remoteStore?.store) return;
+        setCurrentStore((prev) => ({ ...prev, ...remoteStore.store }));
+        updateSavedStoreSession({ store: remoteStore.store });
+      });
       unsubFsOrders = subscribeStoreOrdersInFirestore(storeId, (remoteOrders) => {
         void dataRepository
           .syncOrdersSnapshot(storeId, remoteOrders)
@@ -273,6 +312,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     return () => {
       unsubSse();
       unsubPushBc();
+      unsubFsStore();
       unsubFsOrders();
       unsubFsCats();
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
@@ -313,7 +353,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
         setNotice({
           type: 'ok',
           text: copyRef.current.focusReadyNotice(
-            match.receiptNumber,
+            getOrderDisplayNumber(match, store.name),
             match.customerName || copyRef.current.defaultCustomerName
           ),
         });
@@ -338,7 +378,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setSelectedCategorySlug(null);
       setNotice({
         type: 'err',
-        text: copyRef.current.orderCancelledNotice(activeOrder.receiptNumber),
+        text: copyRef.current.orderCancelledNotice(getOrderDisplayNumber(activeOrder, store.name)),
       });
       return;
     }
@@ -352,7 +392,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setNotice({
         type: 'err',
         text: copyRef.current.orderLockedByOtherNotice(
-          activeOrder.receiptNumber,
+          getOrderDisplayNumber(activeOrder, store.name),
           activeOrder.assignedSprinterName
         ),
       });
@@ -525,8 +565,10 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       );
       dispatchLocalStoreSync('orders', store.id, updated.receiptNumber);
 
+      const readyDisplayNum = getOrderDisplayNumber(updated, store.name);
       void triggerConsumerReadyNotification({
         orderId: updated.receiptNumber,
+        displayOrderNumber: readyDisplayNum,
         storeId: store.id,
         storeName: store.name,
         phone: updated.whatsappNumber || activeOrder.whatsappNumber,
@@ -537,7 +579,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
       setActiveSubTab('ready');
       setNotice({
         type: 'ok',
-        text: copy.orderCompletedNotice(updated.receiptNumber),
+        text: copy.orderCompletedNotice(readyDisplayNum),
       });
     } catch (err: unknown) {
       setNotice({
@@ -550,31 +592,81 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
     }
   };
 
+  const isStoreOpen = currentStore.isOpen !== false;
+
+  const handleToggleStoreOpen = async () => {
+    if (togglingStoreOpen) return;
+    const nextOpen = !isStoreOpen;
+    setTogglingStoreOpen(true);
+    setNotice(null);
+    try {
+      const updated = await dataRepository.setStoreOpenStatus(
+        currentStore.id,
+        nextOpen,
+        staffToken,
+        currentStore
+      );
+      setCurrentStore(updated);
+      updateSavedStoreSession({ store: updated });
+      setNotice({
+        type: 'ok',
+        text: nextOpen ? copy.okStoreOpened : copy.okStoreClosed,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.errStoreOpenToggle)),
+      });
+    } finally {
+      setTogglingStoreOpen(false);
+    }
+  };
+
+  const totalIncomingPages = Math.max(
+    1,
+    Math.ceil(incomingQueueOrders.length / SPRINTER_ORDERS_PER_PAGE)
+  );
+  const safeIncomingPage = Math.min(orderPage, totalIncomingPages);
+  const pagedIncomingOrders = incomingQueueOrders.slice(
+    (safeIncomingPage - 1) * SPRINTER_ORDERS_PER_PAGE,
+    safeIncomingPage * SPRINTER_ORDERS_PER_PAGE
+  );
+
+  const totalReadyPages = Math.max(
+    1,
+    Math.ceil(readyPickupOrders.length / SPRINTER_ORDERS_PER_PAGE)
+  );
+  const safeReadyPage = Math.min(orderPage, totalReadyPages);
+  const pagedReadyOrders = readyPickupOrders.slice(
+    (safeReadyPage - 1) * SPRINTER_ORDERS_PER_PAGE,
+    safeReadyPage * SPRINTER_ORDERS_PER_PAGE
+  );
+
   return (
-    <div dir={dir} className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#1E293B]">
-      {/* Sprinter-Only Focused Top Header */}
+    <div dir={dir} className="min-h-[100dvh] flex flex-col bg-[#F8FAFC] text-[#1E293B]">
+      {/* Sprinter-Only Focused Compact Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 min-h-[60px] py-2 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <DuluinLogoMark className="w-8 h-8 shrink-0" />
+        <div className="w-full max-w-4xl mx-auto px-3 sm:px-6 min-h-[52px] py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <DuluinLogoMark className="w-7 h-7 shrink-0" />
             <div className="min-w-0">
-              <p className="font-display text-sm sm:text-base font-extrabold text-[#0F172A] truncate">
+              <p className="font-display text-xs sm:text-base font-extrabold text-[#0F172A] truncate">
                 {copy.headerTitle(store.name)}
               </p>
-              <p className="text-[11px] sm:text-xs font-semibold text-[#047857] truncate">
+              <p className="text-[10px] sm:text-xs font-semibold text-[#047857] truncate">
                 {copy.headerSubtitle(sprinterInfo.name, sprinterInfo.userId)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <LanguageSwitcher />
             <button
               type="button"
               onClick={() => void loadOrders(false)}
               disabled={loading}
               aria-label={copy.reloadAria}
-              className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-4 h-4 text-[#0284C7] ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{copy.reloadBtn}</span>
@@ -583,22 +675,51 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
               <span>{copy.logoutBtn}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pt-4 pb-24 space-y-4">
+      <main className="w-full max-w-4xl mx-auto px-3 sm:px-6 pt-2.5 pb-10 space-y-2.5">
         <NotificationPermissionBanner
           role="sprinter"
           token={staffToken}
-          storeId={store.id}
+          storeId={currentStore.id}
           compact
         />
+
+        <div className="flex items-center justify-between gap-2 rounded-2xl bg-white border border-slate-200 px-3 py-2 shadow-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isStoreOpen ? 'bg-emerald-500' : 'bg-slate-400'
+              }`}
+            />
+            <span className="font-display text-xs sm:text-sm font-extrabold text-[#0F172A] truncate">
+              {copy.storeOpenControlLabel}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isStoreOpen}
+            onClick={() => void handleToggleStoreOpen()}
+            disabled={togglingStoreOpen}
+            className={`min-h-[32px] px-3 py-1 rounded-full border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 shrink-0 ${
+              isStoreOpen
+                ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+            }`}
+          >
+            {togglingStoreOpen && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+            <span>{isStoreOpen ? copy.storeOpenBadge : copy.storeClosedBadge}</span>
+          </button>
+        </div>
 
         {notice && (
           <div
@@ -655,7 +776,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
               <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#0F172A]">
-                    {copy.orderHeading(activeOrder.receiptNumber)}
+                    {copy.orderHeading(getOrderDisplayNumber(activeOrder, store.name))}
                   </h1>
                   <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
                     {copy.consumerLabel}{' '}
@@ -968,8 +1089,8 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  {incomingQueueOrders.map((order) => {
+                <div className="space-y-2.5">
+                  {pagedIncomingOrders.map((order) => {
                     const safeItems = getSafeOrderItems(order);
                     const isPreparing = order.status === 'preparing';
                     const mine = isPreparing && isOrderClaimedBySelf(order, sprinterInfo, store);
@@ -983,7 +1104,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                     return (
                       <article
                         key={order.receiptNumber}
-                        className={`rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 ${
+                        className={`rounded-2xl border p-3 sm:p-4 shadow-xs space-y-2 ${
                           mine
                             ? 'bg-emerald-50/40 border-emerald-300'
                             : lockedByOther
@@ -994,7 +1115,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
                             <span className="font-display font-extrabold text-[#0F172A]">
-                              {copy.orderHeading(order.receiptNumber)}
+                              {copy.orderHeading(getOrderDisplayNumber(order, store.name))}
                             </span>
                             <span className="text-slate-300" aria-hidden="true">
                               ·
@@ -1011,13 +1132,13 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                           </span>
                         </div>
 
-                        <div className="space-y-1 text-xs sm:text-sm text-slate-600">
-                          <p className="flex items-center gap-2 font-bold text-[#0F172A]">
-                            <User className="w-4 h-4 text-slate-500 shrink-0" />
+                        <div className="space-y-0.5 text-xs text-slate-600">
+                          <p className="flex items-center gap-1.5 font-bold text-[#0F172A]">
+                            <User className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             <span>{order.customerName || copy.defaultCustomerName}</span>
                           </p>
-                          <p className="flex items-center gap-2">
-                            <ShoppingBag className="w-4 h-4 text-slate-500 shrink-0" />
+                          <p className="flex items-center gap-1.5">
+                            <ShoppingBag className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             <span className="tabular-nums">
                               {copy.itemKindsSummary(itemCount, safeItems.length)} ·{' '}
                               <strong className="font-mono text-[#0F172A]">
@@ -1030,7 +1151,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         {lockedByOther ? (
                           <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-extrabold text-amber-800 inline-flex items-center gap-1.5">
-                              <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                              <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                               <span>
                                 {copy.handledByPrefix}{' '}
                                 {order.assignedSprinterName || copy.otherSprinter}
@@ -1040,12 +1161,12 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               type="button"
                               disabled={isClaiming}
                               onClick={() => void handleOpenOrClaimOrder(order, true)}
-                              className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                             >
                               {isClaiming ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <ChevronRight className="w-4 h-4" />
+                                <ChevronRight className="w-3.5 h-3.5" />
                               )}
                               <span>
                                 {isClaiming ? copy.claimingBtn : copy.takeoverAndPrepBtn}
@@ -1065,16 +1186,16 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                               type="button"
                               disabled={isClaiming}
                               onClick={() => void handleOpenOrClaimOrder(order)}
-                              className={`min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                              className={`min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                                 mine
                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                   : 'bg-[#0F172A] hover:bg-slate-800 text-white'
                               }`}
                             >
                               {isClaiming ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <ChevronRight className="w-4 h-4" />
+                                <ChevronRight className="w-3.5 h-3.5" />
                               )}
                               <span>
                                 {isClaiming
@@ -1089,11 +1210,37 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                       </article>
                     );
                   })}
+
+                  {totalIncomingPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={safeIncomingPage <= 1}
+                        onClick={() => setOrderPage((p) => Math.max(1, p - 1))}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        <span>Sebelumnya</span>
+                      </button>
+                      <span className="text-xs font-bold text-slate-600 tabular-nums">
+                        {safeIncomingPage} / {totalIncomingPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeIncomingPage >= totalIncomingPages}
+                        onClick={() => setOrderPage((p) => Math.min(totalIncomingPages, p + 1))}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <span>Berikutnya</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             ) : readyPickupOrders.length === 0 ? (
-              <div className="rounded-3xl bg-white border-2 border-dashed border-slate-200 p-10 text-center space-y-2">
-                <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
+              <div className="rounded-3xl bg-white border-2 border-dashed border-slate-200 p-8 text-center space-y-2">
+                <CheckCircle2 className="w-9 h-9 text-emerald-400 mx-auto" />
                 <h2 className="font-display text-base font-extrabold text-[#0F172A]">
                   {copy.emptyReadyTitle}
                 </h2>
@@ -1102,19 +1249,19 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {readyPickupOrders.map((order) => {
+              <div className="space-y-2.5">
+                {pagedReadyOrders.map((order) => {
                   const safeItems = getSafeOrderItems(order);
                   const emptyCount = safeItems.filter((i) => i.prepStatus === 'empty').length;
                   const readyEndMs = order.readyAt ? Date.parse(order.readyAt) : nowMs;
                   return (
                     <article
                       key={order.receiptNumber}
-                      className="rounded-2xl bg-emerald-50/60 border border-emerald-200 p-4 sm:p-5 space-y-2"
+                      className="rounded-2xl bg-emerald-50/60 border border-emerald-200 p-3.5 space-y-1.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-display text-sm font-extrabold text-emerald-950">
-                          {copy.readyCashierBadge(order.receiptNumber)}
+                          {copy.readyCashierBadge(getOrderDisplayNumber(order, store.name))}
                         </span>
                         <span className="font-mono text-xs font-bold text-emerald-800 tabular-nums">
                           {copy.durationLabel(formatStopwatchMmSs(order.createdAt, readyEndMs))}
@@ -1126,7 +1273,7 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                         {copy.sprinterLabel}{' '}
                         <strong>{order.assignedSprinterName || sprinterInfo.name}</strong>
                       </p>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-0.5">
                         <span className="font-mono font-extrabold text-[#0F172A] tabular-nums">
                           {copy.cashierTotalLabel} {formatRupiah(order.totalAmount)}
                         </span>
@@ -1139,6 +1286,32 @@ export const SprinterPortalView: React.FC<SprinterPortalViewProps> = ({
                     </article>
                   );
                 })}
+
+                {totalReadyPages > 1 && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={safeReadyPage <= 1}
+                      onClick={() => setOrderPage((p) => Math.max(1, p - 1))}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Sebelumnya</span>
+                    </button>
+                    <span className="text-xs font-bold text-slate-600 tabular-nums">
+                      {safeReadyPage} / {totalReadyPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeReadyPage >= totalReadyPages}
+                      onClick={() => setOrderPage((p) => Math.min(totalReadyPages, p + 1))}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span>Berikutnya</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>

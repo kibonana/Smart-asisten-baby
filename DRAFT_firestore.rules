@@ -57,10 +57,14 @@ service cloud.firestore {
           'address', 'province', 'city', 'businessCategory',
           'latitude', 'longitude', 'parentStoreId', 'isBranch', 'branchLabel',
           'nameNormalized', 'addressNormalized',
-          'isActive', 'isRegistered', 'isSubscriptionValid',
+          'isActive', 'isOpen', 'isRegistered', 'isSubscriptionValid',
           'blockReason', 'adMode', 'isAdPackageValid',
           'customBackgroundUrl', 'staffPasswordVersion',
-          'createdAt', 'updatedAt'
+          'createdAt', 'updatedAt',
+          'subscriptionPlan', 'subscriptionPrice', 'subscriptionStartAt', 'subscriptionEndAt',
+          'adPlan', 'adPrice', 'adStartAt', 'adEndAt',
+          'createdBySalesId', 'createdBySalesName',
+          'discountType', 'discountValue', 'finalTotalPrice', 'paymentNote'
         ])
         && data.store_id is int
         && data.store_id == int(storeId)
@@ -69,7 +73,7 @@ service cloud.firestore {
         && data.isActive is bool
         && data.isRegistered is bool
         && data.isSubscriptionValid is bool
-        && data.adMode in ['none', 'developer']
+        && data.adMode in ['none', 'developer', 'store']
         && data.isAdPackageValid is bool
         && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
         && (!data.keys().hasAny(['ownerUserId']) || (data.ownerUserId is string && data.ownerUserId.size() <= 80))
@@ -88,7 +92,22 @@ service cloud.firestore {
         && (!data.keys().hasAny(['blockReason']) || (data.blockReason is string && data.blockReason.size() <= 240))
         && (!data.keys().hasAny(['customBackgroundUrl']) || (data.customBackgroundUrl is string && data.customBackgroundUrl.size() <= 600000))
         && (!data.keys().hasAny(['staffPasswordVersion']) || (data.staffPasswordVersion is int && data.staffPasswordVersion >= 0))
-        && (!data.keys().hasAny(['createdAt']) || (data.createdAt is string && data.createdAt.size() <= 64));
+        && (!data.keys().hasAny(['isOpen']) || data.isOpen is bool)
+        && (!data.keys().hasAny(['createdAt']) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!data.keys().hasAny(['subscriptionPlan']) || data.subscriptionPlan == null || (data.subscriptionPlan is string && data.subscriptionPlan.size() <= 64))
+        && (!data.keys().hasAny(['subscriptionPrice']) || data.subscriptionPrice == null || (data.subscriptionPrice is number && data.subscriptionPrice >= 0 && data.subscriptionPrice <= 1000000000))
+        && (!data.keys().hasAny(['subscriptionStartAt']) || data.subscriptionStartAt == null || (data.subscriptionStartAt is string && data.subscriptionStartAt.size() <= 64))
+        && (!data.keys().hasAny(['subscriptionEndAt']) || data.subscriptionEndAt == null || (data.subscriptionEndAt is string && data.subscriptionEndAt.size() <= 64))
+        && (!data.keys().hasAny(['adPlan']) || data.adPlan == null || (data.adPlan is string && data.adPlan.size() <= 64))
+        && (!data.keys().hasAny(['adPrice']) || data.adPrice == null || (data.adPrice is number && data.adPrice >= 0 && data.adPrice <= 1000000000))
+        && (!data.keys().hasAny(['adStartAt']) || data.adStartAt == null || (data.adStartAt is string && data.adStartAt.size() <= 64))
+        && (!data.keys().hasAny(['adEndAt']) || data.adEndAt == null || (data.adEndAt is string && data.adEndAt.size() <= 64))
+        && (!data.keys().hasAny(['createdBySalesId']) || data.createdBySalesId == null || (data.createdBySalesId is string && data.createdBySalesId.size() <= 128))
+        && (!data.keys().hasAny(['createdBySalesName']) || data.createdBySalesName == null || (data.createdBySalesName is string && data.createdBySalesName.size() <= 120))
+        && (!data.keys().hasAny(['discountType']) || data.discountType == null || (data.discountType is string && data.discountType.size() <= 32))
+        && (!data.keys().hasAny(['discountValue']) || data.discountValue == null || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000))
+        && (!data.keys().hasAny(['finalTotalPrice']) || data.finalTotalPrice == null || (data.finalTotalPrice is number && data.finalTotalPrice >= 0 && data.finalTotalPrice <= 1000000000))
+        && (!data.keys().hasAny(['paymentNote']) || data.paymentNote == null || (data.paymentNote is string && data.paymentNote.size() <= 300));
     }
 
     function isValidStoreAuthSetting(data, storeId, settingId) {
@@ -137,6 +156,21 @@ service cloud.firestore {
         && (!data.keys().hasAny(['paymentInstructions']) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 400));
     }
 
+    function isValidStoreOrderCounter(data, storeId) {
+      return data.keys().hasAll([
+          'store_id', 'settingType', 'dateKey', 'lastSequence', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'store_id', 'settingType', 'dateKey', 'lastSequence', 'updatedAt'
+        ])
+        && data.store_id is int
+        && data.store_id == int(storeId)
+        && data.settingType == 'order_counter'
+        && data.dateKey is string && data.dateKey.size() == 8 && data.dateKey.matches('^[0-9]{8}$')
+        && data.lastSequence is int && data.lastSequence >= 1 && data.lastSequence <= 999999
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
+    }
+
     function isValidConsumer(data, consumerId) {
       return data.keys().hasAll([
           'id', 'name', 'phone', 'userId', 'salt', 'hash', 'algo', 'version', 'createdAt', 'updatedAt'
@@ -162,7 +196,7 @@ service cloud.firestore {
           'salt', 'hash', 'algo', 'version', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'storeId', 'parentStoreId', 'userId', 'name', 'isActive',
+          'id', 'storeId', 'parentStoreId', 'userId', 'name', 'role', 'isActive',
           'salt', 'hash', 'algo', 'version', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == staffId && data.id.size() >= 3 && data.id.size() <= 128
@@ -170,6 +204,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['parentStoreId']) || data.parentStoreId == null || (data.parentStoreId is int && data.parentStoreId > 0))
         && data.userId is string && data.userId.size() >= 2 && data.userId.size() <= 80
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!data.keys().hasAny(['role']) || data.role in ['staff', 'sprinter'])
         && data.isActive is bool
         && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128
         && data.hash is string && data.hash.size() >= 16 && data.hash.size() <= 256
@@ -216,7 +251,8 @@ service cloud.firestore {
           'specifications', 'benefits', 'usageInstructions', 'ageRecommendation',
           'verifiedSource', 'priceTier', 'primaryPhotoUrl', 'frontPackagingUrl', 'backPackagingUrl',
           'originalPrice', 'discountType', 'discountValue',
-          'storePrice', 'stockQty', 'createdAt', 'updatedAt'
+          'storePrice', 'stockQty', 'createdAt', 'updatedAt',
+          'aiVerified', 'aiPriceTier', 'competitorPriceNote'
         ])
         && data.id is int
         && data.id == int(productId)
@@ -248,7 +284,10 @@ service cloud.firestore {
         && (!data.keys().hasAny(['backPackagingUrl']) || (data.backPackagingUrl is string && data.backPackagingUrl.size() <= 250000))
         && (!data.keys().hasAny(['originalPrice']) || (data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 1000000000))
         && (!data.keys().hasAny(['discountType']) || data.discountType in ['none', 'percent', 'nominal'])
-        && (!data.keys().hasAny(['discountValue']) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000));
+        && (!data.keys().hasAny(['discountValue']) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000))
+        && (!data.keys().hasAny(['aiVerified']) || data.aiVerified is bool)
+        && (!data.keys().hasAny(['aiPriceTier']) || data.aiPriceTier == null || data.aiPriceTier in ['GOLD', 'PLATINUM', 'PREMIUM'])
+        && (!data.keys().hasAny(['competitorPriceNote']) || (data.competitorPriceNote is string && data.competitorPriceNote.size() <= 500));
     }
 
     function isValidOrder(data, storeId, receiptNumber) {
@@ -258,7 +297,8 @@ service cloud.firestore {
           'isPriorityOrder', 'status', 'items', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'store_id', 'receiptNumber', 'sessionId', 'customerName',
+          'store_id', 'receiptNumber', 'displayOrderNumber', 'orderSequence', 'orderDateKey',
+          'sessionId', 'customerName',
           'whatsappNumber', 'note', 'subtotalAmount', 'originalSubtotalAmount',
           'priorityFee', 'serviceFee', 'developerFeeShare', 'storeFeeShare',
           'totalAmount', 'isPriorityOrder', 'status', 'printedAt',
@@ -318,6 +358,9 @@ service cloud.firestore {
         && (!data.keys().hasAny(['paidAt']) || data.paidAt == null || (data.paidAt is string && data.paidAt.size() <= 64))
         && (!data.keys().hasAny(['paymentUpdatedAt']) || data.paymentUpdatedAt == null || (data.paymentUpdatedAt is string && data.paymentUpdatedAt.size() <= 64))
         && (!data.keys().hasAny(['paymentExpiresAt']) || data.paymentExpiresAt == null || (data.paymentExpiresAt is string && data.paymentExpiresAt.size() <= 64))
+        && (!data.keys().hasAny(['displayOrderNumber']) || (data.displayOrderNumber is string && data.displayOrderNumber.size() <= 140))
+        && (!data.keys().hasAny(['orderSequence']) || (data.orderSequence is int && data.orderSequence >= 1 && data.orderSequence <= 999999))
+        && (!data.keys().hasAny(['orderDateKey']) || (data.orderDateKey is string && data.orderDateKey.size() == 8 && data.orderDateKey.matches('^[0-9]{8}$')))
         && (!data.keys().hasAny(['updatedAt']) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
@@ -482,6 +525,7 @@ service cloud.firestore {
       allow update: if isValidNumericId(storeId)
         && isValidStoreData(incoming(), storeId)
         && incoming().store_id == existing().store_id
+        && (!existing().keys().hasAny(['createdAt']) || incoming().createdAt == existing().createdAt)
         && (
           isAdmin()
           || incoming().diff(existing()).affectedKeys().hasOnly([
@@ -489,9 +533,13 @@ service cloud.firestore {
             'address', 'province', 'city', 'businessCategory',
             'latitude', 'longitude', 'parentStoreId', 'isBranch', 'branchLabel',
             'nameNormalized', 'addressNormalized',
-            'isActive', 'isRegistered', 'isSubscriptionValid', 'blockReason',
+            'isActive', 'isOpen', 'isRegistered', 'isSubscriptionValid', 'blockReason',
             'adMode', 'isAdPackageValid', 'customBackgroundUrl', 'staffPasswordVersion',
-            'updatedAt'
+            'createdAt', 'updatedAt',
+            'subscriptionPlan', 'subscriptionPrice', 'subscriptionStartAt', 'subscriptionEndAt',
+            'adPlan', 'adPrice', 'adStartAt', 'adEndAt',
+            'createdBySalesId', 'createdBySalesName',
+            'discountType', 'discountValue', 'finalTotalPrice', 'paymentNote'
           ])
         );
       allow delete: if isValidNumericId(storeId) && existing().isRegistered == true;
@@ -505,6 +553,7 @@ service cloud.firestore {
           && (
             isValidStoreAuthSetting(incoming(), storeId, settingId)
             || (settingId == 'payment_config' && isValidStorePaymentConfig(incoming(), storeId))
+            || (settingId == 'order_counter' && isValidStoreOrderCounter(incoming(), storeId))
           );
         allow update: if isValidNumericId(storeId) && isValidId(settingId)
           && storeExists(storeId)
@@ -533,6 +582,18 @@ service cloud.firestore {
                   'ewalletProvider', 'ewalletAccountNumber', 'ewalletAccountName',
                   'qrisMerchantName', 'qrisPayload', 'qrisImageUrl', 'paymentInstructions',
                   'updatedAt'
+                ])
+              )
+            )
+            || (
+              settingId == 'order_counter'
+              && isValidStoreOrderCounter(incoming(), storeId)
+              && incoming().store_id == existing().store_id
+              && incoming().settingType == existing().settingType
+              && (
+                isAdmin()
+                || incoming().diff(existing()).affectedKeys().hasOnly([
+                  'dateKey', 'lastSequence', 'updatedAt'
                 ])
               )
             )
@@ -582,7 +643,8 @@ service cloud.firestore {
               'isActive', 'description', 'composition', 'specifications', 'benefits',
               'usageInstructions', 'ageRecommendation', 'verifiedSource', 'priceTier',
               'primaryPhotoUrl', 'frontPackagingUrl', 'backPackagingUrl', 'originalPrice',
-              'discountType', 'discountValue', 'storePrice', 'stockQty', 'updatedAt'
+              'discountType', 'discountValue', 'storePrice', 'stockQty', 'updatedAt',
+              'aiVerified', 'aiPriceTier', 'competitorPriceNote'
             ])
           );
         allow delete: if isValidNumericId(storeId) && isValidNumericId(productId);
@@ -596,13 +658,29 @@ service cloud.firestore {
           && storeExists(storeId)
           && storeDoc(storeId).isActive == true
           && isValidOrder(incoming(), storeId, receiptNumber)
-          && incoming().status in ['incoming', 'preparing', 'ready_for_pickup']
+          && (
+            incoming().status in ['incoming', 'preparing', 'ready_for_pickup']
+            || (
+              incoming().status == 'printed'
+              && incoming().printedAt is string
+              && incoming().printedAt.size() >= 10
+            )
+          )
           && incoming().paymentMethod in ['cash', 'bank_transfer', 'ewallet_qris']
           && (
-            (incoming().paymentMethod == 'cash' && incoming().paymentStatus == 'waiting_cash')
+            (
+              incoming().paymentMethod == 'cash'
+              && (
+                incoming().paymentStatus == 'waiting_cash'
+                || (incoming().status == 'printed' && incoming().paymentStatus == 'paid')
+              )
+            )
             || (
               incoming().paymentMethod in ['bank_transfer', 'ewallet_qris']
-              && incoming().paymentStatus in ['pending_online', 'paid']
+              && (
+                (incoming().status != 'printed' && incoming().paymentStatus in ['pending_online', 'paid'])
+                || (incoming().status == 'printed' && incoming().paymentStatus == 'paid')
+              )
               && incoming().paymentCommitHash is string
               && incoming().paymentCommitHash.size() == 64
             )
@@ -655,10 +733,10 @@ service cloud.firestore {
               ])
             )
             || (
-              existing().status in ['incoming', 'preparing']
+              existing().status in ['incoming', 'preparing', 'ready_for_pickup']
               && incoming().status in ['incoming', 'preparing']
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'assignedSprinterId', 'assignedSprinterUserId', 'assignedSprinterName',
+                'status', 'readyAt', 'assignedSprinterId', 'assignedSprinterUserId', 'assignedSprinterName',
                 'claimedAt', 'preparingStartedAt', 'items', 'subtotalAmount',
                 'originalSubtotalAmount', 'priorityFee', 'serviceFee',
                 'developerFeeShare', 'storeFeeShare', 'totalAmount', 'updatedAt'
@@ -782,7 +860,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || incoming().diff(existing()).affectedKeys().hasOnly([
-            'storeId', 'parentStoreId', 'name', 'isActive',
+            'storeId', 'parentStoreId', 'name', 'role', 'isActive',
             'salt', 'hash', 'algo', 'version', 'updatedAt'
           ])
         );

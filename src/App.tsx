@@ -29,6 +29,7 @@ import {
   CURRENT_APP_VERSION,
   CURRENT_APP_VERSION_CODE,
 } from './config/appVersion';
+import { parseStoreBarcodeRoute, type StoreBarcodeRoute } from './config/appUrl';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useI18n } from './i18n/I18nContext';
 import type { AppLanguage } from './i18n/types';
@@ -55,6 +56,7 @@ import {
   subscribeForegroundFcmMessages,
 } from './services/deviceTokenService';
 import { subscribeLocalPushBroadcasts } from './services/notificationTrigger';
+import { getOrderDisplayNumber } from './utils/orderNumber';
 import {
   dismissRegisterPermissionPromptForever,
   hasShownRegisterPermissionPromptOnce,
@@ -63,7 +65,7 @@ import {
   shouldPromptPostLoginPermissions,
 } from './services/permissionsService';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
-import { isFirebaseConfigured } from './services/firebase';
+import { isFirebaseConfigured, testConnection } from './services/firebase';
 import {
   fetchAppVersionInfoFromFirestore,
   fetchStoreFromFirestore,
@@ -125,20 +127,11 @@ function createSessionId(): string {
   return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function getBarcodeStoreIdFromUrl(): number | null {
-  if (typeof window === 'undefined') return null;
-  const params = new URLSearchParams(window.location.search);
-  const rawQuery = params.get('b') || params.get('toko');
-  if (rawQuery) {
-    const parsed = Number(rawQuery);
-    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+function getInitialBarcodeRoute(): StoreBarcodeRoute {
+  if (typeof window === 'undefined') {
+    return { storeId: null, storeSlug: null, directCatalog: false };
   }
-  const pathMatch = window.location.pathname.match(/^\/toko\/(\d+)\/?$/i);
-  if (pathMatch) {
-    const parsedPath = Number(pathMatch[1]);
-    if (Number.isInteger(parsedPath) && parsedPath > 0) return parsedPath;
-  }
-  return null;
+  return parseStoreBarcodeRoute(window.location);
 }
 
 const EMPTY_HOME_ADS: HomeAdsPayload = {
@@ -176,7 +169,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   id: {
     adCheckoutLabel: 'Iklan Sponsor · Rincian Orderan',
     adCatalogLabel: 'Iklan Pembuka Katalog Toko',
-    notifConfirmedTitle: (receipt) => `Pesanan Dikonfirmasi #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pesanan Dikonfirmasi ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} menerima pesanan Anda (${count} item).`,
     ratingBtn: 'Penilaian',
     devShort: 'Pengembang',
@@ -196,7 +189,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   en: {
     adCheckoutLabel: 'Sponsored Ad · Order Summary',
     adCatalogLabel: 'Store Catalog Welcome Ad',
-    notifConfirmedTitle: (receipt) => `Order Confirmed #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Order Confirmed ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} received your order (${count} items).`,
     ratingBtn: 'Rating',
     devShort: 'Developer',
@@ -216,7 +209,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   de: {
     adCheckoutLabel: 'Gesponserte Anzeige · Bestellübersicht',
     adCatalogLabel: 'Willkommensanzeige · Shop-Katalog',
-    notifConfirmedTitle: (receipt) => `Bestellung bestätigt #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Bestellung bestätigt ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} hat Ihre Bestellung erhalten (${count} Artikel).`,
     ratingBtn: 'Bewertung',
     devShort: 'Entwickler',
@@ -236,7 +229,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   vi: {
     adCheckoutLabel: 'Quảng cáo · Chi tiết đơn hàng',
     adCatalogLabel: 'Quảng cáo mở đầu danh mục',
-    notifConfirmedTitle: (receipt) => `Đã xác nhận đơn #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Đã xác nhận đơn ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} đã nhận đơn hàng của bạn (${count} món).`,
     ratingBtn: 'Đánh giá',
     devShort: 'Nhà phát triển',
@@ -256,7 +249,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   tl: {
     adCheckoutLabel: 'Sponsored Ad · Buod ng Order',
     adCatalogLabel: 'Pambungad na Ad ng Katalogo',
-    notifConfirmedTitle: (receipt) => `Nakumpirma ang Order #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Nakumpirma ang Order ${receipt}`,
     notifConfirmedBody: (store, count) => `Natanggap ng ${store} ang iyong order (${count} item).`,
     ratingBtn: 'Rating',
     devShort: 'Developer',
@@ -276,7 +269,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   ko: {
     adCheckoutLabel: '스폰서 광고 · 주문 내역',
     adCatalogLabel: '매장 카탈로그 오프닝 광고',
-    notifConfirmedTitle: (receipt) => `주문 접수 완료 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `주문 접수 완료 ${receipt}`,
     notifConfirmedBody: (store, count) => `${store}에서 주문을 접수했습니다 (${count}개 품목).`,
     ratingBtn: '평가하기',
     devShort: '개발자',
@@ -296,7 +289,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   ja: {
     adCheckoutLabel: 'スポンサー広告 · ご注文明細',
     adCatalogLabel: '店舗カタログ開始広告',
-    notifConfirmedTitle: (receipt) => `ご注文受付完了 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `ご注文受付完了 ${receipt}`,
     notifConfirmedBody: (store, count) => `${store}がご注文を受け付けました（${count}点）。`,
     ratingBtn: '評価する',
     devShort: '開発者',
@@ -316,7 +309,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   ar: {
     adCheckoutLabel: 'إعلان ممول · تفاصيل الطلب',
     adCatalogLabel: 'إعلان افتتاح كتالوج المتجر',
-    notifConfirmedTitle: (receipt) => `تم تأكيد الطلب #${receipt}`,
+    notifConfirmedTitle: (receipt) => `تم تأكيد الطلب ${receipt}`,
     notifConfirmedBody: (store, count) => `استلم ${store} طلبك (${count} منتجات).`,
     ratingBtn: 'التقييم',
     devShort: 'المطوّر',
@@ -336,7 +329,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   zh: {
     adCheckoutLabel: '赞助广告 · 订单详情',
     adCatalogLabel: '门店目录开屏广告',
-    notifConfirmedTitle: (receipt) => `订单已确认 #${receipt}`,
+    notifConfirmedTitle: (receipt) => `订单已确认 ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} 已收到您的订单（共 ${count} 件商品）。`,
     ratingBtn: '评价服务',
     devShort: '开发者',
@@ -356,7 +349,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   pt: {
     adCheckoutLabel: 'Anúncio Patrocinado · Resumo do Pedido',
     adCatalogLabel: 'Anúncio de Abertura do Catálogo',
-    notifConfirmedTitle: (receipt) => `Pedido Confirmado #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pedido Confirmado ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} recebeu o seu pedido (${count} itens).`,
     ratingBtn: 'Avaliar',
     devShort: 'Programador',
@@ -376,7 +369,7 @@ const APP_UI_COPY: Record<AppLanguage, AppUiCopy> = {
   ms: {
     adCheckoutLabel: 'Iklan Tajaan · Butiran Pesanan',
     adCatalogLabel: 'Iklan Pembuka Katalog Kedai',
-    notifConfirmedTitle: (receipt) => `Pesanan Disahkan #${receipt}`,
+    notifConfirmedTitle: (receipt) => `Pesanan Disahkan ${receipt}`,
     notifConfirmedBody: (store, count) => `${store} telah menerima pesanan anda (${count} item).`,
     ratingBtn: 'Penilaian',
     devShort: 'Pembangun',
@@ -404,7 +397,9 @@ export default function App() {
   trRef.current = tr;
 
   const isOnline = useOnlineStatus();
-  const [barcodeStoreId] = useState<number | null>(() => getBarcodeStoreIdFromUrl());
+  const [barcodeRoute, setBarcodeRoute] = useState<StoreBarcodeRoute>(() => getInitialBarcodeRoute());
+  const barcodeStoreId = barcodeRoute.storeId;
+  const barcodeDirectCatalog = barcodeRoute.directCatalog;
   const isBarcodeConsumerMode = barcodeStoreId !== null;
   const savedStoreOnBoot = useMemo(() => getSavedStoreSession(), []);
   const savedConsumerOnBoot = useMemo(
@@ -623,12 +618,19 @@ export default function App() {
           } else {
             await syncStoreBackground(store.id, true);
           }
+
+          if (!cancelled && barcodeDirectCatalog) {
+            setView('catalog');
+          }
         } catch (err: unknown) {
           if (!cancelled) {
             const meta = await dataRepository.getDeviceMeta().catch(() => null);
             if (meta?.storeInfo && meta.storeInfo.id === barcodeStoreId) {
               setSelectedStore(normalizeStoreEntity(meta.storeInfo));
               await syncStoreBackground(meta.storeInfo.id, false);
+              if (barcodeDirectCatalog) {
+                setView('catalog');
+              }
             } else {
               setBarcodeBootError(
                 err instanceof Error
@@ -677,7 +679,65 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [barcodeStoreId, syncStoreBackground]);
+  }, [barcodeStoreId, barcodeDirectCatalog, syncStoreBackground]);
+
+  // Listen safely to WebView / Capacitor App Links so scanned store QR URLs open the catalog directly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let removeNativeListener: (() => void) | null = null;
+    try {
+      const cap = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              App?: {
+                addListener?: (
+                  eventName: string,
+                  cb: (data: { url?: string }) => void
+                ) => Promise<{ remove?: () => void }> | { remove?: () => void };
+              };
+            };
+          };
+        }
+      ).Capacitor;
+      const appPlugin = cap?.Plugins?.App;
+      if (appPlugin && typeof appPlugin.addListener === 'function') {
+        const handleOrPromise = appPlugin.addListener('appUrlOpen', (event) => {
+          const parsed = parseStoreBarcodeRoute(event?.url);
+          if (parsed.storeId) {
+            setBarcodeRoute({ ...parsed, directCatalog: true });
+          }
+        });
+        if (handleOrPromise && typeof (handleOrPromise as Promise<{ remove?: () => void }>).then === 'function') {
+          void (handleOrPromise as Promise<{ remove?: () => void }>)
+            .then((h) => {
+              removeNativeListener = typeof h?.remove === 'function' ? () => h.remove?.() : null;
+            })
+            .catch(() => {});
+        } else if (handleOrPromise && typeof (handleOrPromise as { remove?: () => void }).remove === 'function') {
+          removeNativeListener = () => (handleOrPromise as { remove?: () => void }).remove?.();
+        }
+      }
+    } catch {
+      // Safe fallback on standard web browsers
+    }
+
+    const handlePopState = () => {
+      const parsed = parseStoreBarcodeRoute(window.location);
+      if (parsed.storeId) {
+        setBarcodeRoute(parsed);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      try {
+        removeNativeListener?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, []);
 
   const loadHomeAds = useCallback(async () => {
     try {
@@ -693,6 +753,9 @@ export default function App() {
   }, [loadHomeAds]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) {
+      void testConnection().catch(() => {});
+    }
     return () => {
       revokeDeviceMediaUrls();
     };
@@ -804,6 +867,7 @@ export default function App() {
           prev.userId === normalized.userId &&
           prev.ownerUserId === normalized.ownerUserId &&
           prev.isActive === normalized.isActive &&
+          prev.isOpen === normalized.isOpen &&
           prev.address === normalized.address &&
           prev.city === normalized.city
         ) {
@@ -1008,7 +1072,9 @@ export default function App() {
       });
       void triggerSystemNotification({
         dedupeKey: `consumer-${order.receiptNumber}-incoming`,
-        title: appCopyRef.current.notifConfirmedTitle(order.receiptNumber),
+        title: appCopyRef.current.notifConfirmedTitle(
+          getOrderDisplayNumber(order, selectedStore?.name)
+        ),
         body: appCopyRef.current.notifConfirmedBody(
           selectedStore?.name || appCopyRef.current.storeFallback,
           order.items.length

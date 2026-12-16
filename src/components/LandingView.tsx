@@ -353,11 +353,15 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
   const [blockedWarning, setBlockedWarning] = useState('');
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'shop' | 'info'>('shop');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [downloadingQr, setDownloadingQr] = useState(false);
 
   const isStoreReady = Boolean(selectedStore && selectedStore.isActive);
-  const storeBrowserUrl = useMemo(() => buildStoreQrUrl(selectedStore?.id), [selectedStore?.id]);
+  const storeBrowserUrl = useMemo(
+    () => buildStoreQrUrl(selectedStore?.id, selectedStore?.name),
+    [selectedStore?.id, selectedStore?.name]
+  );
 
   useEffect(() => {
     if (!barcodeModalOpen || !storeBrowserUrl) return;
@@ -476,30 +480,54 @@ export const LandingView: React.FC<LandingViewProps> = ({
     : copy.officialStoreFallback;
 
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3.5 sm:px-6 lg:px-8 2xl:px-12 pt-5 sm:pt-8 lg:pt-10 pb-24 sm:pb-28 space-y-6 lg:space-y-8 overflow-x-clip">
-      {onBackToStoreSelector && (
-        <div>
+    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 pt-3 sm:pt-6 lg:pt-8 pb-8 sm:pb-16 space-y-3 sm:space-y-5 overflow-x-clip">
+      <div className="flex items-center justify-between gap-2">
+        {onBackToStoreSelector ? (
           <button
             type="button"
             onClick={onBackToStoreSelector}
-            className="min-h-[42px] px-4 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white hover:bg-sky-50 border border-sky-200 text-[#0369A1] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>{copy.chooseAnotherStore}</span>
           </button>
+        ) : (
+          <div />
+        )}
+
+        {/* Mobile Tab Switcher: Belanja vs Info Toko */}
+        <div className="lg:hidden inline-flex rounded-full bg-white border border-sky-200 p-0.5 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setMobileTab('shop')}
+            className={`px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer transition-colors ${
+              mobileTab === 'shop' ? 'bg-[#0284C7] text-white' : 'text-slate-600'
+            }`}
+          >
+            Belanja
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('info')}
+            className={`px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer transition-colors ${
+              mobileTab === 'info' ? 'bg-[#0284C7] text-white' : 'text-slate-600'
+            }`}
+          >
+            Info Toko
+          </button>
         </div>
-      )}
+      </div>
 
       {/* MAIN HERO SECTION */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-        <div className="lg:col-span-7 animate-pastel-enter stagger-1">
-          <div className="h-full rounded-3xl bg-white/95 backdrop-blur-xs border border-sky-200/80 p-5 sm:p-8 lg:p-9 shadow-[0_18px_45px_rgba(148,163,184,0.2)] flex flex-col justify-between">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-7 items-stretch">
+        <div className={`lg:col-span-7 animate-pastel-enter stagger-1 ${mobileTab === 'info' ? 'hidden lg:block' : 'block'}`}>
+          <div className="h-full rounded-3xl bg-white/95 backdrop-blur-xs border border-sky-200/80 p-4 sm:p-7 lg:p-8 shadow-[0_18px_45px_rgba(148,163,184,0.2)] flex flex-col justify-between">
             <div>
               {/* Brand & Store Lockup */}
-              <div className="flex items-center gap-3.5 mb-5">
-                <DuluinLogoMark className="w-14 h-14 sm:w-16 sm:h-16 shrink-0" />
+              <div className="flex items-center gap-3 mb-3 sm:mb-4">
+                <DuluinLogoMark className="w-11 h-11 sm:w-14 sm:h-14 shrink-0" />
                 <div className="min-w-0">
-                  <p className="font-display text-lg sm:text-xl 2xl:text-2xl font-extrabold text-[#1E293B] leading-snug break-words">
+                  <p className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug break-words">
                     {selectedStore?.name || 'Duluin'}
                   </p>
                   <p className="text-xs sm:text-sm font-semibold text-[#475569] leading-snug">
@@ -510,7 +538,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
               {/* Headline */}
               <h1
-                className="font-display text-[1.85rem] sm:text-4xl lg:text-[2.35rem] font-black leading-[1.15] tracking-tight text-[#1E293B] mb-3"
+                className="font-display text-2xl sm:text-3xl lg:text-[2.25rem] font-black leading-[1.15] tracking-tight text-[#1E293B] mb-2"
                 style={{ textWrap: 'balance' }}
               >
                 {selectedStore?.name ? (
@@ -525,31 +553,31 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 )}
               </h1>
 
-              <p className="text-sm sm:text-base text-[#475569] font-medium leading-relaxed max-w-2xl mb-5">
+              <p className="text-xs sm:text-sm text-[#475569] font-medium leading-snug max-w-2xl mb-3.5 sm:mb-5">
                 {copy.heroDesc}
               </p>
 
               {blockedWarning && (
-                <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="mb-3 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <p>{blockedWarning}</p>
                 </div>
               )}
 
               {/* MAIN ACTION BUTTONS */}
-              <div className="space-y-3">
-                <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-3`}>
+              <div className="space-y-2.5">
+                <div className={`grid grid-cols-1 ${isBarcodeConsumerMode ? '' : 'sm:grid-cols-2'} gap-2.5`}>
                   <button
                     type="button"
                     onClick={handleConsumerClick}
-                    className={`btn-pastel-spring group w-full flex items-center justify-between gap-3 text-left px-5 py-4 sm:py-5 rounded-3xl border min-h-[84px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
+                    className={`btn-pastel-spring group w-full flex items-center justify-between gap-3 text-left px-4 py-3.5 sm:py-4 rounded-2xl sm:rounded-3xl border min-h-[70px] cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-300/60 ${
                       isStoreReady
                         ? 'btn-pastel-shimmer bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] text-[#1E293B] border-sky-300 shadow-[0_12px_28px_rgba(125,211,252,0.34)]'
                         : 'bg-slate-200 border-slate-300 text-slate-600'
                     }`}
                   >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <span className="w-12 h-12 rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white/95 flex items-center justify-center shrink-0 shadow-xs">
                         <PastelBagHeartIcon className="w-7 h-7" />
                       </span>
                       <div className="min-w-0">
@@ -621,8 +649,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
 
         {/* Right Store Information Showcase */}
-        <div className="lg:col-span-5 flex animate-pastel-enter stagger-3">
-          <div className="w-full rounded-3xl bg-white/94 backdrop-blur-md p-5 sm:p-7 shadow-[0_18px_45px_rgba(15,23,42,0.09)] border border-slate-200/90 flex flex-col justify-between gap-5">
+        <div className={`lg:col-span-5 lg:flex animate-pastel-enter stagger-3 ${mobileTab === 'info' ? 'flex' : 'hidden'}`}>
+          <div className="w-full rounded-3xl bg-white/94 backdrop-blur-md p-4 sm:p-6 shadow-[0_18px_45px_rgba(15,23,42,0.09)] border border-slate-200/90 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               <div className="rounded-2xl bg-gradient-to-br from-[#0284C7] via-[#0EA5E9] to-[#059669] p-6 text-white space-y-2 shadow-sm">
                 <p className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-50">

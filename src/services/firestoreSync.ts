@@ -6,6 +6,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -47,6 +48,12 @@ import {
   slugifyStoreCategoryName,
 } from '../constants/categories';
 import { normalizeAdBrandKey, resolveRecordBrandKey } from '../utils/adBrandUtils';
+import {
+  buildAllocatedOrderNumber,
+  getWibDateKey,
+  parseDailyOrderKey,
+  type AllocatedOrderNumber,
+} from '../utils/orderNumber';
 import {
   db,
   handleFirestoreError,
@@ -359,6 +366,7 @@ function serializeStoreForFirestore(
     nameNormalized: normalizeStoreIdentity(name),
     addressNormalized: normalizeStoreIdentity(address),
     isActive,
+    isOpen: store.isOpen !== false,
     isRegistered,
     isSubscriptionValid: isActive && isRegistered,
     blockReason: clampString(store.blockReason || '', 240),
@@ -412,6 +420,7 @@ function deserializeStoreFromFirestore(raw: Record<string, unknown>): StoreAdmin
     isBranch: Boolean(raw.isBranch) || parentId !== null,
     branchLabel: typeof raw.branchLabel === 'string' ? raw.branchLabel : '',
     isActive,
+    isOpen: raw.isOpen !== false,
     isRegistered,
     isSubscriptionValid: isActive && isRegistered,
     blockReason: String(raw.blockReason || ''),
@@ -675,6 +684,25 @@ function serializeOrderForFirestore(
     createdAt: ensureIsoTimestamp(order.createdAt || now),
     updatedAt: now,
   };
+  const cleanDisplay = clampString(order.displayOrderNumber || '', 140);
+  if (cleanDisplay) {
+    payload.displayOrderNumber = cleanDisplay;
+  }
+  const parsedKey = parseDailyOrderKey(receiptNumber);
+  const resolvedSeq =
+    typeof order.orderSequence === 'number' && Number.isInteger(order.orderSequence) && order.orderSequence >= 1
+      ? Math.min(999999, order.orderSequence)
+      : parsedKey?.sequence || 0;
+  if (resolvedSeq >= 1) {
+    payload.orderSequence = resolvedSeq;
+  }
+  const resolvedDateKey =
+    typeof order.orderDateKey === 'string' && /^\d{8}$/.test(order.orderDateKey.trim())
+      ? order.orderDateKey.trim()
+      : parsedKey?.dateKey || '';
+  if (resolvedDateKey) {
+    payload.orderDateKey = resolvedDateKey;
+  }
   if (order.paymentVerificationProof) {
     payload.paymentVerificationProof = clampString(order.paymentVerificationProof, 128);
   }
@@ -733,10 +761,24 @@ function deserializeOrderFromFirestore(
         subtotalAmount
     )
   );
+  const rawReceipt = String(raw.receiptNumber || '');
+  const parsedReceipt = parseDailyOrderKey(rawReceipt);
+  const rawDisplay = typeof raw.displayOrderNumber === 'string' ? raw.displayOrderNumber.trim() : '';
+  const rawSeq =
+    typeof raw.orderSequence === 'number' && Number.isInteger(raw.orderSequence) && raw.orderSequence > 0
+      ? raw.orderSequence
+      : parsedReceipt?.sequence || undefined;
+  const rawDateKey =
+    typeof raw.orderDateKey === 'string' && /^\d{8}$/.test(raw.orderDateKey.trim())
+      ? raw.orderDateKey.trim()
+      : parsedReceipt?.dateKey || undefined;
   return {
     storeId: sid,
     store_id: sid,
-    receiptNumber: String(raw.receiptNumber || ''),
+    receiptNumber: rawReceipt,
+    ...(rawDisplay ? { displayOrderNumber: rawDisplay } : {}),
+    ...(rawSeq ? { orderSequence: rawSeq } : {}),
+    ...(rawDateKey ? { orderDateKey: rawDateKey } : {}),
     sessionId: String(raw.sessionId || ''),
     customerName: String(raw.customerName || ''),
     whatsappNumber: String(raw.whatsappNumber || ''),
@@ -1715,6 +1757,36 @@ export async function toggleStoreActiveInFirestore(
   }
 }
 
+export async function updateStoreOpenStatusInFirestore(
+  storeId: number,
+  isOpen: boolean,
+  fallbackStore?: StorePublicInfo | null
+): Promise<StoreAdminRecord | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const path = `stores/${sid}`;
+  try {
+    await ensureStoreDocInFirestore(fallbackStore);
+    const ref = doc(db, 'stores', String(sid));
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const now = new Date().toISOString();
+    const openBool = Boolean(isOpen);
+
+    await updateDoc(ref, {
+      isOpen: openBool,
+      updatedAt: now,
+    });
+    const updatedSnap = await getDoc(ref);
+    return updatedSnap.exists()
+      ? deserializeStoreFromFirestore(updatedSnap.data() as Record<string, unknown>)
+      : null;
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
 export async function updateStoreBackgroundInFirestore(
   storeId: number,
   dataUrl: string,
@@ -2331,6 +2403,71 @@ export function subscribeStoreProductsInFirestore(
 
 // --- ORDERS (/stores/{storeId}/orders/{receiptNumber}) ---
 
+export async function peekNextOrderNumberInFirestore(
+  storeId: number,
+  storeName: string,
+  dateKeyOverride?: string
+): Promise<AllocatedOrderNumber | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const todayKey =
+    dateKeyOverride && /^\d{8}$/.test(dateKeyOverride) ? dateKeyOverride : getWibDateKey();
+  const path = `stores/${sid}/settings/order_counter`;
+  try {
+    const snap = await getDoc(doc(db, 'stores', String(sid), 'settings', 'order_counter'));
+    if (!snap.exists()) {
+      return buildAllocatedOrderNumber(sid, storeName, 1, todayKey);
+    }
+    const data = snap.data() as Record<string, unknown>;
+    const sameDay = String(data.dateKey || '') === todayKey;
+    const lastSeq = sameDay ? Math.max(0, Math.floor(Number(data.lastSequence) || 0)) : 0;
+    return buildAllocatedOrderNumber(sid, storeName, lastSeq + 1, todayKey);
+  } catch (error) {
+    handleOrFallback(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function allocateNextOrderNumberInFirestore(
+  storeId: number,
+  storeName: string,
+  fallbackStore?: StorePublicInfo | null,
+  dateKeyOverride?: string
+): Promise<AllocatedOrderNumber | null> {
+  if (!checkFirestoreWritable(storeId)) return null;
+  const sid = assertValidStoreId(storeId);
+  const todayKey =
+    dateKeyOverride && /^\d{8}$/.test(dateKeyOverride) ? dateKeyOverride : getWibDateKey();
+  const path = `stores/${sid}/settings/order_counter`;
+  try {
+    await ensureStoreDocInFirestore(fallbackStore);
+    const counterRef = doc(db, 'stores', String(sid), 'settings', 'order_counter');
+    const allocatedSeq = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      let nextSeq = 1;
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        if (String(data.dateKey || '') === todayKey) {
+          nextSeq = Math.max(0, Math.floor(Number(data.lastSequence) || 0)) + 1;
+        }
+      }
+      if (nextSeq > 999999) nextSeq = 999999;
+      tx.set(counterRef, {
+        store_id: sid,
+        settingType: 'order_counter',
+        dateKey: todayKey,
+        lastSequence: nextSeq,
+        updatedAt: new Date().toISOString(),
+      });
+      return nextSeq;
+    });
+    return buildAllocatedOrderNumber(sid, storeName, allocatedSeq, todayKey);
+  } catch (error) {
+    handleOrFallback(error, OperationType.WRITE, path);
+    return null;
+  }
+}
+
 export async function createOrderInFirestore(
   storeId: number,
   order: SalesOrderRecord,
@@ -2375,6 +2512,7 @@ export async function markOrderPrintedInFirestore(
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       if (orderFallback) {
+        const fbMethod = normalizePaymentMethodClient(orderFallback.paymentMethod);
         const created = serializeOrderForFirestore(sid, {
           ...orderFallback,
           storeId: sid,
@@ -2383,6 +2521,14 @@ export async function markOrderPrintedInFirestore(
           status: 'printed',
           printedAt: cleanPrintedAt,
           printerName: cleanPrinter,
+          ...(fbMethod === 'cash'
+            ? {
+                paymentStatus: 'paid',
+                paidAt: orderFallback.paidAt || cleanPrintedAt,
+                paymentVerifiedSource: orderFallback.paymentVerifiedSource || 'cashier_cash',
+                paymentUpdatedAt: now,
+              }
+            : {}),
         });
         await setDoc(ref, created);
       }
@@ -2457,87 +2603,96 @@ export async function claimOrderInFirestore(
   if (!checkFirestoreWritable(storeId)) return null;
   const sid = assertValidStoreId(storeId);
   const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
+  const path = `stores/${sid}/orders/${receiptId}`;
   const now = new Date().toISOString();
 
-  await ensureStoreDocInFirestore(storeFallback);
-  const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
-  const snap = await getDoc(ref);
+  try {
+    await ensureStoreDocInFirestore(storeFallback);
+    const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
+    const snap = await getDoc(ref);
 
-  if (!snap.exists()) {
-    if (!orderFallback) return null;
-    const payload = serializeOrderForFirestore(sid, {
-      ...orderFallback,
+    if (!snap.exists()) {
+      if (!orderFallback) return null;
+      const payload = serializeOrderForFirestore(sid, {
+        ...orderFallback,
+        status: 'preparing',
+        assignedSprinterId: sprinter.id,
+        assignedSprinterUserId: sprinter.userId,
+        assignedSprinterName: sprinter.name,
+        claimedAt: now,
+        preparingStartedAt: orderFallback.preparingStartedAt || now,
+      });
+      await setDoc(ref, payload);
+      return deserializeOrderFromFirestore(sid, payload);
+    }
+
+    const existing = deserializeOrderFromFirestore(sid, snap.data() as Record<string, unknown>);
+    if (existing.status === 'cancelled') {
+      throw new Error('Orderan ini sudah dibatalkan oleh konsumen.');
+    }
+    if (existing.status === 'printed') {
+      throw new Error('Orderan ini sudah selesai dan dicetak kasir.');
+    }
+    if (existing.status === 'ready_for_pickup') {
+      throw new Error('Orderan ini sudah ditandai siap diambil.');
+    }
+
+    const holderId = String(existing.assignedSprinterId || '').trim();
+    const holderUid = String(existing.assignedSprinterUserId || '').trim().toLowerCase();
+    const holderName = String(existing.assignedSprinterName || '').trim().toLowerCase();
+    const sprinterUid = String(sprinter.userId || '').trim().toLowerCase();
+    const storeUid = String(options?.storeUserId || storeFallback?.userId || '').trim().toLowerCase();
+
+    const isCompatible =
+      Boolean(options?.takeover) ||
+      (!holderId && !holderUid) ||
+      holderId === sprinter.id ||
+      holderId === `sprinter-${sid}` ||
+      (Boolean(sprinterUid) &&
+        (holderId === `usr_${sprinterUid}` ||
+          holderId === sprinterUid ||
+          holderUid === sprinterUid ||
+          holderName === sprinterUid)) ||
+      (Boolean(storeUid) &&
+        (holderId === `usr_${storeUid}` ||
+          holderId === storeUid ||
+          holderUid === storeUid ||
+          holderName === storeUid));
+
+    if (!isCompatible) {
+      throw new Error(
+        `Orderan ini sedang ditangani oleh ${existing.assignedSprinterName || existing.assignedSprinterUserId || 'Sprinter lain'}.`
+      );
+    }
+
+    const claimedAt = existing.claimedAt || now;
+    const preparingStartedAt = existing.preparingStartedAt || claimedAt;
+    await updateDoc(ref, {
       status: 'preparing',
       assignedSprinterId: sprinter.id,
       assignedSprinterUserId: sprinter.userId,
       assignedSprinterName: sprinter.name,
-      claimedAt: now,
-      preparingStartedAt: orderFallback.preparingStartedAt || now,
+      claimedAt,
+      preparingStartedAt,
+      updatedAt: now,
     });
-    await setDoc(ref, payload);
-    return deserializeOrderFromFirestore(sid, payload);
+
+    return {
+      ...existing,
+      status: 'preparing',
+      assignedSprinterId: sprinter.id,
+      assignedSprinterUserId: sprinter.userId,
+      assignedSprinterName: sprinter.name,
+      claimedAt,
+      preparingStartedAt,
+    };
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    if (error instanceof Error) {
+      throw error;
+    }
+    return null;
   }
-
-  const existing = deserializeOrderFromFirestore(sid, snap.data() as Record<string, unknown>);
-  if (existing.status === 'cancelled') {
-    throw new Error('Orderan ini sudah dibatalkan oleh konsumen.');
-  }
-  if (existing.status === 'printed') {
-    throw new Error('Orderan ini sudah selesai dan dicetak kasir.');
-  }
-  if (existing.status === 'ready_for_pickup') {
-    throw new Error('Orderan ini sudah ditandai siap diambil.');
-  }
-
-  const holderId = String(existing.assignedSprinterId || '').trim();
-  const holderUid = String(existing.assignedSprinterUserId || '').trim().toLowerCase();
-  const holderName = String(existing.assignedSprinterName || '').trim().toLowerCase();
-  const sprinterUid = String(sprinter.userId || '').trim().toLowerCase();
-  const storeUid = String(options?.storeUserId || storeFallback?.userId || '').trim().toLowerCase();
-
-  const isCompatible =
-    Boolean(options?.takeover) ||
-    (!holderId && !holderUid) ||
-    holderId === sprinter.id ||
-    holderId === `sprinter-${sid}` ||
-    (Boolean(sprinterUid) &&
-      (holderId === `usr_${sprinterUid}` ||
-        holderId === sprinterUid ||
-        holderUid === sprinterUid ||
-        holderName === sprinterUid)) ||
-    (Boolean(storeUid) &&
-      (holderId === `usr_${storeUid}` ||
-        holderId === storeUid ||
-        holderUid === storeUid ||
-        holderName === storeUid));
-
-  if (!isCompatible) {
-    throw new Error(
-      `Orderan ini sedang ditangani oleh ${existing.assignedSprinterName || existing.assignedSprinterUserId || 'Sprinter lain'}.`
-    );
-  }
-
-  const claimedAt = existing.claimedAt || now;
-  const preparingStartedAt = existing.preparingStartedAt || claimedAt;
-  await updateDoc(ref, {
-    status: 'preparing',
-    assignedSprinterId: sprinter.id,
-    assignedSprinterUserId: sprinter.userId,
-    assignedSprinterName: sprinter.name,
-    claimedAt,
-    preparingStartedAt,
-    updatedAt: now,
-  });
-
-  return {
-    ...existing,
-    status: 'preparing',
-    assignedSprinterId: sprinter.id,
-    assignedSprinterUserId: sprinter.userId,
-    assignedSprinterName: sprinter.name,
-    claimedAt,
-    preparingStartedAt,
-  };
 }
 
 export async function updateOrderItemPrepInFirestore(
@@ -2563,6 +2718,7 @@ export async function updateOrderItemPrepInFirestore(
     if (existingData.status === 'cancelled') {
       throw new Error('Orderan sudah dibatalkan oleh konsumen.');
     }
+    const nowIso = new Date().toISOString();
     await updateDoc(ref, {
       items: serialized.items,
       subtotalAmount: serialized.subtotalAmount,
@@ -2577,12 +2733,22 @@ export async function updateOrderItemPrepInFirestore(
         : {}),
       totalAmount: serialized.totalAmount,
       status: serialized.status,
+      ...(serialized.status === 'ready_for_pickup'
+        ? {
+            readyAt:
+              typeof serialized.readyAt === 'string' && serialized.readyAt.length >= 10
+                ? serialized.readyAt
+                : typeof existingData.readyAt === 'string' && existingData.readyAt.length >= 10
+                  ? existingData.readyAt
+                  : nowIso,
+          }
+        : {}),
       assignedSprinterId: serialized.assignedSprinterId,
       assignedSprinterUserId: serialized.assignedSprinterUserId,
       assignedSprinterName: serialized.assignedSprinterName,
       claimedAt: serialized.claimedAt,
       preparingStartedAt: serialized.preparingStartedAt,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     });
   } catch (error) {
     handleOrFallback(error, OperationType.UPDATE, path);
