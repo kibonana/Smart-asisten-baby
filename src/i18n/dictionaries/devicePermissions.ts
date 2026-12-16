@@ -57,6 +57,10 @@ export interface DevicePermissionsCopy {
   diagTestSent: (title: string) => string;
   diagTestNeedPerm: string;
   hideDoneBtn: string;
+  simpleModalTitle: string;
+  simpleModalBody: string;
+  agreeBtn: string;
+  agreeingBtn: string;
 }
 
 export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy> = {
@@ -125,6 +129,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Notifikasi tes dikirim: "${title}"`,
     diagTestNeedPerm: 'Aktifkan izin Notifikasi Layar HP terlebih dahulu untuk menjalankan tes.',
     hideDoneBtn: 'Sudah Diatur · Hilangkan',
+    simpleModalTitle: 'Akses Izin Aplikasi',
+    simpleModalBody: 'Izinkan akses lokasi, notifikasi, penyimpanan, dan suara agar aplikasi Duluin bekerja secara optimal.',
+    agreeBtn: 'Setuju',
+    agreeingBtn: 'Mengaktifkan izin...',
   },
   en: {
     homeSectionTitle: 'Required Device Permissions',
@@ -191,6 +199,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Test notification sent: "${title}"`,
     diagTestNeedPerm: 'Please allow device notifications first before sending a test alert.',
     hideDoneBtn: 'Configured · Hide',
+    simpleModalTitle: 'App Permission Access',
+    simpleModalBody: 'Allow location, notifications, persistent storage, and audio so Duluin works optimally.',
+    agreeBtn: 'Agree',
+    agreeingBtn: 'Enabling permissions...',
   },
   de: {
     homeSectionTitle: 'Erforderliche Geräteberechtigungen',
@@ -257,6 +269,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Testbenachrichtigung gesendet: "${title}"`,
     diagTestNeedPerm: 'Bitte erlauben Sie zuerst Gerätebenachrichtigungen für den Test.',
     hideDoneBtn: 'Eingerichtet · Ausblenden',
+    simpleModalTitle: 'App-Berechtigungszugriff',
+    simpleModalBody: 'Erlauben Sie Standort, Benachrichtigungen, Speicher und Ton, damit Duluin optimal funktioniert.',
+    agreeBtn: 'Zustimmen',
+    agreeingBtn: 'Berechtigungen werden aktiviert...',
   },
   vi: {
     homeSectionTitle: 'Quyền thiết bị cần thiết',
@@ -323,6 +339,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Đã gửi thông báo thử: "${title}"`,
     diagTestNeedPerm: 'Vui lòng cấp quyền thông báo điện thoại trước khi chạy thử nghiệm.',
     hideDoneBtn: 'Đã cài đặt · Ẩn',
+    simpleModalTitle: 'Quyền Truy Cập Ứng Dụng',
+    simpleModalBody: 'Cho phép vị trí, thông báo, bộ nhớ và âm thanh để ứng dụng Duluin hoạt động tối ưu.',
+    agreeBtn: 'Đồng ý',
+    agreeingBtn: 'Đang cấp quyền...',
   },
   tl: {
     homeSectionTitle: 'Mga Kailangang Pahintulot sa Device',
@@ -389,6 +409,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Naipadala ang pansubok na abiso: "${title}"`,
     diagTestNeedPerm: 'Payagan muna ang mga abiso sa telepono bago magpadala ng pagsubok.',
     hideDoneBtn: 'Naayos na · Itago',
+    simpleModalTitle: 'Access sa Pahintulot ng App',
+    simpleModalBody: 'Payagan ang lokasyon, mga abiso, storage, at tunog upang gumana nang pinakamahusay ang Duluin.',
+    agreeBtn: 'Sumang-ayon',
+    agreeingBtn: 'Pinapagana ang mga pahintulot...',
   },
   ko: {
     homeSectionTitle: '필수 기기 권한 설정',
@@ -455,6 +479,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `테스트 알림 전송됨: "${title}"`,
     diagTestNeedPerm: '테스트를 실행하려면 먼저 휴대폰 알림 권한을 허용해 주세요.',
     hideDoneBtn: '설정 완료 · 숨기기',
+    simpleModalTitle: '앱 권한 접근 허용',
+    simpleModalBody: 'Duluin 앱이 최적으로 작동하도록 위치, 알림, 저장소 및 알림음 접근을 허용해 주세요.',
+    agreeBtn: '동의',
+    agreeingBtn: '권한 활성화 중...',
   },
   ja: {
     homeSectionTitle: '必要な端末権限',
@@ -521,6 +549,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `テスト通知を送信しました: "${title}"`,
     diagTestNeedPerm: 'テスト通知を送る前にスマホ通知を許可してください。',
     hideDoneBtn: '設定済み・非表示にする',
+    simpleModalTitle: 'アプリ権限へのアクセス',
+    simpleModalBody: 'Duluinが最適に動作するよう、位置情報・通知・保存領域・音声へのアクセスを許可してください。',
+    agreeBtn: '同意する',
+    agreeingBtn: '権限を有効化中...',
   },
   ar: {
     homeSectionTitle: 'أذونات الجهاز المطلوبة',
@@ -587,6 +619,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `تم إرسال إشعار الاختبار: "${title}"`,
     diagTestNeedPerm: 'يرجى السماح بإشعارات الهاتف أولًا قبل إرسال الاختبار.',
     hideDoneBtn: 'تم الضبط · إخفاء',
+    simpleModalTitle: 'صلاحيات الوصول للتطبيق',
+    simpleModalBody: 'اسمح بالوصول إلى الموقع والإشعارات والتخزين والصوت ليعمل تطبيق Duluin بأفضل كفاءة.',
+    agreeBtn: 'موافق',
+    agreeingBtn: 'جارٍ تفعيل الأذونات...',
   },
   zh: {
     homeSectionTitle: '应用所需设备权限',
@@ -653,6 +689,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `测试通知已发送：“${title}”`,
     diagTestNeedPerm: '请先允许手机屏幕通知权限，再执行测试通知。',
     hideDoneBtn: '已设置 · 隐藏',
+    simpleModalTitle: '应用权限访问',
+    simpleModalBody: '允许位置、通知、存储和声音权限，以确保 Duluin 应用发挥最佳性能。',
+    agreeBtn: '同意',
+    agreeingBtn: '正在开启权限...',
   },
   pt: {
     homeSectionTitle: 'Permissões do Dispositivo Necessárias',
@@ -719,6 +759,10 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Notificação de teste enviada: "${title}"`,
     diagTestNeedPerm: 'Permita primeiro as notificações no telemóvel antes de testar.',
     hideDoneBtn: 'Configurado · Ocultar',
+    simpleModalTitle: 'Acesso às Permissões da App',
+    simpleModalBody: 'Permita o acesso à localização, notificações, armazenamento e áudio para que a Duluin funcione de forma ideal.',
+    agreeBtn: 'Concordo',
+    agreeingBtn: 'A ativar permissões...',
   },
   ms: {
     homeSectionTitle: 'Kebenaran Peranti Diperlukan',
@@ -785,5 +829,9 @@ export const DEVICE_PERMISSIONS_COPY: Record<AppLanguage, DevicePermissionsCopy>
     diagTestSent: (title) => `Pemberitahuan ujian dihantar: "${title}"`,
     diagTestNeedPerm: 'Benarkan pemberitahuan telefon dahulu sebelum menjalankan ujian.',
     hideDoneBtn: 'Sudah Diatur · Sembunyikan',
+    simpleModalTitle: 'Akses Kebenaran Aplikasi',
+    simpleModalBody: 'Benarkan akses lokasi, pemberitahuan, storan, dan bunyi supaya aplikasi Duluin berfungsi dengan optimum.',
+    agreeBtn: 'Setuju',
+    agreeingBtn: 'Mengaktifkan kebenaran...',
   },
 };

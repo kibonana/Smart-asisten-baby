@@ -39,7 +39,11 @@ interface InitialLoginViewProps {
     token: string,
     staffAccount?: StoreStaffAccount
   ) => void;
-  onConsumerLoginSuccess: (consumer: ConsumerAccount, token: string) => void;
+  onConsumerLoginSuccess: (
+    consumer: ConsumerAccount,
+    token: string,
+    meta?: { isNewRegistration?: boolean }
+  ) => void;
   onDeveloperLoginSuccess: (devToken: string) => void;
 }
 
@@ -734,7 +738,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
       if (result.role === 'developer') {
         onDeveloperLoginSuccess(result.token);
       } else if (result.role === 'consumer') {
-        onConsumerLoginSuccess(result.consumer, result.token);
+        onConsumerLoginSuccess(result.consumer, result.token, { isNewRegistration: false });
       } else {
         onStoreLoginSuccess(result.store, result.role, result.token, result.staffAccount);
       }
@@ -765,7 +769,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
         isOnline,
       });
       setRegPassword('');
-      onConsumerLoginSuccess(consumer, token);
+      onConsumerLoginSuccess(consumer, token, { isNewRegistration: true });
     } catch (err) {
       setErrorMsg(toFriendlyAuthError(err, copy.errRegisterFallback));
     } finally {

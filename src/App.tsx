@@ -56,12 +56,11 @@ import {
 } from './services/deviceTokenService';
 import { subscribeLocalPushBroadcasts } from './services/notificationTrigger';
 import {
-  clearPostLoginPermissionsHandled,
+  dismissRegisterPermissionPromptForever,
+  hasShownRegisterPermissionPromptOnce,
   inspectAllDevicePermissions,
-  isPostLoginPermissionsDismissed,
-  markPostLoginPermissionsHandled,
+  markRegisterPermissionPromptShownOnce,
   shouldPromptPostLoginPermissions,
-  wasPostLoginPermissionsHandled,
 } from './services/permissionsService';
 import { dataRepository, normalizeStoreEntity } from './services/dataRepository';
 import { isFirebaseConfigured } from './services/firebase';
@@ -1127,7 +1126,6 @@ export default function App() {
       void unsubscribeCurrentPushDevice();
       void revokeDevicePushToken();
       clearAllSavedSessions();
-      clearPostLoginPermissionsHandled();
       setPostLoginPermModal(null);
       setConsumerAccount(null);
       setCartItems([]);
@@ -1144,26 +1142,23 @@ export default function App() {
     []
   );
 
-  const openPostLoginPermissionsIfNeeded = useCallback(
+  const openRegisterPermissionsOnceIfNeeded = useCallback(
     async (ctx: {
-      roleContext: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+      roleContext: 'consumer';
       token?: string | null;
       storeId?: number | null;
       phone?: string;
       trackedReceipts?: string[];
     }) => {
-      if (
-        isPostLoginPermissionsDismissed(ctx.roleContext) ||
-        wasPostLoginPermissionsHandled(ctx.roleContext)
-      ) {
-        markPostLoginPermissionsHandled(ctx.roleContext);
+      if (hasShownRegisterPermissionPromptOnce()) {
         return;
       }
       const snaps = await inspectAllDevicePermissions({ includeBluetooth: true });
-      if (shouldPromptPostLoginPermissions(snaps, ctx.roleContext)) {
+      if (shouldPromptPostLoginPermissions(snaps, 'consumer')) {
+        markRegisterPermissionPromptShownOnce(false);
         setPostLoginPermModal({ open: true, ...ctx });
       } else {
-        markPostLoginPermissionsHandled(ctx.roleContext);
+        dismissRegisterPermissionPromptForever(true);
       }
     },
     []
@@ -1485,7 +1480,7 @@ export default function App() {
             isOnline={isOnline}
             sessionNotice={loginNotice}
             onClearSessionNotice={() => setLoginNotice('')}
-            onConsumerLoginSuccess={(consumer) => {
+            onConsumerLoginSuccess={(consumer, _token, meta) => {
               setConsumerAccount(consumer);
               setSelectedStore(null);
               setInitialStaffAuth(null);
@@ -1512,12 +1507,14 @@ export default function App() {
                 phone: consumer.phone,
                 token: savedCons?.token,
               });
-              void openPostLoginPermissionsIfNeeded({
-                roleContext: 'consumer',
-                token: savedCons?.token,
-                phone: consumer.phone,
-                trackedReceipts: tracked,
-              });
+              if (meta?.isNewRegistration) {
+                void openRegisterPermissionsOnceIfNeeded({
+                  roleContext: 'consumer',
+                  token: savedCons?.token,
+                  phone: consumer.phone,
+                  trackedReceipts: tracked,
+                });
+              }
             }}
             onStoreLoginSuccess={async (store, role, token, staffAccount) => {
               const normalizedStore = normalizeStoreEntity(store);
@@ -1547,11 +1544,6 @@ export default function App() {
                 storeId: normalizedStore.id,
                 token,
               });
-              void openPostLoginPermissionsIfNeeded({
-                roleContext: role,
-                token,
-                storeId: normalizedStore.id,
-              });
             }}
             onDeveloperLoginSuccess={(token) => {
               setConsumerAccount(null);
@@ -1568,10 +1560,6 @@ export default function App() {
               void registerDevicePushToken({
                 role: 'developer',
                 userId: 'developer',
-                token,
-              });
-              void openPostLoginPermissionsIfNeeded({
-                roleContext: 'developer',
                 token,
               });
             }}
@@ -1945,7 +1933,7 @@ export default function App() {
           phone={postLoginPermModal.phone}
           trackedReceipts={postLoginPermModal.trackedReceipts}
           onClose={() => {
-            markPostLoginPermissionsHandled(postLoginPermModal.roleContext);
+            dismissRegisterPermissionPromptForever(true);
             setPostLoginPermModal(null);
           }}
         />

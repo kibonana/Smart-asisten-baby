@@ -45,6 +45,7 @@ const AUDIO_UNLOCKED_KEY = 'duluin_audio_unlocked_v1';
 const STORAGE_GRANTED_KEY = 'duluin_storage_persisted_v1';
 const PERMISSION_POST_LOGIN_DONE_KEY = 'duluin_post_login_perm_prompted_v1';
 const PERMISSION_DISMISSED_PREFIX = 'duluin_perm_dismissed_v1_';
+const REGISTER_PERM_SHOWN_ONCE_KEY = 'duluin_register_perm_prompt_shown_v1';
 const NOTIF_BANNER_HIDDEN_PREFIX = 'duluin_notif_banner_hidden_v1_';
 export const NOTIF_BANNER_CHANGE_EVENT = 'duluin-notif-banner-changed';
 
@@ -239,6 +240,37 @@ export function dismissPostLoginPermissions(role: string, alsoHideBanners = true
   if (alsoHideBanners) {
     hideNotificationBanner(role, true);
   }
+}
+
+export function hasShownRegisterPermissionPromptOnce(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return (
+      window.localStorage.getItem(REGISTER_PERM_SHOWN_ONCE_KEY) === '1' ||
+      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
+      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}consumer`) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function markRegisterPermissionPromptShownOnce(hideBanners = false): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(REGISTER_PERM_SHOWN_ONCE_KEY, '1');
+  } catch {
+    // Ignore
+  }
+  if (hideBanners) {
+    hideNotificationBanner('all', true);
+  }
+}
+
+export function dismissRegisterPermissionPromptForever(hideBanners = true): void {
+  markRegisterPermissionPromptShownOnce(hideBanners);
+  dismissPostLoginPermissions('all', hideBanners);
+  dismissPostLoginPermissions('consumer', hideBanners);
 }
 
 export async function checkGeolocationPermissionState(): Promise<DevicePermissionState> {
@@ -520,6 +552,26 @@ export async function requestSingleDevicePermission(
   if (id === 'audio') return await requestAndUnlockAudioPermission(true);
   if (id === 'bluetooth') return await requestBluetoothPermission();
   return 'unsupported';
+}
+
+export async function requestAllOptimalAppPermissions(pushContext?: {
+  role: 'consumer' | 'staff' | 'sprinter' | 'owner' | 'developer';
+  token?: string | null;
+  storeId?: number | null;
+  phone?: string;
+  trackedReceipts?: string[];
+}): Promise<Record<DevicePermissionId, DevicePermissionSnapshot>> {
+  // Kick off local/gesture-sensitive permissions immediately on click
+  const storagePromise = requestPersistentStoragePermission().catch(() => 'prompt' as const);
+  const audioPromise = requestAndUnlockAudioPermission(false).catch(() => 'prompt' as const);
+  const notifPromise = requestNotificationPermissionAndSync(pushContext).catch(
+    () => 'prompt' as const
+  );
+
+  await Promise.all([storagePromise, audioPromise, notifPromise]);
+  await requestGeolocationPermission().catch(() => 'prompt' as const);
+
+  return await inspectAllDevicePermissions({ includeBluetooth: true });
 }
 
 /**
