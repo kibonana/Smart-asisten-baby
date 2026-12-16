@@ -4,7 +4,6 @@ import fs from 'fs';
 import path from 'path';
 import {
   type AdBannerRecord,
-  type AdOwnerType,
   type AdVideoRecord,
   type BillingBranchBreakdown,
   type BillingGroupSummary,

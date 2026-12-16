@@ -1250,22 +1250,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
     setLocatingBranchGps(true);
     setBranchMsg(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
-        setBranchLat(pos.coords.latitude.toFixed(6));
-        setBranchLng(pos.coords.longitude.toFixed(6));
-        setLocatingBranchGps(false);
-      },
-      () => {
-        setBranchMsg({
-          type: 'err',
-          text: ex.errGpsCapture,
-        });
-        setLocatingBranchGps(false);
-      },
-      { enableHighAccuracy: true, timeout: 12000 }
-    );
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
+          setBranchLat(pos.coords.latitude.toFixed(6));
+          setBranchLng(pos.coords.longitude.toFixed(6));
+          setLocatingBranchGps(false);
+        },
+        () => {
+          setBranchMsg({
+            type: 'err',
+            text: ex.errGpsCapture,
+          });
+          setLocatingBranchGps(false);
+        },
+        { enableHighAccuracy: true, timeout: 12000 }
+      );
+    } catch {
+      setBranchMsg({
+        type: 'err',
+        text: ex.errGpsCapture,
+      });
+      setLocatingBranchGps(false);
+    }
   };
 
   const handleCreateBranch = async (e: React.FormEvent) => {

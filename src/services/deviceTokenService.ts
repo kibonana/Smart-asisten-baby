@@ -52,17 +52,17 @@ export interface PushDiagnosticStatus {
 }
 
 function getOrCreateStableDeviceTokenId(): string {
-  if (typeof window === 'undefined' || !window.localStorage) {
+  if (typeof window === 'undefined') {
     return `tok_${Date.now()}`;
   }
-  const existingRaw = window.localStorage.getItem(DEVICE_TOKEN_STORAGE_KEY);
-  if (existingRaw) {
-    try {
+  try {
+    const existingRaw = window.localStorage?.getItem(DEVICE_TOKEN_STORAGE_KEY);
+    if (existingRaw) {
       const parsed = JSON.parse(existingRaw) as Partial<StoredDeviceTokenInfo>;
       if (parsed.tokenId) return parsed.tokenId;
-    } catch {
-      // Fall through to generate a fresh stable ID
     }
+  } catch {
+    // Fall through to generate a fresh stable ID
   }
   const rand =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

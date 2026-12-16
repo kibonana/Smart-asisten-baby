@@ -2457,7 +2457,6 @@ export async function claimOrderInFirestore(
   if (!checkFirestoreWritable(storeId)) return null;
   const sid = assertValidStoreId(storeId);
   const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
-  const path = `stores/${sid}/orders/${receiptId}`;
   const now = new Date().toISOString();
 
   await ensureStoreDocInFirestore(storeFallback);

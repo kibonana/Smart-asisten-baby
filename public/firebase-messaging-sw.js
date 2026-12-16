@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 /**
  * Duluin Firebase Cloud Messaging Service Worker
  * Registered at scope '/firebase-cloud-messaging-push-scope' so it coexists cleanly

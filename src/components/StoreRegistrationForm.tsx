@@ -546,18 +546,22 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
       }
       const state = await checkGeolocationPermissionState();
       if (!active || state !== 'granted' || !navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          if (!active) return;
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-          saveCachedGpsCoords(lat, lng);
-          setLatInput((prev) => prev || String(lat));
-          setLngInput((prev) => prev || String(lng));
-        },
-        () => {},
-        { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-      );
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!active) return;
+            const lat = Number(pos.coords.latitude.toFixed(6));
+            const lng = Number(pos.coords.longitude.toFixed(6));
+            saveCachedGpsCoords(lat, lng);
+            setLatInput((prev) => prev || String(lat));
+            setLngInput((prev) => prev || String(lng));
+          },
+          () => {},
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+        );
+      } catch {
+        // Ignore blocked geolocation in preview iframes
+      }
     };
     void prefillGps();
     return () => {
@@ -589,29 +593,34 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
     }
 
     setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocatingGps(false);
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        saveCachedGpsCoords(lat, lng);
-        setLatInput(String(lat));
-        setLngInput(String(lng));
-        setGpsStatus({
-          type: 'ok',
-          text: copy.gpsOk(lat, lng),
-        });
-      },
-      (err) => {
-        setLocatingGps(false);
-        const msg =
-          err.code === err.PERMISSION_DENIED
-            ? copy.errGpsDenied
-            : copy.errGpsFailed;
-        setGpsStatus({ type: 'err', text: msg });
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
-    );
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setLocatingGps(false);
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          saveCachedGpsCoords(lat, lng);
+          setLatInput(String(lat));
+          setLngInput(String(lng));
+          setGpsStatus({
+            type: 'ok',
+            text: copy.gpsOk(lat, lng),
+          });
+        },
+        (err) => {
+          setLocatingGps(false);
+          const msg =
+            err.code === err.PERMISSION_DENIED
+              ? copy.errGpsDenied
+              : copy.errGpsFailed;
+          setGpsStatus({ type: 'err', text: msg });
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
+      );
+    } catch {
+      setLocatingGps(false);
+      setGpsStatus({ type: 'err', text: copy.errGpsFailed });
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

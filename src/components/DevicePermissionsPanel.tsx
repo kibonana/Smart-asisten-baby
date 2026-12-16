@@ -143,21 +143,25 @@ export const DevicePermissionsPanel: React.FC<DevicePermissionsPanelProps> = ({
       void refreshPermissions();
     };
 
-    if (typeof navigator !== 'undefined' && typeof navigator.permissions?.query === 'function') {
-      void navigator.permissions
-        .query({ name: 'geolocation' })
-        .then((st) => {
-          geoPermStatus = st;
-          st.addEventListener?.('change', handlePermChange);
-        })
-        .catch(() => {});
-      void navigator.permissions
-        .query({ name: 'notifications' as PermissionName })
-        .then((st) => {
-          notifPermStatus = st;
-          st.addEventListener?.('change', handlePermChange);
-        })
-        .catch(() => {});
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.permissions?.query === 'function') {
+        void navigator.permissions
+          .query({ name: 'geolocation' })
+          .then((st) => {
+            geoPermStatus = st;
+            st.addEventListener?.('change', handlePermChange);
+          })
+          .catch(() => {});
+        void navigator.permissions
+          .query({ name: 'notifications' as PermissionName })
+          .then((st) => {
+            notifPermStatus = st;
+            st.addEventListener?.('change', handlePermChange);
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore Permissions API restriction in sandboxed environments
     }
 
     return () => {

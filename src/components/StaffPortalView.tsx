@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import {
   ArrowLeft,
-  BarChart3,
   Bell,
   Camera,
   Check,
@@ -36,7 +35,6 @@ import {
   ShoppingBag,
   ShoppingCart,
   Store,
-  Tag,
   Trash2,
   Upload,
   User,
@@ -505,24 +503,6 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       }
     }
   }, [initialStaffAuth, initialOwnerAuth, focusReceiptNumber]);
-
-  const handleUnauthorized = useCallback(() => {
-    void unsubscribeCurrentPushDevice();
-    void revokeDevicePushToken();
-    clearStoreSession();
-    setStaffToken(null);
-    setOwnerToken(null);
-    setStaffRole('staff');
-    setLoggedInStore(null);
-    setStaffAccount(null);
-    setIncomingOrders([]);
-    onClearInitialAuth?.();
-    if (onLogoutToLogin) {
-      onLogoutToLogin(copy.errSessionExpired);
-    } else {
-      setAuthError(copy.errSessionExpired);
-    }
-  }, [onClearInitialAuth, onLogoutToLogin, copy.errSessionExpired]);
 
   useEffect(() => {
     if (!focusReceiptNumber || !loggedInStore) return;

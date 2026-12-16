@@ -189,11 +189,11 @@ export function clearPostLoginPermissionsHandled(): void {
 }
 
 export function isNotificationBannerHidden(role: string): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (typeof window === 'undefined') return false;
   try {
     return (
-      window.localStorage.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}all`) === '1' ||
-      window.localStorage.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}${role}`) === '1'
+      window.localStorage?.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}all`) === '1' ||
+      window.localStorage?.getItem(`${NOTIF_BANNER_HIDDEN_PREFIX}${role}`) === '1'
     );
   } catch {
     return false;
@@ -218,11 +218,11 @@ export function hideNotificationBanner(role = 'all', hideAll = false): void {
 }
 
 export function isPostLoginPermissionsDismissed(role: string): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (typeof window === 'undefined') return false;
   try {
     return (
-      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
-      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}${role}`) === '1'
+      window.localStorage?.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
+      window.localStorage?.getItem(`${PERMISSION_DISMISSED_PREFIX}${role}`) === '1'
     );
   } catch {
     return false;
@@ -243,12 +243,12 @@ export function dismissPostLoginPermissions(role: string, alsoHideBanners = true
 }
 
 export function hasShownRegisterPermissionPromptOnce(): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (typeof window === 'undefined') return false;
   try {
     return (
-      window.localStorage.getItem(REGISTER_PERM_SHOWN_ONCE_KEY) === '1' ||
-      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
-      window.localStorage.getItem(`${PERMISSION_DISMISSED_PREFIX}consumer`) === '1'
+      window.localStorage?.getItem(REGISTER_PERM_SHOWN_ONCE_KEY) === '1' ||
+      window.localStorage?.getItem(`${PERMISSION_DISMISSED_PREFIX}all`) === '1' ||
+      window.localStorage?.getItem(`${PERMISSION_DISMISSED_PREFIX}consumer`) === '1'
     );
   } catch {
     return false;
@@ -358,10 +358,10 @@ export async function checkAudioPermissionState(): Promise<DevicePermissionState
 }
 
 export async function checkBluetoothPermissionState(): Promise<DevicePermissionState> {
-  if (!isWebBluetoothSupported()) return 'unsupported';
-  const cached = getCachedPrinterStatus();
-  if (cached.connected) return 'granted';
   try {
+    if (!isWebBluetoothSupported()) return 'unsupported';
+    const cached = getCachedPrinterStatus();
+    if (cached.connected) return 'granted';
     const nav = navigator as Navigator & {
       bluetooth?: { getDevices?: () => Promise<Array<{ id?: string }>> };
     };
@@ -371,10 +371,10 @@ export async function checkBluetoothPermissionState(): Promise<DevicePermissionS
         return 'granted';
       }
     }
+    return 'prompt';
   } catch {
-    // Ignore getDevices errors
+    return 'unsupported';
   }
-  return 'prompt';
 }
 
 export async function inspectAllDevicePermissions(options?: {
@@ -407,25 +407,43 @@ export async function requestGeolocationPermission(): Promise<DevicePermissionSt
       // Continue to browser geolocation request
     }
   }
-  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return 'unsupported';
+    }
+  } catch {
     return 'unsupported';
   }
   return new Promise<DevicePermissionState>((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
-        resolve('granted');
-      },
-      async (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          resolve('denied');
-          return;
-        }
-        const checked = await checkGeolocationPermissionState();
-        resolve(checked);
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
-    );
+    let settled = false;
+    const finish = (state: DevicePermissionState) => {
+      if (settled) return;
+      settled = true;
+      resolve(state);
+    };
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
+          finish('granted');
+        },
+        async (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            finish('denied');
+            return;
+          }
+          const checked = await checkGeolocationPermissionState().catch(
+            () => 'prompt' as DevicePermissionState
+          );
+          finish(checked);
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+      );
+    } catch {
+      void checkGeolocationPermissionState()
+        .then((checked) => finish(checked))
+        .catch(() => finish('denied'));
+    }
   });
 }
 

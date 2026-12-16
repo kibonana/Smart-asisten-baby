@@ -1028,34 +1028,39 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     }
 
     setLocatingNearby(true);
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        saveCachedGpsCoords(lat, lng);
-        setNearbyCoords({ lat, lng });
-        try {
-          const nearest = await dataRepository.findNearestStores(lat, lng, 5);
-          setNearbyResults(nearest);
-          if (nearest.length === 0) {
-            setNearbyError('errNoNearbyStores');
+    try {
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const lat = position.coords.latitude;
+          const lng = position.coords.longitude;
+          saveCachedGpsCoords(lat, lng);
+          setNearbyCoords({ lat, lng });
+          try {
+            const nearest = await dataRepository.findNearestStores(lat, lng, 5);
+            setNearbyResults(nearest);
+            if (nearest.length === 0) {
+              setNearbyError('errNoNearbyStores');
+            }
+          } catch {
+            setNearbyError('errNearbyCalc');
+          } finally {
+            setLocatingNearby(false);
           }
-        } catch {
-          setNearbyError('errNearbyCalc');
-        } finally {
+        },
+        (err) => {
           setLocatingNearby(false);
-        }
-      },
-      (err) => {
-        setLocatingNearby(false);
-        if (err.code === err.PERMISSION_DENIED) {
-          setNearbyError('errGpsDenied');
-        } else {
-          setNearbyError('errGpsUnavailable');
-        }
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
-    );
+          if (err.code === err.PERMISSION_DENIED) {
+            setNearbyError('errGpsDenied');
+          } else {
+            setNearbyError('errGpsUnavailable');
+          }
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
+      );
+    } catch {
+      setLocatingNearby(false);
+      setNearbyError('errGpsUnavailable');
+    }
   }, []);
 
   useEffect(() => {
@@ -1076,25 +1081,29 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
         }
       }
       if (typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          async (pos) => {
-            if (!active) return;
-            const lat = pos.coords.latitude;
-            const lng = pos.coords.longitude;
-            saveCachedGpsCoords(lat, lng);
-            setNearbyCoords({ lat, lng });
-            try {
-              const nearest = await dataRepository.findNearestStores(lat, lng, 5);
-              if (active) setNearbyResults(nearest);
-            } catch {
-              // Ignore
-            }
-          },
-          () => {
-            // Silent ignore on background warm-up
-          },
-          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-        );
+        try {
+          navigator.geolocation.getCurrentPosition(
+            async (pos) => {
+              if (!active) return;
+              const lat = pos.coords.latitude;
+              const lng = pos.coords.longitude;
+              saveCachedGpsCoords(lat, lng);
+              setNearbyCoords({ lat, lng });
+              try {
+                const nearest = await dataRepository.findNearestStores(lat, lng, 5);
+                if (active) setNearbyResults(nearest);
+              } catch {
+                // Ignore
+              }
+            },
+            () => {
+              // Silent ignore on background warm-up
+            },
+            { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+          );
+        } catch {
+          // Silent ignore if iframe Permissions-Policy blocks geolocation
+        }
       }
     };
     void warmNearbyIfGpsGranted();

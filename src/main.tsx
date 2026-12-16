@@ -5,8 +5,42 @@ import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary.tsx';
 import { I18nProvider } from './i18n/I18nContext.tsx';
 import './index.css';
 
+const isEmbeddedIframe = (() => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+  if (import.meta.env.DEV || isEmbeddedIframe) {
+    try {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+            if (scriptUrl.includes('dev-sw.js')) {
+              void reg.unregister().catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore service worker cleanup restrictions inside sandboxed iframes
+    }
+  } else {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError: () => {},
+      });
+    } catch {
+      // Ignore service worker registration errors
+    }
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

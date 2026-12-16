@@ -96,7 +96,6 @@ import {
   upsertPushSubscription,
   upsertStoreCategory,
   upsertStorePaymentSettings,
-  verifyConsumerLogin,
   verifyDeveloperPassword,
   verifyStoreOwnerLogin,
   verifyStoreStaffLogin,

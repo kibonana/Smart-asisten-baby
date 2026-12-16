@@ -12,12 +12,20 @@ export interface DuluinNotificationDeepLink {
 }
 
 export function isSystemNotificationSupported(): boolean {
-  return typeof window !== 'undefined' && 'Notification' in window;
+  try {
+    return typeof window !== 'undefined' && 'Notification' in window;
+  } catch {
+    return false;
+  }
 }
 
 export function getSystemNotificationPermission(): NotificationPermission | 'unsupported' {
   if (!isSystemNotificationSupported()) return 'unsupported';
-  return Notification.permission;
+  try {
+    return Notification.permission;
+  } catch {
+    return 'unsupported';
+  }
 }
 
 export async function requestSystemNotificationPermission(): Promise<
@@ -138,9 +146,9 @@ export async function unsubscribeCurrentPushDevice(): Promise<void> {
 
 function shouldFireDedupeKey(dedupeKey: string): boolean {
   if (!dedupeKey) return true;
-  if (typeof window === 'undefined' || !window.localStorage) return true;
+  if (typeof window === 'undefined') return true;
   try {
-    const raw = window.localStorage.getItem(NOTIF_DEDUPE_KEY);
+    const raw = window.localStorage?.getItem(NOTIF_DEDUPE_KEY);
     const map: Record<string, number> = raw ? JSON.parse(raw) : {};
     const now = Date.now();
     const prev = map[dedupeKey];
