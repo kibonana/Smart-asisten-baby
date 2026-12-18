@@ -16,11 +16,13 @@ import {
   GitBranch,
   Info,
   Loader2,
+  Package,
   PackageCheck,
   Plus,
   Power,
   Receipt,
   RefreshCw,
+  Save,
   Search,
   ShoppingBag,
   Star,
@@ -51,7 +53,11 @@ import {
   subscribeStoreReviewsInFirestore,
 } from '../services/firestoreSync';
 import { getDeviceDashboardReport } from '../storage/deviceStoreDb';
-import { STORE_SYNC_WINDOW_EVENT, type StoreSyncEvent } from '../utils/storeSync';
+import {
+  STORE_SYNC_WINDOW_EVENT,
+  dispatchLocalStoreSync,
+  type StoreSyncEvent,
+} from '../utils/storeSync';
 import { useI18n } from '../i18n/I18nContext';
 import { localizeBusinessCategoryName } from '../i18n/businessCategories';
 import { OWNER_EXTRAS_COPY } from '../i18n/dictionaries/ownerExtras';
@@ -61,6 +67,7 @@ import type {
   BillingGroupSummary,
   BusinessCategoryRecord,
   DashboardReport,
+  ProductRecord,
   ReportDateFilter,
   ServiceFeeConfig,
   StaffAccountRole,
@@ -68,6 +75,8 @@ import type {
   StorePublicInfo,
   StoreStaffAccount,
 } from '../types';
+
+const OWNER_LOW_STOCK_THRESHOLD = 10;
 
 interface OwnerDashboardViewProps {
   storeId: number;
@@ -960,6 +969,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const copy = OWNER_COPY[language] || OWNER_COPY.id;
   const ex = OWNER_EXTRAS_COPY[language] || OWNER_EXTRAS_COPY.id;
   const [openSections, setOpenSections] = useState({
+    lowStock: false,
     billing: false,
     branches: false,
     staff: false,
@@ -970,6 +980,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   });
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  // Real-time Low Stock (<= 10 pcs) across all owned stores
+  const [ownerStoreProductsMap, setOwnerStoreProductsMap] = useState<
+    Record<number, ProductRecord[]>
+  >({});
+  const [loadingOwnerLowStock, setLoadingOwnerLowStock] = useState(false);
+  const [ownerLowStockStoreFilter, setOwnerLowStockStoreFilter] = useState<'ALL' | number>('ALL');
+  const [ownerLowStockStatusFilter, setOwnerLowStockStatusFilter] = useState<
+    'all' | 'zero' | 'low'
+  >('all');
+  const [ownerLowStockSearch, setOwnerLowStockSearch] = useState('');
+  const [ownerLowStockDrafts, setOwnerLowStockDrafts] = useState<Record<string, string>>({});
+  const [ownerLowStockSavingKey, setOwnerLowStockSavingKey] = useState<string | null>(null);
+  const [ownerLowStockNotice, setOwnerLowStockNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const [filter, setFilter] = useState<ReportDateFilter>('today');
   const [customDate, setCustomDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1064,14 +1091,74 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     void loadBranchesAndStaff();
   }, [loadBranchesAndStaff]);
 
-  // Real-time listeners for orders across main + all branches, service fee config, and billing settlement
+  const ownedStoresDirectory = useMemo(() => {
+    const map = new Map<number, { id: number; name: string; branchLabel?: string }>();
+    if (store?.id) {
+      map.set(store.id, {
+        id: store.id,
+        name: store.name,
+        branchLabel: store.branchLabel,
+      });
+    } else {
+      map.set(storeId, { id: storeId, name: `Toko #${storeId}` });
+    }
+    for (const b of branches) {
+      map.set(b.id, {
+        id: b.id,
+        name: b.name,
+        branchLabel: b.branchLabel,
+      });
+    }
+    return map;
+  }, [store, storeId, branches]);
+
+  const loadOwnerLowStockProducts = useCallback(async () => {
+    if (ownedStoreIds.length === 0) return;
+    setLoadingOwnerLowStock(true);
+    try {
+      const entries = await Promise.all(
+        ownedStoreIds.map(async (sid) => {
+          const list = await dataRepository
+            .listProducts(sid, { includeInactive: true })
+            .catch(() => [] as ProductRecord[]);
+          return [sid, list] as const;
+        })
+      );
+      setOwnerStoreProductsMap((prev) => {
+        const next: Record<number, ProductRecord[]> = { ...prev };
+        for (const [sid, list] of entries) {
+          next[sid] = list;
+        }
+        return next;
+      });
+    } finally {
+      setLoadingOwnerLowStock(false);
+    }
+  }, [ownedStoreIds]);
+
+  useEffect(() => {
+    void loadOwnerLowStockProducts();
+  }, [loadOwnerLowStockProducts]);
+
+  // Real-time listeners for orders & products across main + all branches, service fee config, and billing settlement
   useEffect(() => {
     const ownedSet = new Set(ownedStoreIds);
     const onSync = (ev: Event) => {
       const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
       if (!detail) return;
-      if (detail.storeId === storeId && (detail.topic === 'orders' || detail.topic === 'ratings' || detail.topic === 'products')) {
+      if (
+        detail.storeId === storeId &&
+        (detail.topic === 'orders' || detail.topic === 'ratings' || detail.topic === 'products')
+      ) {
         setSyncNonce((n) => n + 1);
+      }
+      if (ownedSet.has(detail.storeId) && detail.topic === 'products') {
+        void dataRepository
+          .listProducts(detail.storeId, { includeInactive: true })
+          .then((list) => {
+            setOwnerStoreProductsMap((prev) => ({ ...prev, [detail.storeId]: list }));
+          })
+          .catch(() => {});
       }
       if (ownedSet.has(detail.storeId) && detail.topic === 'orders') {
         setBillingSyncNonce((n) => n + 1);
@@ -1100,7 +1187,25 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const bump = () => setSyncNonce((n) => n + 1);
       const bumpBilling = () => setBillingSyncNonce((n) => n + 1);
       try { safePush(subscribeStoreOrdersInFirestore(storeId, bump)); } catch { /* safe */ }
-      try { safePush(subscribeStoreProductsInFirestore(storeId, bump)); } catch { /* safe */ }
+      for (const sid of ownedStoreIds) {
+        let hadRemoteForStore = false;
+        try {
+          safePush(
+            subscribeStoreProductsInFirestore(sid, (remoteList) => {
+              if (remoteList.length > 0 || hadRemoteForStore) {
+                hadRemoteForStore = true;
+                setOwnerStoreProductsMap((prev) => ({ ...prev, [sid]: remoteList }));
+                void dataRepository.syncProductsSnapshot(sid, remoteList).catch(() => {});
+              }
+              if (sid === storeId) {
+                bump();
+              }
+            })
+          );
+        } catch {
+          /* safe */
+        }
+      }
       try {
         safePush(
           subscribeStoreCategoriesInFirestore(storeId, (cats) => {
@@ -1125,6 +1230,157 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     };
   }, [storeId, rootStoreId, ownedStoreIds]);
+
+  const allOwnerLowStockItems = useMemo(() => {
+    const items: Array<{
+      storeId: number;
+      storeName: string;
+      branchLabel?: string;
+      product: ProductRecord;
+    }> = [];
+    for (const sid of ownedStoreIds) {
+      const meta = ownedStoresDirectory.get(sid);
+      const list = ownerStoreProductsMap[sid] || [];
+      for (const p of list) {
+        if (Number(p.stockQty ?? 0) <= OWNER_LOW_STOCK_THRESHOLD) {
+          items.push({
+            storeId: sid,
+            storeName: meta?.name || `Toko #${sid}`,
+            branchLabel: meta?.branchLabel,
+            product: p,
+          });
+        }
+      }
+    }
+    return items.sort(
+      (a, b) =>
+        Number(a.product.stockQty ?? 0) - Number(b.product.stockQty ?? 0) ||
+        a.storeName.localeCompare(b.storeName, 'id') ||
+        a.product.name.localeCompare(b.product.name, 'id')
+    );
+  }, [ownedStoreIds, ownedStoresDirectory, ownerStoreProductsMap]);
+
+  const ownerLowStockCount = allOwnerLowStockItems.length;
+  const ownerOutOfStockCount = useMemo(
+    () => allOwnerLowStockItems.filter((item) => Number(item.product.stockQty ?? 0) <= 0).length,
+    [allOwnerLowStockItems]
+  );
+
+  const lowStockCountByStore = useMemo(() => {
+    const counts: Record<number, number> = {};
+    for (const sid of ownedStoreIds) counts[sid] = 0;
+    for (const item of allOwnerLowStockItems) {
+      counts[item.storeId] = (counts[item.storeId] || 0) + 1;
+    }
+    return counts;
+  }, [ownedStoreIds, allOwnerLowStockItems]);
+
+  const filteredOwnerLowStockItems = useMemo(() => {
+    const q = ownerLowStockSearch.trim().toLowerCase();
+    return allOwnerLowStockItems.filter((item) => {
+      if (ownerLowStockStoreFilter !== 'ALL' && item.storeId !== ownerLowStockStoreFilter) {
+        return false;
+      }
+      const qty = Number(item.product.stockQty ?? 0);
+      if (ownerLowStockStatusFilter === 'zero' && qty > 0) return false;
+      if (ownerLowStockStatusFilter === 'low' && qty <= 0) return false;
+      if (!q) return true;
+      return (
+        item.product.name.toLowerCase().includes(q) ||
+        (item.product.brand || '').toLowerCase().includes(q) ||
+        (item.product.barcode || '').toLowerCase().includes(q) ||
+        item.storeName.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    allOwnerLowStockItems,
+    ownerLowStockStoreFilter,
+    ownerLowStockStatusFilter,
+    ownerLowStockSearch,
+  ]);
+
+  const handleOwnerQuickRestock = async (
+    targetStoreId: number,
+    product: ProductRecord,
+    rawNextStock: number
+  ) => {
+    const rowKey = `${targetStoreId}:${product.id}`;
+    const nextStock = Math.max(0, Math.round(Number(rawNextStock) || 0));
+    setOwnerLowStockSavingKey(rowKey);
+    setOwnerLowStockNotice(null);
+    try {
+      const origPrice =
+        product.originalPrice && product.originalPrice > 0
+          ? product.originalPrice
+          : product.storePrice;
+      const updated = await dataRepository.updateInventory(
+        targetStoreId,
+        product.id,
+        product.storePrice,
+        nextStock,
+        {
+          originalPrice: origPrice,
+          discountType: product.discountType || 'none',
+          discountValue: product.discountValue || 0,
+        }
+      );
+      if (!updated) throw new Error('Produk tidak ditemukan.');
+
+      if (
+        targetStoreId === storeId &&
+        staffToken &&
+        staffToken !== 'offline-staff' &&
+        staffToken !== 'offline-owner' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        try {
+          await fetch(`/api/staff/products/${product.id}/inventory`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify({
+              originalPrice: origPrice,
+              discountType: product.discountType || 'none',
+              discountValue: product.discountValue || 0,
+              storePrice: product.storePrice,
+              stockQty: nextStock,
+            }),
+          });
+        } catch {
+          // Offline safe
+        }
+      }
+
+      setOwnerStoreProductsMap((prev) => ({
+        ...prev,
+        [targetStoreId]: (prev[targetStoreId] || []).map((p) =>
+          p.id === updated.id ? updated : p
+        ),
+      }));
+      setOwnerLowStockDrafts((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        return next;
+      });
+      dispatchLocalStoreSync('products', targetStoreId, 'owner_low_stock_restock');
+      setOwnerLowStockNotice({
+        type: 'ok',
+        text:
+          nextStock > OWNER_LOW_STOCK_THRESHOLD
+            ? `Stok ${updated.name} diperbarui menjadi ${updated.stockQty} pcs (otomatis keluar dari Stok Menipis).`
+            : `Stok ${updated.name} diperbarui menjadi ${updated.stockQty} pcs.`,
+      });
+    } catch {
+      setOwnerLowStockNotice({
+        type: 'err',
+        text: 'Gagal memperbarui stok produk. Silakan coba lagi.',
+      });
+    } finally {
+      setOwnerLowStockSavingKey(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -1560,6 +1816,269 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   return (
     <div className="space-y-3.5 pb-12">
+      {/* 0. STOK BARANG MENIPIS (<= 10 PCS) — INDIKATOR MERAH OTOMATIS REAL-TIME */}
+      <OwnerAccordionCard
+        isOpen={openSections.lowStock}
+        onToggle={() => toggleSection('lowStock')}
+        icon={
+          ownerLowStockCount > 0 ? (
+            <AlertTriangle className="w-5 h-5" />
+          ) : (
+            <Package className="w-5 h-5" />
+          )
+        }
+        iconContainerClassName={
+          ownerLowStockCount > 0
+            ? 'bg-[#9E1B24] border border-[#7F151C] text-white shadow-xs'
+            : 'bg-[#E0F2FE] border border-sky-200 text-[#0284C7]'
+        }
+        cardClassName={
+          ownerLowStockCount > 0
+            ? 'bg-rose-50/95 rounded-3xl border-2 border-[#9E1B24] shadow-[0_14px_34px_rgba(158,27,36,0.16)] overflow-hidden min-w-0'
+            : 'bg-white/95 rounded-3xl border border-sky-200 shadow-[0_14px_36px_rgba(148,163,184,0.14)] overflow-hidden min-w-0'
+        }
+        title="Stok Barang Menipis"
+        badge={
+          ownerLowStockCount > 0 ? (
+            <span className="px-2.5 py-0.5 rounded-full bg-[#9E1B24] text-white font-mono text-[11px] font-black tabular-nums">
+              {ownerLowStockCount}
+            </span>
+          ) : undefined
+        }
+        summary={
+          ownerLowStockCount > 0
+            ? `${ownerLowStockCount} produk dengan stok ≤ ${OWNER_LOW_STOCK_THRESHOLD} pcs (${ownerOutOfStockCount} habis) di ${ownedStoreIds.length} toko — ketuk untuk restock`
+            : loadingOwnerLowStock
+              ? 'Memeriksa stok produk di seluruh toko...'
+              : `Seluruh produk di ${ownedStoreIds.length} toko memiliki stok > ${OWNER_LOW_STOCK_THRESHOLD} pcs`
+        }
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={ownerLowStockSearch}
+              onChange={(e) => setOwnerLowStockSearch(e.target.value)}
+              placeholder="Cari produk, brand, SKU, atau nama toko..."
+              className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#9E1B24]"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={loadingOwnerLowStock}
+            onClick={() => void loadOwnerLowStockProducts()}
+            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[#1E293B] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingOwnerLowStock ? 'animate-spin' : ''}`} />
+            <span>Segarkan Stok</span>
+          </button>
+        </div>
+
+        {/* Filter cepat per toko & status stok */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOwnerLowStockStoreFilter('ALL')}
+            className={`min-h-[34px] px-3 py-1 rounded-full border text-xs font-bold cursor-pointer transition-colors tabular-nums ${
+              ownerLowStockStoreFilter === 'ALL'
+                ? 'bg-[#9E1B24] border-[#9E1B24] text-white'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Semua Toko ({ownerLowStockCount})
+          </button>
+          {ownedStoreIds.map((sid) => {
+            const meta = ownedStoresDirectory.get(sid);
+            const cnt = lowStockCountByStore[sid] || 0;
+            return (
+              <button
+                key={sid}
+                type="button"
+                onClick={() => setOwnerLowStockStoreFilter(sid)}
+                className={`min-h-[34px] px-3 py-1 rounded-full border text-xs font-bold cursor-pointer transition-colors tabular-nums ${
+                  ownerLowStockStoreFilter === sid
+                    ? 'bg-[#9E1B24] border-[#9E1B24] text-white'
+                    : cnt > 0
+                      ? 'bg-rose-50 border-rose-200 text-[#9E1B24] hover:bg-rose-100'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {meta?.name || `Toko #${sid}`}
+                {cnt > 0 ? ` (${cnt})` : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: 'all', label: `Semua ≤ ${OWNER_LOW_STOCK_THRESHOLD} pcs` },
+              { key: 'zero', label: `Habis 0 (${ownerOutOfStockCount})` },
+              {
+                key: 'low',
+                label: `1–${OWNER_LOW_STOCK_THRESHOLD} pcs (${Math.max(
+                  0,
+                  ownerLowStockCount - ownerOutOfStockCount
+                )})`,
+              },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setOwnerLowStockStatusFilter(opt.key)}
+              className={`min-h-[32px] px-3 py-1 rounded-full border text-[11px] font-bold cursor-pointer transition-colors tabular-nums ${
+                ownerLowStockStatusFilter === opt.key
+                  ? 'bg-slate-800 border-slate-800 text-white'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {ownerLowStockNotice && (
+          <div
+            className={`p-3 rounded-2xl border text-xs font-semibold ${
+              ownerLowStockNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {ownerLowStockNotice.text}
+          </div>
+        )}
+
+        {filteredOwnerLowStockItems.length === 0 ? (
+          <div className="rounded-2xl bg-white border border-slate-200 p-6 text-center space-y-1.5">
+            <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
+            <p className="font-display text-sm font-extrabold text-[#1E293B]">
+              {ownerLowStockCount === 0
+                ? 'Semua stok barang aman'
+                : 'Tidak ada produk menipis pada filter ini'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {ownerLowStockCount === 0
+                ? `Seluruh produk saat ini memiliki stok lebih dari ${OWNER_LOW_STOCK_THRESHOLD} pcs.`
+                : 'Ubah filter toko atau pencarian untuk melihat item lainnya.'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-0.5">
+            {filteredOwnerLowStockItems.map((item) => {
+              const rowKey = `${item.storeId}:${item.product.id}`;
+              const currentQty = Math.max(0, Math.round(Number(item.product.stockQty ?? 0)));
+              const draftVal = ownerLowStockDrafts[rowKey] ?? String(currentQty);
+              const isSaving = ownerLowStockSavingKey === rowKey;
+              const isZero = currentQty <= 0;
+
+              return (
+                <div
+                  key={rowKey}
+                  className={`rounded-2xl bg-white border p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                    isZero ? 'border-rose-300' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold tabular-nums ${
+                          isZero ? 'bg-[#9E1B24] text-white' : 'bg-rose-100 text-[#9E1B24]'
+                        }`}
+                      >
+                        {isZero ? 'Habis · 0 pcs' : `Sisa ${currentQty} pcs`}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10.5px] font-bold">
+                        {item.storeName}
+                        {item.branchLabel ? ` · ${item.branchLabel}` : ''}
+                      </span>
+                      {item.product.brand && (
+                        <span className="text-[11px] font-bold text-[#0369A1]">
+                          {item.product.brand}
+                        </span>
+                      )}
+                      {item.product.barcode && (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          SKU: {item.product.barcode}
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-display text-sm font-extrabold text-[#1E293B] break-words">
+                      {item.product.name}
+                      {item.product.variant ? ` · ${item.product.variant}` : ''}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Harga toko:{' '}
+                      <strong className="text-emerald-700">
+                        {formatRupiah(item.product.storePrice)}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() =>
+                        void handleOwnerQuickRestock(item.storeId, item.product, currentQty + 10)
+                      }
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold cursor-pointer disabled:opacity-50 tabular-nums"
+                    >
+                      +10
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() =>
+                        void handleOwnerQuickRestock(item.storeId, item.product, currentQty + 20)
+                      }
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer disabled:opacity-50 tabular-nums"
+                    >
+                      +20
+                    </button>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draftVal}
+                      onChange={(e) =>
+                        setOwnerLowStockDrafts((prev) => ({
+                          ...prev,
+                          [rowKey]: e.target.value,
+                        }))
+                      }
+                      aria-label={`Stok baru untuk ${item.product.name}`}
+                      className="w-20 min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-mono font-bold text-[#1E293B] text-center focus:outline-none focus:border-[#0284C7]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() =>
+                        void handleOwnerQuickRestock(
+                          item.storeId,
+                          item.product,
+                          Math.max(0, Number(draftVal) || 0)
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#9E1B24] hover:bg-[#7F151C] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isSaving ? 'Menyimpan...' : 'Update Stok'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </OwnerAccordionCard>
+
       {/* 1. BIAYA APLIKASI / TRANSAKSI (COLLAPSIBLE, DEFAULT CLOSED) */}
       <OwnerAccordionCard
         isOpen={openSections.billing}

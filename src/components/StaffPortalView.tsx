@@ -107,6 +107,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { STAFF_PORTAL_COPY } from '../i18n/dictionaries/staffPortal';
 import {
   STORE_SYNC_WINDOW_EVENT,
+  dispatchLocalStoreSync,
   subscribeToStoreEvents,
   type StoreSyncEvent,
 } from '../utils/storeSync';
@@ -129,7 +130,18 @@ interface StaffPortalViewProps {
   onBackgroundChanged?: (dataUrl: string) => void;
 }
 
-type StaffTab = 'overview' | 'products' | 'inventory' | 'incoming' | 'history' | 'dashboard' | 'backup' | 'barcode';
+type StaffTab =
+  | 'overview'
+  | 'products'
+  | 'inventory'
+  | 'low_stock'
+  | 'incoming'
+  | 'history'
+  | 'dashboard'
+  | 'backup'
+  | 'barcode';
+
+const LOW_STOCK_THRESHOLD = 10;
 
 interface ProductFormState {
   id?: number;
@@ -407,8 +419,11 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const knownOrderPaymentStatesRef = useRef<Map<string, string>>(new Map());
   const ordersAlertHydratedRef = useRef(false);
 
-  // Inline Inventory Editor
+  // Inline Inventory Editor & Low Stock Restock
   const [inventoryEdits, setInventoryEdits] = useState<Record<number, InventoryEditRow>>({});
+  const [lowStockDrafts, setLowStockDrafts] = useState<Record<number, string>>({});
+  const [lowStockSavingId, setLowStockSavingId] = useState<number | null>(null);
+  const [lowStockStatusFilter, setLowStockStatusFilter] = useState<'all' | 'zero' | 'low'>('all');
 
   // Add / Edit Product Modal (supports Manual OR Excel Upload when adding)
   const [formOpen, setFormOpen] = useState(false);
@@ -1011,6 +1026,41 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
       return bName === catalogBrand.toLowerCase();
     });
   }, [products, searchFilter, catalogCategory, catalogBrand, resolveStaffCatName, copy.otherBrand]);
+
+  const lowStockProducts = useMemo(
+    () =>
+      products
+        .filter((p) => Number(p.stockQty ?? 0) <= LOW_STOCK_THRESHOLD)
+        .sort(
+          (a, b) =>
+            Number(a.stockQty ?? 0) - Number(b.stockQty ?? 0) ||
+            a.name.localeCompare(b.name, 'id')
+        ),
+    [products]
+  );
+
+  const lowStockCount = lowStockProducts.length;
+  const outOfStockCount = useMemo(
+    () => lowStockProducts.filter((p) => Number(p.stockQty ?? 0) <= 0).length,
+    [lowStockProducts]
+  );
+
+  const filteredLowStockProducts = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    return lowStockProducts.filter((p) => {
+      const qty = Number(p.stockQty ?? 0);
+      if (lowStockStatusFilter === 'zero' && qty > 0) return false;
+      if (lowStockStatusFilter === 'low' && qty <= 0) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.variant || '').toLowerCase().includes(q) ||
+        (p.barcode || '').toLowerCase().includes(q) ||
+        resolveStaffCatName(p.categorySlug).toLowerCase().includes(q)
+      );
+    });
+  }, [lowStockProducts, lowStockStatusFilter, searchFilter, resolveStaffCatName]);
 
   const inventoryProducts = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -1744,6 +1794,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         }
       }
 
+      dispatchLocalStoreSync('products', loggedInStore.id, 'inventory_update');
       setBannerMessage({
         type: 'ok',
         text: copy.okInventoryUpdated(updated.name, formatRupiah(updated.storePrice), updated.stockQty),
@@ -1759,6 +1810,81 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         if (!prev[productId]) return prev;
         return { ...prev, [productId]: { ...prev[productId], saving: false } };
       });
+    }
+  };
+
+  const handleQuickRestock = async (product: ProductRecord, rawNextStock: number) => {
+    if (!loggedInStore) return;
+    const nextStock = Math.max(0, Math.round(Number(rawNextStock) || 0));
+    setLowStockSavingId(product.id);
+    setBannerMessage(null);
+    try {
+      const origPrice =
+        product.originalPrice && product.originalPrice > 0
+          ? product.originalPrice
+          : product.storePrice;
+      const updated = await dataRepository.updateInventory(
+        loggedInStore.id,
+        product.id,
+        product.storePrice,
+        nextStock,
+        {
+          originalPrice: origPrice,
+          discountType: product.discountType || 'none',
+          discountValue: product.discountValue || 0,
+        }
+      );
+      if (!updated) throw new Error(copy.errProductNotFoundDevice);
+
+      if (
+        isServerSyncToken(staffToken) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        try {
+          await fetch(`/api/staff/products/${product.id}/inventory`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${staffToken}`,
+            },
+            body: JSON.stringify({
+              originalPrice: origPrice,
+              discountType: product.discountType || 'none',
+              discountValue: product.discountValue || 0,
+              storePrice: product.storePrice,
+              stockQty: nextStock,
+            }),
+          });
+        } catch {
+          // Offline safe
+        }
+      }
+
+      dispatchLocalStoreSync('products', loggedInStore.id, 'low_stock_restock');
+      setLowStockDrafts((prev) => {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      });
+      setBannerMessage({
+        type: 'ok',
+        text:
+          nextStock > LOW_STOCK_THRESHOLD
+            ? `Stok ${updated.name} diperbarui menjadi ${updated.stockQty} pcs (keluar dari Stok Menipis).`
+            : copy.okInventoryUpdated(
+                updated.name,
+                formatRupiah(updated.storePrice),
+                updated.stockQty
+              ),
+      });
+      await loadProducts(loggedInStore.id);
+    } catch (err: unknown) {
+      setBannerMessage({
+        type: 'err',
+        text: tr(toFriendlyErrorMessage(err, copy.errInventoryFailed)),
+      });
+    } finally {
+      setLowStockSavingId(null);
     }
   };
 
@@ -2220,11 +2346,13 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                     ? copy.tileCatalog
                     : activeTab === 'inventory'
                       ? copy.tilePricesDiscounts
-                      : activeTab === 'dashboard'
-                        ? copy.tileOwnerMenu
-                        : activeTab === 'barcode'
-                          ? copy.btnStoreBarcode
-                          : copy.btnPrinterBackup}
+                      : activeTab === 'low_stock'
+                        ? 'Stok Barang Menipis'
+                        : activeTab === 'dashboard'
+                          ? copy.tileOwnerMenu
+                          : activeTab === 'barcode'
+                            ? copy.btnStoreBarcode
+                            : copy.btnPrinterBackup}
             </span>
 
             <button
@@ -2473,6 +2601,42 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </button>
               </div>
 
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('low_stock');
+                  setSearchFilter('');
+                }}
+                className={`w-full min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  lowStockCount > 0
+                    ? 'bg-[#9E1B24] hover:bg-[#7F151C] border-[#7F151C] text-white shadow-xs'
+                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  {lowStockCount > 0 ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-200 shrink-0" />
+                  ) : (
+                    <Package className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {lowStockCount > 0
+                      ? 'Stok Barang Menipis (≤ 10 pcs)'
+                      : 'Stok Barang Menipis'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  {lowStockCount > 0 ? (
+                    <span className="min-w-[22px] px-2 py-0.5 rounded-full bg-white text-[#9E1B24] font-mono text-[11px] font-black tabular-nums text-center">
+                      {lowStockCount}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-500">Aman</span>
+                  )}
+                  <ChevronRight className="w-4 h-4 shrink-0" />
+                </span>
+              </button>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   type="button"
@@ -2567,8 +2731,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
         </div>
       )}
 
-      {/* 3. SEARCH BAR + TAMBAH PRODUK BARU (Manual & Excel) */}
-      {(activeTab === 'products' || activeTab === 'inventory') && (
+      {/* 3. SEARCH BAR + TAMBAH PRODUK BARU (Manual & Excel) + STOK MENIPIS */}
+      {(activeTab === 'products' || activeTab === 'inventory' || activeTab === 'low_stock') && (
         <section className="rounded-2xl bg-white/95 border border-sky-200 p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -2592,6 +2756,32 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('low_stock')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-full border font-display font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                lowStockCount > 0
+                  ? activeTab === 'low_stock'
+                    ? 'bg-[#7F151C] border-[#7F151C] text-white shadow-xs'
+                    : 'bg-[#9E1B24] hover:bg-[#7F151C] border-[#7F151C] text-white shadow-xs'
+                  : activeTab === 'low_stock'
+                    ? 'bg-slate-800 border-slate-800 text-white'
+                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+              }`}
+            >
+              {lowStockCount > 0 ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+              ) : (
+                <Package className="w-4 h-4 shrink-0" />
+              )}
+              <span>Stok Menipis</span>
+              {lowStockCount > 0 && (
+                <span className="min-w-[20px] px-1.5 py-0.5 rounded-full bg-white text-[#9E1B24] font-mono text-[11px] font-black tabular-nums leading-none text-center">
+                  {lowStockCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => openAddModal('manual')}
@@ -3135,6 +3325,189 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                           <Save className="w-3.5 h-3.5" />
                         )}
                         <span>{edit.saving ? copy.savingBtn : copy.saveBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB: STOK BARANG MENIPIS (<= 10 PCS, REAL-TIME RESTOCK KE FIRESTORE) */}
+      {activeTab === 'low_stock' && (
+        <section className="space-y-3">
+          <div
+            className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              lowStockCount > 0
+                ? 'bg-rose-50/90 border-rose-200'
+                : 'bg-emerald-50/80 border-emerald-200'
+            }`}
+          >
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2">
+                {lowStockCount > 0 ? (
+                  <AlertTriangle className="w-4 h-4 text-[#9E1B24] shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                  Stok Barang Menipis (≤ {LOW_STOCK_THRESHOLD} pcs)
+                </h2>
+                {lowStockCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#9E1B24] text-white font-mono text-[11px] font-black tabular-nums">
+                    {lowStockCount}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600">
+                {lowStockCount > 0
+                  ? `${outOfStockCount} produk stok habis (0 pcs) · ${Math.max(
+                      0,
+                      lowStockCount - outOfStockCount
+                    )} produk stok 1–${LOW_STOCK_THRESHOLD} pcs. Perbarui stok menjadi > ${LOW_STOCK_THRESHOLD} pcs agar otomatis keluar dari daftar ini.`
+                  : `Seluruh produk di ${loggedInStore?.name || 'toko'} memiliki stok di atas ${LOW_STOCK_THRESHOLD} pcs.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {(
+                [
+                  { key: 'all', label: `Semua (${lowStockCount})` },
+                  { key: 'zero', label: `Habis 0 (${outOfStockCount})` },
+                  {
+                    key: 'low',
+                    label: `1–${LOW_STOCK_THRESHOLD} pcs (${Math.max(
+                      0,
+                      lowStockCount - outOfStockCount
+                    )})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setLowStockStatusFilter(opt.key)}
+                  className={`min-h-[34px] px-3 py-1 rounded-full border text-xs font-bold cursor-pointer transition-colors tabular-nums ${
+                    lowStockStatusFilter === opt.key
+                      ? 'bg-[#9E1B24] border-[#9E1B24] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredLowStockProducts.length === 0 ? (
+            <div className="rounded-3xl bg-white border border-slate-200 p-8 text-center space-y-2">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+              <p className="font-display text-sm sm:text-base font-extrabold text-[#1E293B]">
+                {lowStockCount === 0
+                  ? 'Tidak ada stok barang menipis'
+                  : 'Tidak ada produk yang cocok dengan filter'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {lowStockCount === 0
+                  ? `Semua stok produk saat ini sudah lebih dari ${LOW_STOCK_THRESHOLD} pcs.`
+                  : 'Coba ubah kata kunci pencarian atau pilih filter status lainnya.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredLowStockProducts.map((p) => {
+                const currentQty = Math.max(0, Math.round(Number(p.stockQty ?? 0)));
+                const draftVal = lowStockDrafts[p.id] ?? String(currentQty);
+                const isSaving = lowStockSavingId === p.id;
+                const isZero = currentQty <= 0;
+
+                return (
+                  <div
+                    key={p.id}
+                    className={`rounded-2xl bg-white border p-3.5 sm:p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                      isZero ? 'border-rose-300' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold tabular-nums ${
+                            isZero
+                              ? 'bg-[#9E1B24] text-white'
+                              : 'bg-rose-100 text-[#9E1B24]'
+                          }`}
+                        >
+                          {isZero ? 'Habis · 0 pcs' : `Sisa ${currentQty} pcs`}
+                        </span>
+                        {p.brand && (
+                          <span className="text-[11px] font-bold text-[#0369A1]">
+                            {p.brand}
+                          </span>
+                        )}
+                        {p.barcode && (
+                          <span className="text-[11px] font-mono text-slate-500">
+                            SKU: {p.barcode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-display text-sm font-extrabold text-[#1E293B] break-words">
+                        {p.name}
+                        {p.variant ? ` · ${p.variant}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {resolveStaffCatName(p.categorySlug) || copy.otherBrand} ·{' '}
+                        <span className="font-bold text-emerald-700">
+                          {formatRupiah(p.storePrice)}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => void handleQuickRestock(p, currentQty + 10)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold cursor-pointer disabled:opacity-50 tabular-nums"
+                      >
+                        +10
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => void handleQuickRestock(p, currentQty + 20)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs font-extrabold cursor-pointer disabled:opacity-50 tabular-nums"
+                      >
+                        +20
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        value={draftVal}
+                        onChange={(e) =>
+                          setLowStockDrafts((prev) => ({
+                            ...prev,
+                            [p.id]: e.target.value,
+                          }))
+                        }
+                        aria-label={`Stok baru untuk ${p.name}`}
+                        className="w-20 min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-mono font-bold text-[#1E293B] text-center focus:outline-none focus:border-[#0284C7]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() =>
+                          void handleQuickRestock(p, Math.max(0, Number(draftVal) || 0))
+                        }
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#9E1B24] hover:bg-[#7F151C] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {isSaving ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSaving ? copy.savingBtn : 'Update Stok'}</span>
                       </button>
                     </div>
                   </div>
@@ -4364,13 +4737,22 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               setCatalogCategory(null);
               setCatalogBrand(null);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
-              activeTab === 'products' || activeTab === 'inventory'
-                ? 'text-[#059669] font-extrabold'
+            className={`relative min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'products' || activeTab === 'inventory' || activeTab === 'low_stock'
+                ? lowStockCount > 0 && activeTab === 'low_stock'
+                  ? 'text-[#9E1B24] font-extrabold'
+                  : 'text-[#059669] font-extrabold'
                 : 'text-slate-500 hover:text-slate-800 font-semibold'
             }`}
           >
-            <Package className="w-5 h-5" />
+            <div className="relative">
+              <Package className="w-5 h-5" />
+              {lowStockCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#9E1B24] text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                  {lowStockCount}
+                </span>
+              )}
+            </div>
             <span className="text-[11px] leading-none">{copy.navCatalog}</span>
           </button>
 
