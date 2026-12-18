@@ -87,6 +87,7 @@ import type {
 } from '../types';
 import { isFirebaseConfigured } from './firebase';
 import {
+  adjustProductsStockInFirestore,
   allocateNextOrderNumberInFirestore,
   cancelOrderInFirestore,
   claimOrderInFirestore,
@@ -262,6 +263,85 @@ export function normalizeProductEntity(
     storePrice: Math.max(0, Math.round(Number(product.storePrice) || 0)),
     isActive: product.isActive !== false,
   };
+}
+
+async function applyOrderStockAdjustment(
+  storeId: number,
+  items: Array<{ productId: number; quantity: number; prepStatus?: string }>,
+  direction: 'decrement' | 'restore',
+  activeStore: StorePublicInfo | null,
+  syncReason: string
+): Promise<ProductRecord[]> {
+  const sid = assertValidStoreId(storeId);
+  const validItems = (items || []).filter(
+    (item) =>
+      item &&
+      item.prepStatus !== 'empty' &&
+      Number.isInteger(Number(item.productId)) &&
+      Number(item.productId) > 0 &&
+      Math.round(Number(item.quantity) || 0) > 0
+  );
+  if (validItems.length === 0) return [];
+
+  const updatedById = new Map<number, ProductRecord>();
+  const canUseFirestore = isStoreSyncEligible(sid, activeStore) && isOnlineBrowser();
+
+  if (canUseFirestore) {
+    const fsAdjusted = await adjustProductsStockInFirestore(
+      sid,
+      validItems,
+      direction,
+      activeStore
+    ).catch(() => []);
+    for (const prod of fsAdjusted) {
+      const normalized = normalizeProductEntity(prod, sid);
+      updatedById.set(normalized.id, normalized);
+      await replaceDeviceProductRecord(normalized.id, normalized).catch(() => {});
+    }
+  }
+
+  const remainingItems = validItems.filter((item) => !updatedById.has(Number(item.productId)));
+  if (remainingItems.length > 0) {
+    const localAdjusted = await adjustDeviceProductsStock(
+      sid,
+      remainingItems,
+      direction
+    ).catch(() => []);
+    for (const prod of localAdjusted) {
+      const normalized = normalizeProductEntity(prod, sid);
+      updatedById.set(normalized.id, normalized);
+      if (canUseFirestore) {
+        await updateProductInventoryInFirestore(sid, normalized, activeStore).catch(() => {});
+      }
+    }
+  }
+
+  if (updatedById.size > 0) {
+    const allLocalProducts = await getAllDeviceProducts(sid, true).catch(() => []);
+    if (allLocalProducts.length > 0) {
+      const mergedList = allLocalProducts.map((p) => {
+        const latest = updatedById.get(p.id);
+        return normalizeProductEntity(latest || p, sid);
+      });
+      safeWriteLocalStorageJson(getProductsStorageKey(sid), mergedList);
+    } else {
+      const existingLs = safeReadLocalStorageJson<ProductRecord[]>(
+        getProductsStorageKey(sid),
+        []
+      ).filter((p) => Number(p.store_id ?? p.storeId) === sid);
+      const lsMap = new Map<number, ProductRecord>();
+      for (const p of existingLs) {
+        lsMap.set(p.id, normalizeProductEntity(p, sid));
+      }
+      for (const [id, prod] of updatedById.entries()) {
+        lsMap.set(id, prod);
+      }
+      safeWriteLocalStorageJson(getProductsStorageKey(sid), Array.from(lsMap.values()));
+    }
+    dispatchLocalStoreSync('products', sid, syncReason);
+  }
+
+  return Array.from(updatedById.values());
 }
 
 function assignLocalCategoryTiers(list: ProductRecord[]): ProductRecord[] {
@@ -2151,43 +2231,28 @@ export const dataRepository = {
     dispatchLocalStoreSync('orders', sid, savedLocal.receiptNumber);
 
     const activeStore = activeAdapter.getActiveStoreSnapshot();
-    if (!localRes.duplicate && savedLocal.items.length > 0) {
-      const adjustedProducts = await adjustDeviceProductsStock(
-        sid,
-        savedLocal.items,
-        'decrement'
-      ).catch(() => []);
-      if (adjustedProducts.length > 0) {
-        const allLocalProducts = await getAllDeviceProducts(sid, true).catch(() => []);
-        if (allLocalProducts.length > 0) {
-          safeWriteLocalStorageJson(
-            getProductsStorageKey(sid),
-            allLocalProducts.map((p) => normalizeProductEntity(p, sid))
-          );
-        }
-        dispatchLocalStoreSync('products', sid, 'order_decrement');
-        if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-          void Promise.all(
-            adjustedProducts.map((p) =>
-              updateProductInventoryInFirestore(sid, normalizeProductEntity(p, sid), activeStore).catch(
-                () => {}
-              )
-            )
-          );
-        }
-      }
-    }
-
     let syncedToServer = false;
+    let alreadyExistedInFirestore = false;
     if (isStoreSyncEligible(sid, activeStore)) {
       try {
-        await createOrderInFirestore(sid, savedLocal, activeStore);
-        if (isOnlineBrowser()) {
+        const fsOrderRes = await createOrderInFirestore(sid, savedLocal, activeStore);
+        alreadyExistedInFirestore = fsOrderRes.alreadyExisted;
+        if (isOnlineBrowser() && (fsOrderRes.created || fsOrderRes.alreadyExisted)) {
           syncedToServer = true;
         }
       } catch {
         // Keep moving so Express API & local storage still persist the order reliably
       }
+    }
+
+    if (!localRes.duplicate && !alreadyExistedInFirestore && savedLocal.items.length > 0) {
+      await applyOrderStockAdjustment(
+        sid,
+        savedLocal.items,
+        'decrement',
+        activeStore,
+        'order_decrement'
+      );
     }
 
     if (isOnlineBrowser()) {
@@ -2796,6 +2861,38 @@ export const dataRepository = {
       idbOrders.find((o) => o.receiptNumber === cleanReceipt) ||
       null;
     const wasAlreadyCancelled = targetOrder?.status === 'cancelled';
+    const activeStore = activeAdapter.getActiveStoreSnapshot();
+    let stockRestored = false;
+    let alreadyCancelledInFirestore = false;
+    let cancelledInFirestore = false;
+
+    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
+      const fsCancelRes = await cancelOrderInFirestore(
+        sid,
+        cleanReceipt,
+        options?.reason || 'Dibatalkan oleh konsumen'
+      );
+      cancelledInFirestore = fsCancelRes.cancelled;
+      alreadyCancelledInFirestore = fsCancelRes.alreadyCancelled;
+      if (fsCancelRes.order && (!targetOrder || !Array.isArray(targetOrder.items) || targetOrder.items.length === 0)) {
+        targetOrder = fsCancelRes.order;
+      }
+      if (
+        fsCancelRes.cancelled &&
+        !wasAlreadyCancelled &&
+        Array.isArray(targetOrder?.items) &&
+        targetOrder.items.length > 0
+      ) {
+        await applyOrderStockAdjustment(
+          sid,
+          targetOrder.items,
+          'restore',
+          activeStore,
+          'order_cancel_restore'
+        );
+        stockRestored = true;
+      }
+    }
 
     if (isOnlineBrowser()) {
       try {
@@ -2815,9 +2912,10 @@ export const dataRepository = {
         const parsed = await safeParseJsonResponse<{ order?: SalesOrderRecord; error?: string }>(res);
         if (parsed.isJson) {
           if (!res.ok) {
-            throw new Error(parsed.data?.error || 'Orderan tidak dapat dibatalkan.');
-          }
-          if (parsed.data?.order) {
+            if (!cancelledInFirestore || res.status !== 404) {
+              throw new Error(parsed.data?.error || 'Orderan tidak dapat dibatalkan.');
+            }
+          } else if (parsed.data?.order) {
             targetOrder = parsed.data.order;
           }
         }
@@ -2835,19 +2933,6 @@ export const dataRepository = {
       const createdMs = Date.parse(targetOrder.createdAt);
       if (!Number.isNaN(createdMs) && Date.now() - createdMs > 120_000) {
         throw new Error('Batas waktu pembatalan (2 menit) telah berakhir.');
-      }
-    }
-
-    const activeStore = activeAdapter.getActiveStoreSnapshot();
-    if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-      try {
-        await cancelOrderInFirestore(
-          sid,
-          cleanReceipt,
-          options?.reason || 'Dibatalkan oleh konsumen'
-        );
-      } catch {
-        // Offline/sync safe
       }
     }
 
@@ -2881,31 +2966,20 @@ export const dataRepository = {
     );
     dispatchLocalStoreSync('orders', sid, cleanReceipt);
 
-    if (!wasAlreadyCancelled && Array.isArray(persisted.items) && persisted.items.length > 0) {
-      const restoredProducts = await adjustDeviceProductsStock(
+    if (
+      !stockRestored &&
+      !wasAlreadyCancelled &&
+      !alreadyCancelledInFirestore &&
+      Array.isArray(persisted.items) &&
+      persisted.items.length > 0
+    ) {
+      await applyOrderStockAdjustment(
         sid,
         persisted.items,
-        'restore'
-      ).catch(() => []);
-      if (restoredProducts.length > 0) {
-        const allLocalProducts = await getAllDeviceProducts(sid, true).catch(() => []);
-        if (allLocalProducts.length > 0) {
-          safeWriteLocalStorageJson(
-            getProductsStorageKey(sid),
-            allLocalProducts.map((p) => normalizeProductEntity(p, sid))
-          );
-        }
-        dispatchLocalStoreSync('products', sid, 'order_cancel_restore');
-        if (isStoreSyncEligible(sid, activeStore) && isOnlineBrowser()) {
-          void Promise.all(
-            restoredProducts.map((p) =>
-              updateProductInventoryInFirestore(sid, normalizeProductEntity(p, sid), activeStore).catch(
-                () => {}
-              )
-            )
-          );
-        }
-      }
+        'restore',
+        activeStore,
+        'order_cancel_restore'
+      );
     }
 
     return persisted;
@@ -3765,12 +3839,18 @@ export const dataRepository = {
     return cached ? normalizeServiceFeeConfig(cached) : normalizeServiceFeeConfig();
   },
 
-  subscribeServiceFeeConfig: (onUpdate: (config: ServiceFeeConfig) => void) => {
+  subscribeServiceFeeConfig: (
+    onUpdate: (config: ServiceFeeConfig) => void,
+    onError?: (error: unknown, isPermissionDenied: boolean) => void
+  ) => {
     const cacheKey = `${REPO_PREFIX}:service_fee_config`;
-    return subscribeServiceFeeConfigInFirestore((cfg) => {
-      safeWriteLocalStorageJson(cacheKey, cfg);
-      onUpdate(cfg);
-    });
+    return subscribeServiceFeeConfigInFirestore(
+      (cfg) => {
+        safeWriteLocalStorageJson(cacheKey, cfg);
+        onUpdate(cfg);
+      },
+      onError
+    );
   },
 
   saveServiceFeeConfig: async (
@@ -4130,15 +4210,23 @@ export const dataRepository = {
   fetchDevBillingRecap: async (
     devToken: string,
     stores: StorePublicInfo[]
-  ): Promise<{ config: ServiceFeeConfig; groups: BillingGroupSummary[] }> => {
-    const config = await dataRepository.getServiceFeeConfig();
+  ): Promise<{
+    config: ServiceFeeConfig;
+    groups: BillingGroupSummary[];
+    billingPermissionDenied?: boolean;
+  }> => {
+    const safeStoresList = Array.isArray(stores) ? stores : [];
+    const config = await dataRepository.getServiceFeeConfig().catch(() => normalizeServiceFeeConfig());
     const ordersByStore: Record<number, SalesOrderRecord[]> = {};
     let settlements: BillingSettlementRecord[] = [];
+    let billingPermissionDenied = false;
 
-    if (isOnlineBrowser() && isFirebaseConfigured) {
-      settlements = await listAllBillingSettlementsFromFirestore().catch(() => []);
+    if (devToken && isOnlineBrowser() && isFirebaseConfigured) {
+      settlements = await listAllBillingSettlementsFromFirestore((_err, isPerm) => {
+        if (isPerm) billingPermissionDenied = true;
+      }).catch(() => []);
       await Promise.all(
-        stores.map(async (st) => {
+        safeStoresList.map(async (st) => {
           ordersByStore[st.id] = await fetchStoreOrdersFromFirestore(st.id).catch(() => []);
         })
       );
@@ -4155,7 +4243,7 @@ export const dataRepository = {
         }>(res);
         if (res.ok && parsed.isJson && Array.isArray(parsed.data?.groups)) {
           const clientGroups = dataRepository.buildClientBillingRecapGroups(
-            stores,
+            safeStoresList,
             ordersByStore,
             settlements,
             config
@@ -4176,6 +4264,7 @@ export const dataRepository = {
             groups: Array.from(byRoot.values()).sort(
               (a, b) => b.daysElapsed - a.daysElapsed || b.totalServiceFee - a.totalServiceFee
             ),
+            billingPermissionDenied,
           };
         }
       } catch {
@@ -4185,7 +4274,13 @@ export const dataRepository = {
 
     return {
       config,
-      groups: dataRepository.buildClientBillingRecapGroups(stores, ordersByStore, settlements, config),
+      groups: dataRepository.buildClientBillingRecapGroups(
+        safeStoresList,
+        ordersByStore,
+        settlements,
+        config
+      ),
+      billingPermissionDenied,
     };
   },
 

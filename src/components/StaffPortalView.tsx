@@ -33,12 +33,10 @@ import {
   Save,
   Search,
   ShieldCheck,
-  ShoppingBag,
   ShoppingCart,
   Store,
   Trash2,
   Upload,
-  User,
   X,
   AlertTriangle,
 } from 'lucide-react';
@@ -49,7 +47,6 @@ import {
   slugifyStoreCategoryName,
 } from '../constants/categories';
 import {
-  cleanColonLabel,
   cleanOrderPrefix,
   getOrderDisplayNumber,
 } from '../utils/orderNumber';
@@ -98,6 +95,7 @@ import { OwnerAccordionCard } from './OwnerAccordionCard';
 import { OwnerDashboardView } from './OwnerDashboardView';
 import { OwnerPaymentSettingsCard } from './OwnerPaymentSettingsCard';
 import { ProductVisual } from './ProductVisual';
+import { RoleErrorBoundary } from './RoleErrorBoundary';
 import { SprinterPortalView } from './SprinterPortalView';
 import {
   ConnectPrinterBar,
@@ -1922,7 +1920,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   // --- LOGIN GATE ---
   if (!staffToken || !loggedInStore) {
     return (
-      <main className="max-w-lg mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-28">
+      <div className="min-h-[100dvh] bg-[#FFFFFF]">
+        <main className="max-w-lg mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-28">
         <button
           type="button"
           onClick={onBackHome}
@@ -2007,7 +2006,8 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
             </button>
           </form>
         </section>
-      </main>
+        </main>
+      </div>
     );
   }
 
@@ -2060,14 +2060,16 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
 
   if (staffRole === 'sprinter' || staffAccount?.role === 'sprinter') {
     return (
-      <SprinterPortalView
-        store={loggedInStore}
-        sprinterAccount={staffAccount}
-        staffToken={staffToken}
-        focusReceiptNumber={focusReceiptNumber}
-        onFocusReceiptConsumed={onFocusReceiptConsumed}
-        onLogout={handleLogoutPortal}
-      />
+      <RoleErrorBoundary roleLabel="Portal Sprinter" onBackHome={handleLogoutPortal}>
+        <SprinterPortalView
+          store={loggedInStore}
+          sprinterAccount={staffAccount}
+          staffToken={staffToken}
+          focusReceiptNumber={focusReceiptNumber}
+          onFocusReceiptConsumed={onFocusReceiptConsumed}
+          onLogout={handleLogoutPortal}
+        />
+      </RoleErrorBoundary>
     );
   }
 
@@ -2090,7 +2092,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
   const todayTotalTx = todayHistorySummary.count + incomingOrders.length;
 
   return (
-    <div className="min-h-[100dvh] flex flex-col">
+    <div className="min-h-[100dvh] flex flex-col bg-[#FFFFFF] overflow-x-clip">
       {/* COMPACT STORE PORTAL TOP HEADER */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
         <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 min-h-[52px] py-1.5 flex items-center justify-between gap-2">
@@ -2117,7 +2119,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
               </span>
               <span className="inline-flex items-center gap-1">
                 <DuluinLogoMark className="w-5 h-5 shrink-0" />
-                <span className="font-display text-sm sm:text-base font-black text-[#DC2626]">
+                <span className="font-display text-sm sm:text-base font-black text-[#9E1B24]">
                   Duluin
                 </span>
               </span>
@@ -3444,7 +3446,14 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                 </button>
               </div>
 
-              <OwnerDashboardView
+              <RoleErrorBoundary
+                roleLabel="Dasbor Pemilik Toko"
+                onBackHome={() => {
+                  setOwnerToken(null);
+                  updateSavedStoreSession({ ownerToken: null });
+                }}
+              >
+                <OwnerDashboardView
                 storeId={loggedInStore.id}
                 store={loggedInStore}
                 staffToken={ownerToken}
@@ -3533,6 +3542,7 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({
                   </OwnerAccordionCard>
                 }
               />
+              </RoleErrorBoundary>
             </div>
           )}
         </section>

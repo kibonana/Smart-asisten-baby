@@ -1391,6 +1391,43 @@ export const CheckoutReceiptView: React.FC<CheckoutReceiptViewProps> = ({
     setSubmitError('');
 
     try {
+      // Validasi stok terbaru toko sebelum membuat pesanan agar tidak melebihi stok tersedia
+      const latestProducts = await dataRepository
+        .listProducts(store.id, { includeInactive: true, preferServer: true })
+        .catch(() => []);
+      if (latestProducts.length > 0) {
+        const liveById = new Map(latestProducts.map((p) => [p.id, p]));
+        const requestedById = new Map<number, { qty: number; fallbackName: string }>();
+        for (const item of cartItems) {
+          const prev = requestedById.get(item.product.id);
+          requestedById.set(item.product.id, {
+            qty: (prev?.qty || 0) + Math.max(0, Math.round(Number(item.quantity) || 0)),
+            fallbackName: item.product.name,
+          });
+        }
+        for (const [productId, req] of requestedById.entries()) {
+          const liveProd = liveById.get(productId);
+          if (!liveProd) continue;
+          const liveStock = Math.max(0, Math.round(Number(liveProd.stockQty) || 0));
+          if (liveProd.isActive === false || liveStock <= 0) {
+            setSubmitError(
+              tr(
+                `Stok "${liveProd.name || req.fallbackName}" saat ini habis. Hapus produk ini dari keranjang untuk melanjutkan.`
+              )
+            );
+            return;
+          }
+          if (req.qty > liveStock) {
+            setSubmitError(
+              tr(
+                `Stok "${liveProd.name || req.fallbackName}" tersisa ${liveStock}. Kurangi jumlah pesanan terlebih dahulu.`
+              )
+            );
+            return;
+          }
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const allocated = await dataRepository.allocateNextOrderNumber(store.id, store.name);
       const baseOrderPayload = {

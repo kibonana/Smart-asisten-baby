@@ -13,6 +13,7 @@ import { CheckoutReceiptView } from './components/CheckoutReceiptView';
 import { ConsumerCatalogView } from './components/ConsumerCatalogView';
 import { ConsumerOrderTrackerSection } from './components/ConsumerOrderTrackerSection';
 import { ConsumerStoreSelectorView } from './components/ConsumerStoreSelectorView';
+import { DeveloperPortalErrorBoundary } from './components/DeveloperPortalErrorBoundary';
 import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { DevicePermissionsModal } from './components/DevicePermissionsModal';
 import { DuluinBackdrop } from './components/DuluinBackdrop';
@@ -23,6 +24,7 @@ import { DuluinLogoMark, PastelBagHeartIcon } from './components/MockupIcons';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RatingView } from './components/RatingView';
+import { RoleErrorBoundary } from './components/RoleErrorBoundary';
 import { StaffPortalView } from './components/StaffPortalView';
 import { VideoAdInterstitialModal } from './components/VideoAdInterstitialModal';
 import {
@@ -892,6 +894,30 @@ export default function App() {
     const unsubProducts = subscribeStoreProductsInFirestore(storeId, (remoteProducts) => {
       if (remoteProducts.length > 0 || hadRemoteProducts) {
         hadRemoteProducts = true;
+        if (remoteProducts.length > 0) {
+          const byId = new Map<number, ProductRecord>();
+          for (const rp of remoteProducts) {
+            byId.set(rp.id, rp);
+          }
+          setCartItems((prev) => {
+            if (prev.length === 0) return prev;
+            let changed = false;
+            const next = prev.map((item) => {
+              const latest = byId.get(item.product.id);
+              if (!latest) return item;
+              if (
+                latest.stockQty !== item.product.stockQty ||
+                latest.storePrice !== item.product.storePrice ||
+                latest.isActive !== item.product.isActive
+              ) {
+                changed = true;
+                return { ...item, product: latest };
+              }
+              return item;
+            });
+            return changed ? next : prev;
+          });
+        }
         void dataRepository
           .syncProductsSnapshot(storeId, remoteProducts)
           .then(() => dispatchLocalStoreSync('products', storeId))
@@ -988,13 +1014,14 @@ export default function App() {
   }, [activeVideoAds, appCopy.adCheckoutLabel, selectedStore, view]);
 
   const handleBuyProduct = (product: ProductRecord) => {
+    const availableStock = Math.max(0, Math.round(Number(product.stockQty) || 0));
+    if (availableStock <= 0) return;
     setCartItems((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
-        const maxQty = Math.max(1, product.stockQty || 99);
         return prev.map((item) =>
           item.product.id === product.id
-            ? { ...item, quantity: Math.min(maxQty, item.quantity + 1) }
+            ? { ...item, product, quantity: Math.min(availableStock, item.quantity + 1) }
             : item
         );
       }
@@ -1008,7 +1035,9 @@ export default function App() {
       prev
         .map((item) => {
           if (item.product.id !== productId) return item;
-          const maxQty = Math.max(1, item.product.stockQty || 99);
+          const availableStock = Math.max(0, Math.round(Number(item.product.stockQty) || 0));
+          if (delta > 0 && availableStock <= 0) return item;
+          const maxQty = Math.max(1, availableStock);
           return { ...item, quantity: Math.min(maxQty, item.quantity + delta) };
         })
         .filter((item) => item.quantity > 0)
@@ -1425,6 +1454,71 @@ export default function App() {
     }
   }, [consumerAccount, initialDevToken, isBarcodeConsumerMode, pendingDeepLink, selectedStore, view]);
 
+  const handleDevFocusConsumed = useCallback(() => {
+    setPendingDeepLink(null);
+  }, []);
+
+  const handleDevBackHome = useCallback(() => {
+    if (selectedStore) setView('landing');
+    else if (consumerAccount) setView('consumer_stores');
+    else setView('login');
+  }, [consumerAccount, selectedStore]);
+
+  const handleDevLogout = useCallback(() => {
+    handleLogoutToLogin();
+  }, [handleLogoutToLogin]);
+
+  const handleDevStoresChanged = useCallback(
+    async (newlyRegisteredStore?: StorePublicInfo) => {
+      if (newlyRegisteredStore) {
+        if (
+          !selectedStore ||
+          !selectedStore.isRegistered ||
+          selectedStore.id === newlyRegisteredStore.id
+        ) {
+          const bound = await dataRepository.bindActiveStore(newlyRegisteredStore, {
+            seedFromServerIfEmpty: false,
+          });
+          setSelectedStore(bound);
+          if (!selectedStore || selectedStore.id !== bound.id) {
+            setCartItems([]);
+            setCustomerOrderInfo(null);
+          }
+        }
+      }
+      await refreshActiveStoreFromServer();
+      if (!newlyRegisteredStore && (!selectedStore || !selectedStore.isRegistered)) {
+        try {
+          let active: StorePublicInfo | undefined;
+          const res = await fetch('/api/stores');
+          if (res.ok) {
+            const parsed = await safeParseJsonResponse<{ stores?: StorePublicInfo[] }>(res);
+            const list = parsed.isJson ? parsed.data?.stores || [] : [];
+            active = list.find((s) => s.isRegistered && s.isActive);
+          }
+          if (!active && isFirebaseConfigured) {
+            const fsStores = await listStoresFromFirestore();
+            active = fsStores.find((s) => s.isRegistered && s.isActive);
+          }
+          if (active) {
+            const bound = await dataRepository.bindActiveStore(active, {
+              seedFromServerIfEmpty: false,
+            });
+            setSelectedStore(bound);
+          }
+        } catch {
+          // Offline safe
+        }
+      }
+    },
+    [refreshActiveStoreFromServer, selectedStore]
+  );
+
+  const handleDevAppVersionUpdated = useCallback(() => {
+    setDismissedUpdateVersionCode(null);
+    void checkAppUpdateFromFirestore();
+  }, [checkAppUpdateFromFirestore]);
+
   const showTopHeader =
     view !== 'login' && view !== 'consumer_stores' && view !== 'staff';
   const showBottomNav =
@@ -1438,7 +1532,9 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen flex flex-col text-[#1E293B] overflow-x-clip">
-      {customBackgroundUrl ? (
+      {view === 'staff' ? (
+        <div className="fixed inset-0 -z-10 pointer-events-none bg-[#FFFFFF]" aria-hidden="true" />
+      ) : customBackgroundUrl ? (
         <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
           <img src={customBackgroundUrl} alt="" className="w-full h-full object-cover" />
           <div className="absolute inset-0 bg-white/65 backdrop-blur-[1px]" />
@@ -1448,8 +1544,8 @@ export default function App() {
       )}
 
       {showTopHeader && (
-        <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-sky-200/70 shadow-[0_6px_22px_rgba(148,163,184,0.14)] text-[#1E293B]">
-          <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 min-h-[52px] sm:min-h-[60px] py-1.5 flex items-center justify-between gap-2 sm:gap-6">
+        <header className="sticky top-0 z-30 bg-[#FCFBF9]/95 backdrop-blur-md border-b border-[#E5DFD6] shadow-[0_6px_22px_rgba(30,27,24,0.06)] text-[#1E293B]">
+          <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 min-h-[54px] sm:min-h-[60px] py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2.5 gap-y-1.5">
             <button
               type="button"
               onClick={() => {
@@ -1459,20 +1555,20 @@ export default function App() {
                 else if (selectedStore) setView('landing');
                 else setView('login');
               }}
-              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-0 flex-1 md:flex-none"
+              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-[172px] flex-1 md:flex-none"
             >
               <DuluinLogoMark className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
-              <div className="min-w-0">
-                <span className="block font-display text-sm sm:text-xl font-extrabold tracking-tight text-[#1E293B] leading-snug">
+              <div className="min-w-0 flex-1">
+                <span className="block font-display text-sm sm:text-xl font-extrabold tracking-tight text-[#1E293B] leading-tight truncate">
                   {isBarcodeConsumerMode && selectedStore?.name ? selectedStore.name : 'Duluin'}
                 </span>
-                <span className="block text-[10px] sm:text-xs font-semibold text-[#475569] leading-snug">
+                <span className="block text-[10px] sm:text-xs font-semibold text-[#57534E] leading-snug truncate">
                   {t('app.subtitleTag')}
                 </span>
               </div>
             </button>
 
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 ml-auto">
               <LanguageSwitcher />
               <div className="hidden sm:block">
                 <PWAInstallButton />
@@ -1489,9 +1585,9 @@ export default function App() {
                       openConsumerMenuWithAd();
                     }
                   }}
-                  className="btn-pastel-spring min-h-[36px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 rounded-full bg-gradient-to-r from-[#FEF08A] via-[#FDE68A] to-[#FDE047] border border-amber-300/80 shadow-xs text-[#1E293B] text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="btn-pastel-spring min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#9E1B24] hover:bg-[#7F151C] text-white shadow-xs text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                 >
-                  <PastelBagHeartIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <PastelBagHeartIcon className="w-4 h-4 sm:w-4 sm:h-4 shrink-0" />
                   <span>{view === 'catalog' ? appCopy.ratingBtn : t('app.headerShopBtn')}</span>
                 </button>
               )}
@@ -1501,26 +1597,26 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setView('developer')}
-                    className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs sm:text-sm font-bold transition-colors whitespace-nowrap cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-full border ${
+                    className={`inline-flex items-center justify-center gap-1 min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer px-2 sm:px-3 py-1.5 rounded-xl border ${
                       view === 'developer'
-                        ? 'text-[#0369A1] bg-[#E0F2FE] border-sky-300'
-                        : 'text-[#475569] bg-sky-50/70 border-sky-200/70 hover:text-[#1E293B] hover:bg-sky-100/80'
+                        ? 'text-[#9E1B24] bg-[#F9ECEC] border-[#DFB9BC]'
+                        : 'text-[#57534E] bg-[#F6F3EE] border-[#E5DFD6] hover:text-[#1E293B] hover:bg-[#EFECE6]'
                     }`}
                     title={t('app.headerAdminTooltip')}
                     aria-label={t('app.headerAdminTooltip')}
                   >
-                    <Lock className="w-3.5 h-3.5" />
+                    <Lock className="w-3.5 h-3.5" strokeWidth={2} />
                     <span className="hidden lg:inline">{appCopy.devShort}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleLogoutToLogin()}
-                    className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] text-xs sm:text-sm font-bold text-[#475569] bg-rose-50/70 border border-rose-200/70 hover:text-rose-700 hover:bg-rose-100/80 transition-colors whitespace-nowrap cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-full"
+                    className="inline-flex items-center justify-center gap-1 min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] text-xs font-bold text-[#7F151C] bg-[#F9ECEC] border border-[#E5DFD6] hover:bg-[#F3D8DA] transition-colors whitespace-nowrap cursor-pointer px-2 sm:px-3 py-1.5 rounded-xl"
                     title={t('app.headerLogoutTooltip')}
                     aria-label={appCopy.logoutShort}
                   >
-                    <LogOut className="w-3.5 h-3.5" />
+                    <LogOut className="w-3.5 h-3.5" strokeWidth={2} />
                     <span className="hidden lg:inline">{appCopy.logoutShort}</span>
                   </button>
                 </>
@@ -1540,109 +1636,124 @@ export default function App() {
         </div>
       )}
 
-      <div className={`relative z-10 flex-1 ${showBottomNav ? 'pb-28 sm:pb-32' : 'pb-14'}`}>
+      <div
+        className={`relative z-10 flex-1 ${
+          showBottomNav
+            ? 'pb-28 sm:pb-32'
+            : view === 'login' || view === 'consumer_stores' || view === 'staff'
+              ? ''
+              : 'pb-14'
+        }`}
+      >
         {view === 'login' && !isBarcodeConsumerMode && (
-          <InitialLoginView
-            isOnline={isOnline}
-            sessionNotice={loginNotice}
-            onClearSessionNotice={() => setLoginNotice('')}
-            onConsumerLoginSuccess={(consumer, _token, meta) => {
-              setConsumerAccount(consumer);
-              setSelectedStore(null);
-              setInitialStaffAuth(null);
-              setInitialOwnerAuth(null);
-              setInitialDevToken(null);
-              setCartItems([]);
-              setCustomerOrderInfo({
-                customerName: consumer.name,
-                whatsappNumber: consumer.phone,
-              });
-              setLoginNotice('');
-              setView('consumer_stores');
-              const savedCons = getSavedConsumerSession();
-              const tracked = getTrackedConsumerReceipts().map((r) => r.receiptNumber);
-              void syncPushSubscriptionWithServer({
-                role: 'consumer',
-                token: savedCons?.token,
-                phone: consumer.phone,
-                trackedReceipts: tracked,
-              });
-              void registerDevicePushToken({
-                role: 'consumer',
-                userId: consumer.phone,
-                phone: consumer.phone,
-                token: savedCons?.token,
-              });
-              if (meta?.isNewRegistration) {
-                void openRegisterPermissionsOnceIfNeeded({
-                  roleContext: 'consumer',
+          <RoleErrorBoundary roleLabel="Beranda Awal">
+            <InitialLoginView
+              isOnline={isOnline}
+              sessionNotice={loginNotice}
+              onClearSessionNotice={() => setLoginNotice('')}
+              onConsumerLoginSuccess={(consumer, _token, meta) => {
+                setConsumerAccount(consumer);
+                setSelectedStore(null);
+                setInitialStaffAuth(null);
+                setInitialOwnerAuth(null);
+                setInitialDevToken(null);
+                setCartItems([]);
+                setCustomerOrderInfo({
+                  customerName: consumer.name,
+                  whatsappNumber: consumer.phone,
+                });
+                setLoginNotice('');
+                setView('consumer_stores');
+                const savedCons = getSavedConsumerSession();
+                const tracked = getTrackedConsumerReceipts().map((r) => r.receiptNumber);
+                void syncPushSubscriptionWithServer({
+                  role: 'consumer',
                   token: savedCons?.token,
                   phone: consumer.phone,
                   trackedReceipts: tracked,
                 });
-              }
-            }}
-            onStoreLoginSuccess={async (store, role, token, staffAccount) => {
-              const normalizedStore = normalizeStoreEntity(store);
-              await dataRepository.bindActiveStore(normalizedStore, { seedFromServerIfEmpty: false });
-              setConsumerAccount(null);
-              setSelectedStore(normalizedStore);
-              setCartItems([]);
-              setCustomerOrderInfo(null);
-              setSessionId(createSessionId());
-              setAlreadyRated(false);
-              setLoginNotice('');
-              setInitialDevToken(null);
-              setInitialStaffAuth({ store: normalizedStore, role, token, staffAccount });
-              setInitialOwnerAuth(
-                role === 'owner' && token ? { store: normalizedStore, token } : null
-              );
-              setView('staff');
-              void syncPushSubscriptionWithServer({
-                role,
-                token,
-                storeId: normalizedStore.id,
-              });
-              void registerDevicePushToken({
-                role,
-                userId: staffAccount?.userId || normalizedStore.userId,
-                outletId: String(normalizedStore.id),
-                storeId: normalizedStore.id,
-                token,
-              });
-            }}
-            onDeveloperLoginSuccess={(token) => {
-              setConsumerAccount(null);
-              setSelectedStore(null);
-              setInitialDevToken(token);
-              setInitialStaffAuth(null);
-              setInitialOwnerAuth(null);
-              setLoginNotice('');
-              setView('developer');
-              void syncPushSubscriptionWithServer({
-                role: 'developer',
-                token,
-              });
-              void registerDevicePushToken({
-                role: 'developer',
-                userId: 'developer',
-                token,
-              });
-            }}
-          />
+                void registerDevicePushToken({
+                  role: 'consumer',
+                  userId: consumer.phone,
+                  phone: consumer.phone,
+                  token: savedCons?.token,
+                });
+                if (meta?.isNewRegistration) {
+                  void openRegisterPermissionsOnceIfNeeded({
+                    roleContext: 'consumer',
+                    token: savedCons?.token,
+                    phone: consumer.phone,
+                    trackedReceipts: tracked,
+                  });
+                }
+              }}
+              onStoreLoginSuccess={async (store, role, token, staffAccount) => {
+                const normalizedStore = normalizeStoreEntity(store);
+                await dataRepository.bindActiveStore(normalizedStore, { seedFromServerIfEmpty: false });
+                setConsumerAccount(null);
+                setSelectedStore(normalizedStore);
+                setCartItems([]);
+                setCustomerOrderInfo(null);
+                setSessionId(createSessionId());
+                setAlreadyRated(false);
+                setLoginNotice('');
+                setInitialDevToken(null);
+                setInitialStaffAuth({ store: normalizedStore, role, token, staffAccount });
+                setInitialOwnerAuth(
+                  role === 'owner' && token ? { store: normalizedStore, token } : null
+                );
+                setView('staff');
+                void syncPushSubscriptionWithServer({
+                  role,
+                  token,
+                  storeId: normalizedStore.id,
+                });
+                void registerDevicePushToken({
+                  role,
+                  userId: staffAccount?.userId || normalizedStore.userId,
+                  outletId: String(normalizedStore.id),
+                  storeId: normalizedStore.id,
+                  token,
+                });
+              }}
+              onDeveloperLoginSuccess={(token) => {
+                setConsumerAccount(null);
+                setSelectedStore(null);
+                setInitialDevToken(token);
+                setInitialStaffAuth(null);
+                setInitialOwnerAuth(null);
+                setLoginNotice('');
+                setView('developer');
+                void syncPushSubscriptionWithServer({
+                  role: 'developer',
+                  token,
+                });
+                void registerDevicePushToken({
+                  role: 'developer',
+                  userId: 'developer',
+                  token,
+                });
+              }}
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'consumer_stores' && consumerAccount && !isBarcodeConsumerMode && (
-          <ConsumerStoreSelectorView
-            consumer={consumerAccount}
-            isOnline={isOnline}
-            focusReceiptNumber={pendingDeepLink?.receiptNumber}
-            onSelectStore={(store) => {
-              setPendingDeepLink(null);
-              void handleSelectConsumerStore(store);
-            }}
-            onLogout={() => handleLogoutToLogin()}
-          />
+          <RoleErrorBoundary
+            roleLabel="Beranda Konsumen"
+            onBackHome={() => handleLogoutToLogin()}
+          >
+            <ConsumerStoreSelectorView
+              consumer={consumerAccount}
+              isOnline={isOnline}
+              focusReceiptNumber={pendingDeepLink?.receiptNumber}
+              onSelectStore={(store) => {
+                setPendingDeepLink(null);
+                void handleSelectConsumerStore(store);
+              }}
+              onLogout={() => handleLogoutToLogin()}
+            />
+          </RoleErrorBoundary>
         )}
 
         {isBarcodeConsumerMode && barcodeBootLoading && (
@@ -1667,55 +1778,74 @@ export default function App() {
         )}
 
         {view === 'landing' && (!isBarcodeConsumerMode || (!barcodeBootLoading && !barcodeBootError)) && (
-          <LandingView
-            selectedStore={selectedStore}
-            homeAds={homeAds}
-            isBarcodeConsumerMode={isBarcodeConsumerMode}
-            sessionId={sessionId}
-            whatsappNumber={consumerAccount?.phone || customerOrderInfo?.whatsappNumber}
-            onSelectConsumer={openConsumerMenuWithAd}
-            onSelectStaff={() => {
-              if (!selectedStore || !selectedStore.isActive) return;
-              setView('staff');
-            }}
-            onBackToStoreSelector={
-              consumerAccount && !isBarcodeConsumerMode
-                ? () => setView('consumer_stores')
-                : undefined
+          <RoleErrorBoundary
+            roleLabel="Halaman Toko Konsumen"
+            onBackHome={() =>
+              setView(consumerAccount && !isBarcodeConsumerMode ? 'consumer_stores' : 'login')
             }
-          />
+          >
+            <LandingView
+              selectedStore={selectedStore}
+              homeAds={homeAds}
+              isBarcodeConsumerMode={isBarcodeConsumerMode}
+              sessionId={sessionId}
+              whatsappNumber={consumerAccount?.phone || customerOrderInfo?.whatsappNumber}
+              onSelectConsumer={openConsumerMenuWithAd}
+              onSelectStaff={() => {
+                if (!selectedStore || !selectedStore.isActive) return;
+                setView('staff');
+              }}
+              onBackToStoreSelector={
+                consumerAccount && !isBarcodeConsumerMode
+                  ? () => setView('consumer_stores')
+                  : undefined
+              }
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'catalog' && selectedStore && selectedStore.isActive && (
-          <ConsumerCatalogView
-            store={selectedStore}
-            sessionId={sessionId}
-            isBarcodeConsumerMode={isBarcodeConsumerMode}
-            cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
-            onBuyProduct={handleBuyProduct}
-            onOpenCheckout={openCheckoutWithAd}
-            onOpenRating={() => {
-              setIsPostOrderRatingFlow(false);
-              setView('rating');
-            }}
+          <RoleErrorBoundary
+            roleLabel="Katalog Belanja Konsumen"
             onBackHome={() =>
               setView(consumerAccount && !isBarcodeConsumerMode ? 'consumer_stores' : 'landing')
             }
-          />
+          >
+            <ConsumerCatalogView
+              store={selectedStore}
+              sessionId={sessionId}
+              isBarcodeConsumerMode={isBarcodeConsumerMode}
+              cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)}
+              onBuyProduct={handleBuyProduct}
+              onOpenCheckout={openCheckoutWithAd}
+              onOpenRating={() => {
+                setIsPostOrderRatingFlow(false);
+                setView('rating');
+              }}
+              onBackHome={() =>
+                setView(consumerAccount && !isBarcodeConsumerMode ? 'consumer_stores' : 'landing')
+              }
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'checkout' && selectedStore && selectedStore.isActive && (
-          <CheckoutReceiptView
-            store={selectedStore}
-            sessionId={sessionId}
-            cartItems={cartItems}
-            customerInfo={customerOrderInfo}
-            onSaveCustomerInfo={setCustomerOrderInfo}
-            onUpdateQuantity={handleUpdateCartQuantity}
-            onRemoveItem={handleRemoveCartItem}
-            onAddMoreProducts={() => setView('catalog')}
-            onOrderSubmitted={handleOrderSubmitted}
-          />
+          <RoleErrorBoundary
+            roleLabel="Checkout Konsumen"
+            onBackHome={() => setView('catalog')}
+          >
+            <CheckoutReceiptView
+              store={selectedStore}
+              sessionId={sessionId}
+              cartItems={cartItems}
+              customerInfo={customerOrderInfo}
+              onSaveCustomerInfo={setCustomerOrderInfo}
+              onUpdateQuantity={handleUpdateCartQuantity}
+              onRemoveItem={handleRemoveCartItem}
+              onAddMoreProducts={() => setView('catalog')}
+              onOrderSubmitted={handleOrderSubmitted}
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'post_order_wait' && selectedStore && (
@@ -1760,27 +1890,32 @@ export default function App() {
         )}
 
         {view === 'rating' && selectedStore && selectedStore.isActive && (
-          <RatingView
-            storeId={selectedStore.id}
-            storeName={selectedStore.name}
-            sessionId={sessionId}
-            alreadyRated={alreadyRated}
-            isPostOrderFlow={isPostOrderRatingFlow}
-            onRatedSuccess={() => {
-              setAlreadyRated(true);
-              dispatchLocalStoreSync('ratings', selectedStore.id);
-            }}
-            onPostOrderComplete={() => {
-              setIsPostOrderRatingFlow(false);
-              setPostOrderDoneSec(8);
-              setView('post_order_done');
-            }}
-            onBackToCatalog={() => {
-              setIsPostOrderRatingFlow(false);
-              setView('catalog');
-            }}
-            onResetKioskSession={handleResetKioskSession}
-          />
+          <RoleErrorBoundary
+            roleLabel="Penilaian Konsumen"
+            onBackHome={() => setView('catalog')}
+          >
+            <RatingView
+              storeId={selectedStore.id}
+              storeName={selectedStore.name}
+              sessionId={sessionId}
+              alreadyRated={alreadyRated}
+              isPostOrderFlow={isPostOrderRatingFlow}
+              onRatedSuccess={() => {
+                setAlreadyRated(true);
+                dispatchLocalStoreSync('ratings', selectedStore.id);
+              }}
+              onPostOrderComplete={() => {
+                setIsPostOrderRatingFlow(false);
+                setPostOrderDoneSec(8);
+                setView('post_order_done');
+              }}
+              onBackToCatalog={() => {
+                setIsPostOrderRatingFlow(false);
+                setView('catalog');
+              }}
+              onResetKioskSession={handleResetKioskSession}
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'post_order_done' && selectedStore && (
@@ -1830,116 +1965,74 @@ export default function App() {
           )}
 
         {view === 'staff' && !isBarcodeConsumerMode && (
-          <StaffPortalView
-            selectedStore={selectedStore}
-            initialStaffAuth={initialStaffAuth}
-            initialOwnerAuth={initialOwnerAuth}
-            focusReceiptNumber={pendingDeepLink?.receiptNumber}
-            onFocusReceiptConsumed={() => setPendingDeepLink(null)}
-            onClearInitialAuth={() => {
-              setInitialStaffAuth(null);
-              setInitialOwnerAuth(null);
-            }}
-            onBackHome={() => {
-              handleLogoutToLogin();
-            }}
-            onLogoutToLogin={(msg) => {
-              handleLogoutToLogin(msg || '');
-            }}
-            onStoreAuthenticated={(store) => {
-              setSelectedStore(store);
-              setCartItems([]);
-              setCustomerOrderInfo(null);
-              setSessionId(createSessionId());
-              setAlreadyRated(false);
-            }}
-            onBackgroundChanged={setCustomBackgroundUrl}
-          />
+          <RoleErrorBoundary
+            roleLabel="Portal Toko"
+            onBackHome={() => handleLogoutToLogin()}
+          >
+            <StaffPortalView
+              selectedStore={selectedStore}
+              initialStaffAuth={initialStaffAuth}
+              initialOwnerAuth={initialOwnerAuth}
+              focusReceiptNumber={pendingDeepLink?.receiptNumber}
+              onFocusReceiptConsumed={() => setPendingDeepLink(null)}
+              onClearInitialAuth={() => {
+                setInitialStaffAuth(null);
+                setInitialOwnerAuth(null);
+              }}
+              onBackHome={() => {
+                handleLogoutToLogin();
+              }}
+              onLogoutToLogin={(msg) => {
+                handleLogoutToLogin(msg || '');
+              }}
+              onStoreAuthenticated={(store) => {
+                setSelectedStore(store);
+                setCartItems([]);
+                setCustomerOrderInfo(null);
+                setSessionId(createSessionId());
+                setAlreadyRated(false);
+              }}
+              onBackgroundChanged={setCustomBackgroundUrl}
+            />
+          </RoleErrorBoundary>
         )}
 
         {view === 'developer' && !isBarcodeConsumerMode && (
-          <DeveloperPortalView
-            initialDevToken={initialDevToken}
-            focusTab={
-              pendingDeepLink?.targetRole === 'developer' &&
-              (pendingDeepLink.tab === 'pelanggan' ||
-                pendingDeepLink.tab === 'tagihan' ||
-                pendingDeepLink.tab === 'kategori' ||
-                pendingDeepLink.tab === 'iklan' ||
-                pendingDeepLink.tab === 'hapus')
-                ? (pendingDeepLink.tab as DevTab)
-                : null
-            }
-            focusStoreId={
-              pendingDeepLink?.targetRole === 'developer' ? pendingDeepLink.storeId || null : null
-            }
-            onFocusConsumed={() => setPendingDeepLink(null)}
-            isOnline={isOnline}
-            onBackHome={() => {
-              if (selectedStore) setView('landing');
-              else if (consumerAccount) setView('consumer_stores');
-              else setView('login');
-            }}
-            onLogoutDeveloper={() => {
-              handleLogoutToLogin();
-            }}
-            onStoresChanged={async (newlyRegisteredStore) => {
-              if (newlyRegisteredStore) {
-                if (
-                  !selectedStore ||
-                  !selectedStore.isRegistered ||
-                  selectedStore.id === newlyRegisteredStore.id
-                ) {
-                  const bound = await dataRepository.bindActiveStore(newlyRegisteredStore, {
-                    seedFromServerIfEmpty: false,
-                  });
-                  setSelectedStore(bound);
-                  if (!selectedStore || selectedStore.id !== bound.id) {
-                    setCartItems([]);
-                    setCustomerOrderInfo(null);
-                  }
-                }
+          <DeveloperPortalErrorBoundary onBackHome={handleDevBackHome}>
+            <DeveloperPortalView
+              initialDevToken={initialDevToken}
+              focusTab={
+                pendingDeepLink?.targetRole === 'developer' &&
+                (pendingDeepLink.tab === 'pelanggan' ||
+                  pendingDeepLink.tab === 'tagihan' ||
+                  pendingDeepLink.tab === 'kategori' ||
+                  pendingDeepLink.tab === 'iklan' ||
+                  pendingDeepLink.tab === 'info' ||
+                  pendingDeepLink.tab === 'hapus')
+                  ? (pendingDeepLink.tab as DevTab)
+                  : null
               }
-              await refreshActiveStoreFromServer();
-              if (!newlyRegisteredStore && (!selectedStore || !selectedStore.isRegistered)) {
-                try {
-                  let active: StorePublicInfo | undefined;
-                  const res = await fetch('/api/stores');
-                  if (res.ok) {
-                    const parsed = await safeParseJsonResponse<{ stores?: StorePublicInfo[] }>(res);
-                    const list = parsed.isJson ? parsed.data?.stores || [] : [];
-                    active = list.find((s) => s.isRegistered && s.isActive);
-                  }
-                  if (!active && isFirebaseConfigured) {
-                    const fsStores = await listStoresFromFirestore();
-                    active = fsStores.find((s) => s.isRegistered && s.isActive);
-                  }
-                  if (active) {
-                    const bound = await dataRepository.bindActiveStore(active, {
-                      seedFromServerIfEmpty: false,
-                    });
-                    setSelectedStore(bound);
-                  }
-                } catch {
-                  // Offline safe
-                }
+              focusStoreId={
+                pendingDeepLink?.targetRole === 'developer' ? pendingDeepLink.storeId || null : null
               }
-            }}
-            onAdsChanged={loadHomeAds}
-            onAppVersionUpdated={() => {
-              setDismissedUpdateVersionCode(null);
-              void checkAppUpdateFromFirestore();
-            }}
-          />
+              onFocusConsumed={handleDevFocusConsumed}
+              isOnline={isOnline}
+              onBackHome={handleDevBackHome}
+              onLogoutDeveloper={handleDevLogout}
+              onStoresChanged={handleDevStoresChanged}
+              onAdsChanged={loadHomeAds}
+              onAppVersionUpdated={handleDevAppVersionUpdated}
+            />
+          </DeveloperPortalErrorBoundary>
         )}
       </div>
 
       {showBottomNav && (
         <nav
           aria-label={appCopy.mainNavAria}
-          className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-sky-200/80 shadow-[0_-8px_28px_rgba(148,163,184,0.16)] pb-[env(safe-area-inset-bottom)]"
+          className="fixed inset-x-0 bottom-0 z-40 bg-[#FCFBF9]/95 backdrop-blur-lg border-t border-[#E5DFD6] shadow-[0_-6px_22px_rgba(30,27,24,0.08)] pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="max-w-md mx-auto px-4 min-h-[60px] sm:min-h-[64px] py-1.5 flex items-center justify-center">
+          <div className="max-w-md mx-auto px-4 min-h-[58px] sm:min-h-[62px] py-1.5 flex items-center justify-center">
             <button
               type="button"
               onClick={() => {
@@ -1949,13 +2042,13 @@ export default function App() {
                 else if (selectedStore) setView('landing');
                 else setView('login');
               }}
-              className={`min-w-[144px] sm:min-w-[180px] min-h-[46px] px-6 py-1.5 rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              className={`min-w-[144px] sm:min-w-[180px] min-h-[44px] px-6 py-1.5 rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
                 view === 'landing'
-                  ? 'bg-[#E0F2FE] text-[#0369A1] font-extrabold shadow-xs border border-sky-200'
-                  : 'text-[#475569] hover:text-[#1E293B] hover:bg-sky-50/70 font-semibold border border-transparent'
+                  ? 'bg-[#F9ECEC] text-[#9E1B24] font-extrabold shadow-xs border border-[#E5DFD6]'
+                  : 'text-[#57534E] hover:text-[#7F151C] hover:bg-[#EFECE6]/70 font-semibold border border-transparent'
               }`}
             >
-              <Home className="w-5 h-5 shrink-0" />
+              <Home className="w-5 h-5 shrink-0" strokeWidth={2} />
               <span className="text-xs sm:text-sm leading-tight text-center">{t('app.navHome')}</span>
             </button>
           </div>

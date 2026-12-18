@@ -259,6 +259,10 @@ export function parseNotificationDeepLinkFromLocation(): DuluinNotificationDeepL
 export function clearNotificationDeepLinkFromUrl(): void {
   if (typeof window === 'undefined' || !window.history?.replaceState) return;
   try {
+    const search = window.location?.search || '';
+    if (!search || (!search.includes('notifRole=') && !search.includes('tab=') && !search.includes('storeId=') && !search.includes('receipt='))) {
+      return;
+    }
     const url = new URL(window.location.href);
     let changed = false;
     for (const key of ['notifRole', 'tab', 'storeId', 'receipt']) {
@@ -271,7 +275,7 @@ export function clearNotificationDeepLinkFromUrl(): void {
       window.history.replaceState({}, '', url.pathname + url.search + url.hash);
     }
   } catch {
-    // ignore URL errors
+    // ignore URL/history restrictions in sandboxed preview
   }
 }
 

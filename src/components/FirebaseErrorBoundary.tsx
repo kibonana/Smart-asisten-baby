@@ -129,9 +129,6 @@ export class FirebaseErrorBoundary extends React.Component<
         firestoreDetails={this.state.firestoreDetails}
         onReset={() => {
           this.setState({ hasError: false, errorMessage: '', firestoreDetails: null });
-          if (typeof window !== 'undefined') {
-            window.location.reload();
-          }
         }}
       />
     );

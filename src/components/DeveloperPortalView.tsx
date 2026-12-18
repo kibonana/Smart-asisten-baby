@@ -18,7 +18,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  MapPin,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -135,9 +134,44 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
+  const isMountedRef = React.useRef(true);
+  const syncedTokenRef = React.useRef<string | null>(null);
+  const onStoresChangedRef = React.useRef(onStoresChanged);
+  const onFocusConsumedRef = React.useRef(onFocusConsumed);
+  const trRef = React.useRef(tr);
+  const copyRef = React.useRef(copy);
+
   useEffect(() => {
-    if (initialDevToken) setDevToken(initialDevToken);
-  }, [initialDevToken]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    onStoresChangedRef.current = onStoresChanged;
+  }, [onStoresChanged]);
+
+  useEffect(() => {
+    onFocusConsumedRef.current = onFocusConsumed;
+  }, [onFocusConsumed]);
+
+  useEffect(() => {
+    trRef.current = tr;
+  }, [tr]);
+
+  useEffect(() => {
+    copyRef.current = copy;
+  }, [copy]);
+
+  const [devAuthVerified, setDevAuthVerified] = useState(false);
+
+  useEffect(() => {
+    if (initialDevToken && initialDevToken !== devToken) {
+      setDevAuthVerified(false);
+      setDevToken(initialDevToken);
+    }
+  }, [initialDevToken, devToken]);
 
   const [activeTab, setActiveTab] = useState<DevTab>(() => focusTab || 'pelanggan');
   const [highlightedRootStoreId, setHighlightedRootStoreId] = useState<number | null>(null);
@@ -206,6 +240,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   const [billingGroups, setBillingGroups] = useState<BillingGroupSummary[]>([]);
   const [loadingBilling, setLoadingBilling] = useState(false);
   const [billingSyncNonce, setBillingSyncNonce] = useState(0);
+  const [billingAccessNotice, setBillingAccessNotice] = useState<string | null>(null);
   const [settlingRootId, setSettlingRootId] = useState<number | null>(null);
   const [billingSearch, setBillingSearch] = useState('');
   const [billingCategory, setBillingCategory] = useState('');
@@ -238,22 +273,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     [devToken, isOnline]
   );
 
+  const storesRef = React.useRef<StoreAdminRecord[]>(stores);
+  useEffect(() => {
+    storesRef.current = stores;
+  }, [stores]);
+
   const syncDevPortal = useCallback(
     async (token: string, options?: { isInitialLoginSync?: boolean }) => {
+      if (!isMountedRef.current) return;
       setLoadingStores(true);
       try {
         const localSnap = await loadDeveloperDeviceSnapshot().catch(() => null);
         const cats = await dataRepository.listBusinessCategories().catch(() => DEFAULT_BUSINESS_CATEGORIES);
-        setBusinessCategories(cats);
+        if (!isMountedRef.current) return;
+        setBusinessCategories(Array.isArray(cats) && cats.length > 0 ? cats : DEFAULT_BUSINESS_CATEGORIES);
 
         if (token === 'offline-dev' || !isOnline) {
-          let resolvedStores = localSnap?.stores || [];
+          let resolvedStores = Array.isArray(localSnap?.stores) ? localSnap.stores : [];
           if (isFirebaseConfigured && isOnline) {
             const fsStores = await listStoresFromFirestore().catch(() => null);
-            if (fsStores !== null) resolvedStores = fsStores;
+            if (Array.isArray(fsStores)) resolvedStores = fsStores;
           }
+          if (!isMountedRef.current) return;
           setStores(resolvedStores);
           if (localSnap?.state) setLastActivity(localSnap.state);
+          setDevAuthVerified(true);
           return;
         }
 
@@ -266,6 +310,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
         }>('/api/dev/sync', {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (!isMountedRef.current) return;
 
         let serverStores: StoreAdminRecord[] = [];
         let serverVideos: AdVideoRecord[] = [];
@@ -275,29 +320,34 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
         if (syncRes.backendAvailable) {
           if (syncRes.status === 401) {
-            void unsubscribeCurrentPushDevice();
+            void unsubscribeCurrentPushDevice().catch(() => {});
             clearDevSession();
+            syncedTokenRef.current = null;
+            setDevAuthVerified(false);
             setDevToken(null);
-            setAuthError(copy.errSessionExpired);
+            setAuthError(copyRef.current.errSessionExpired);
             return;
           }
           if (syncRes.ok && syncRes.data) {
-            serverStores = syncRes.data.stores || [];
-            serverVideos = syncRes.data.videos || [];
-            serverBanners = syncRes.data.banners || [];
+            serverStores = Array.isArray(syncRes.data.stores) ? syncRes.data.stores : [];
+            serverVideos = Array.isArray(syncRes.data.videos) ? syncRes.data.videos : [];
+            serverBanners = Array.isArray(syncRes.data.banners) ? syncRes.data.banners : [];
             serverState = syncRes.data.state;
-            serverBackupRows = syncRes.data.storeBackupRows || [];
+            serverBackupRows = Array.isArray(syncRes.data.storeBackupRows)
+              ? syncRes.data.storeBackupRows
+              : [];
           }
         }
 
         if (isFirebaseConfigured && isOnline) {
           const fsStores = await listStoresFromFirestore().catch(() => []);
-          if (fsStores.length > 0 && serverStores.length === 0) {
+          if (!isMountedRef.current) return;
+          if (Array.isArray(fsStores) && fsStores.length > 0 && serverStores.length === 0) {
             serverStores = fsStores;
-          } else if (fsStores.length > 0) {
+          } else if (Array.isArray(fsStores) && fsStores.length > 0) {
             const map = new Map(serverStores.map((s) => [s.id, s]));
             for (const fs of fsStores) {
-              if (!map.has(fs.id)) serverStores.push(fs);
+              if (fs && !map.has(fs.id)) serverStores.push(fs);
             }
             serverStores.sort((a, b) => a.id - b.id);
           }
@@ -307,28 +357,34 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               videos: [] as AdVideoRecord[],
               banners: [] as AdBannerRecord[],
             }));
-            if (fsAds.videos.length > 0) serverVideos = fsAds.videos;
-            if (fsAds.banners.length > 0) serverBanners = fsAds.banners;
+            if (Array.isArray(fsAds?.videos) && fsAds.videos.length > 0) serverVideos = fsAds.videos;
+            if (Array.isArray(fsAds?.banners) && fsAds.banners.length > 0) serverBanners = fsAds.banners;
           } else {
             for (const v of serverVideos) void upsertDeveloperAdInFirestore('video', v).catch(() => {});
             for (const b of serverBanners) void upsertDeveloperAdInFirestore('banner', b).catch(() => {});
           }
         }
 
-        if (serverStores.length === 0 && localSnap?.stores?.length) {
+        if (serverStores.length === 0 && Array.isArray(localSnap?.stores) && localSnap.stores.length) {
           serverStores = localSnap.stores;
         }
 
+        if (!isMountedRef.current) return;
+        setDevAuthVerified(true);
         setStores(serverStores);
         if (options?.isInitialLoginSync) {
-          const active = serverStores.find((s) => s.isRegistered && s.isActive);
-          onStoresChanged(active);
+          const active = serverStores.find((s) => s && s.isRegistered && s.isActive);
+          try {
+            onStoresChangedRef.current?.(active);
+          } catch {
+            // Protect dev portal from parent callback errors
+          }
         }
 
         const latestState: DeveloperStateRecord = serverState ||
           localSnap?.state || {
             lastTab: 'pelanggan',
-            lastActivityText: copy.initialActivity,
+            lastActivityText: copyRef.current.initialActivity,
             lastUpdatedAt: new Date().toISOString(),
           };
         setLastActivity(latestState);
@@ -341,89 +397,210 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           state: latestState,
         }).catch(() => {});
       } catch (err: unknown) {
-        setNotice({
-          type: 'err',
-          text: err instanceof Error ? tr(err.message) : copy.errLoadDevData,
-        });
+        if (isMountedRef.current) {
+          setNotice({
+            type: 'err',
+            text: err instanceof Error ? trRef.current(err.message) : copyRef.current.errLoadDevData,
+          });
+        }
       } finally {
-        setLoadingStores(false);
+        if (isMountedRef.current) {
+          setLoadingStores(false);
+        }
       }
     },
-    [copy.errLoadDevData, copy.errSessionExpired, copy.initialActivity, isOnline, onStoresChanged, tr]
+    [isOnline]
   );
 
   useEffect(() => {
-    if (devToken) void syncDevPortal(devToken, { isInitialLoginSync: true });
-    return () => {
-      revokeDevMediaUrls();
-    };
+    if (!devToken) {
+      syncedTokenRef.current = null;
+      setDevAuthVerified(false);
+      setBillingAccessNotice(null);
+      return;
+    }
+    if (syncedTokenRef.current === devToken) return;
+    syncedTokenRef.current = devToken;
+    void syncDevPortal(devToken, { isInitialLoginSync: true });
   }, [devToken, syncDevPortal]);
 
   useEffect(() => {
-    if (!devToken) return;
-    const unsubFee = dataRepository.subscribeServiceFeeConfig((cfg) => {
-      setFeeConfig(cfg);
-      setFeeTotalInput(String(cfg.totalFee));
-      setFeeDevShareInput(String(cfg.developerShare));
-      setFeeStoreShareInput(String(cfg.storeShare));
-      setFeeMaxDaysInput(String(cfg.maxLateDays));
-      setBillingSyncNonce((n) => n + 1);
-    });
-
-    if (!isFirebaseConfigured) {
-      return () => {
-        unsubFee?.();
-      };
-    }
-
-    const unsubStores = subscribeStoresInFirestore(setStores);
-    const unsubCats = subscribeBusinessCategoriesInFirestore(setBusinessCategories);
-    const unsubSettlements = subscribeAllBillingSettlementsInFirestore(() =>
-      setBillingSyncNonce((n) => n + 1)
-    );
     return () => {
-      unsubFee?.();
-      unsubStores();
-      unsubCats();
-      unsubSettlements?.();
+      try {
+        revokeDevMediaUrls();
+      } catch {
+        // Safe cleanup
+      }
     };
-  }, [devToken]);
-
-  const allStoreIdsKey = useMemo(() => stores.map((s) => s.id).join(','), [stores]);
+  }, []);
 
   useEffect(() => {
-    if (!devToken || !isFirebaseConfigured || !allStoreIdsKey) return;
+    if (!devToken || !devAuthVerified) return;
+    let active = true;
+    const unsubs: Array<() => void> = [];
+
+    try {
+      const unsubFee = dataRepository.subscribeServiceFeeConfig(
+        (cfg) => {
+          if (!active || !cfg) return;
+          setFeeConfig(cfg);
+          setFeeTotalInput(String(cfg.totalFee ?? 5000));
+          setFeeDevShareInput(String(cfg.developerShare ?? 3500));
+          setFeeStoreShareInput(String(cfg.storeShare ?? 1500));
+          setFeeMaxDaysInput(String(cfg.maxLateDays ?? 30));
+          setBillingSyncNonce((n) => n + 1);
+        },
+        (_err, isPerm) => {
+          if (!active) return;
+          if (isPerm) {
+            setBillingAccessNotice(
+              'Akses sinkronisasi tarif Firestore terbatas untuk sesi ini. Konfigurasi cadangan lokal tetap aktif.'
+            );
+          }
+        }
+      );
+      if (typeof unsubFee === 'function') unsubs.push(unsubFee);
+    } catch {
+      // Safe fallback
+    }
+
+    if (isFirebaseConfigured) {
+      try {
+        const unsubStores = subscribeStoresInFirestore((nextStores) => {
+          if (!active) return;
+          setStores(Array.isArray(nextStores) ? nextStores : []);
+        });
+        if (typeof unsubStores === 'function') unsubs.push(unsubStores);
+      } catch {
+        // Safe fallback
+      }
+      try {
+        const unsubCats = subscribeBusinessCategoriesInFirestore((nextCats) => {
+          if (!active) return;
+          if (Array.isArray(nextCats) && nextCats.length > 0) {
+            setBusinessCategories(nextCats);
+          }
+        });
+        if (typeof unsubCats === 'function') unsubs.push(unsubCats);
+      } catch {
+        // Safe fallback
+      }
+      try {
+        const unsubSettlements = subscribeAllBillingSettlementsInFirestore(
+          () => {
+            if (!active) return;
+            setBillingAccessNotice(null);
+            setBillingSyncNonce((n) => n + 1);
+          },
+          (_err, isPerm) => {
+            if (!active) return;
+            setBillingAccessNotice(
+              isPerm
+                ? 'Akses realtime koleksi billing_settlements dibatasi oleh aturan Firestore (Missing or insufficient permissions). Rekap tagihan tetap ditampilkan secara aman menggunakan data pesanan dan cache yang tersedia.'
+                : 'Sinkronisasi realtime billing_settlements sedang mengalami gangguan jaringan. Data tagihan tetap ditampilkan secara aman.'
+            );
+          }
+        );
+        if (typeof unsubSettlements === 'function') unsubs.push(unsubSettlements);
+      } catch {
+        if (active) {
+          setBillingAccessNotice(
+            'Listener billing_settlements tidak dapat dimulai. Rekap tagihan ditampilkan dalam mode aman.'
+          );
+        }
+      }
+    }
+
+    return () => {
+      active = false;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore double-unsubscribe errors
+        }
+      }
+    };
+  }, [devToken, devAuthVerified]);
+
+  const allStoreIdsKey = useMemo(
+    () =>
+      (Array.isArray(stores) ? stores : [])
+        .map((s) => s?.id)
+        .filter((id): id is number => Number.isInteger(id) && id > 0)
+        .join(','),
+    [stores]
+  );
+
+  useEffect(() => {
+    if (!devToken || !devAuthVerified || !isFirebaseConfigured || !allStoreIdsKey) return;
+    let active = true;
     const ids = allStoreIdsKey
       .split(',')
       .map(Number)
       .filter((n) => Number.isInteger(n) && n > 0);
-    const unsubOrders = subscribeMultipleStoreOrdersInFirestore(ids, () => {
-      setBillingSyncNonce((n) => n + 1);
-    });
+    if (ids.length === 0) return;
+
+    let unsubOrders: (() => void) | null | undefined;
+    try {
+      unsubOrders = subscribeMultipleStoreOrdersInFirestore(
+        ids,
+        () => {
+          if (!active) return;
+          setBillingSyncNonce((n) => n + 1);
+        },
+        (_err, isPerm) => {
+          if (!active || !isPerm) return;
+          setBillingAccessNotice(
+            'Sebagian akses realtime pesanan toko dibatasi aturan Firestore. Gunakan tombol sinkronisasi untuk memuat ulang rekap.'
+          );
+        }
+      );
+    } catch {
+      // Safe fallback
+    }
     return () => {
-      unsubOrders?.();
+      active = false;
+      try {
+        unsubOrders?.();
+      } catch {
+        // Safe cleanup
+      }
     };
-  }, [devToken, allStoreIdsKey]);
+  }, [devToken, devAuthVerified, allStoreIdsKey]);
 
   const refreshDevBillingRecap = useCallback(async () => {
-    if (!devToken) return;
+    if (!devToken || !devAuthVerified || !isMountedRef.current) return;
     setLoadingBilling(true);
     try {
-      const res = await dataRepository.fetchDevBillingRecap(devToken, stores);
-      setFeeConfig(res.config);
-      setBillingGroups(res.groups);
+      const currentStores = Array.isArray(storesRef.current) ? storesRef.current : [];
+      const res = await dataRepository.fetchDevBillingRecap(devToken, currentStores);
+      if (!isMountedRef.current) return;
+      if (res?.config) setFeeConfig(res.config);
+      setBillingGroups(Array.isArray(res?.groups) ? res.groups : []);
+      if (res?.billingPermissionDenied) {
+        setBillingAccessNotice(
+          'Akses koleksi billing_settlements dibatasi oleh aturan Firestore (Missing or insufficient permissions). Rekap tagihan tetap ditampilkan secara aman.'
+        );
+      }
     } catch {
-      // keep existing groups on transient error
+      if (isMountedRef.current) {
+        setBillingAccessNotice(
+          'Gagal memuat pembaruan tagihan dari server. Data terakhir yang tersedia tetap ditampilkan.'
+        );
+      }
     } finally {
-      setLoadingBilling(false);
+      if (isMountedRef.current) {
+        setLoadingBilling(false);
+      }
     }
-  }, [devToken, stores]);
+  }, [devToken, devAuthVerified]);
 
   useEffect(() => {
-    if (devToken) {
+    if (devToken && devAuthVerified) {
       void refreshDevBillingRecap();
     }
-  }, [devToken, refreshDevBillingRecap, billingSyncNonce]);
+  }, [devToken, devAuthVerified, allStoreIdsKey, refreshDevBillingRecap, billingSyncNonce]);
 
   const knownBillingSignalsRef = React.useRef<Map<number, string>>(new Map());
   const billingAlertsHydratedRef = React.useRef(false);
@@ -434,11 +611,12 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       billingAlertsHydratedRef.current = false;
       return;
     }
-    if (billingGroups.length === 0) return;
+    if (!Array.isArray(billingGroups) || billingGroups.length === 0) return;
 
     const map = knownBillingSignalsRef.current;
     if (!billingAlertsHydratedRef.current) {
       for (const g of billingGroups) {
+        if (!g?.mainStore) continue;
         map.set(
           g.rootStoreId,
           `${g.settlementStatus}:${g.settlement?.confirmedAt || ''}:${g.dueStatus}`
@@ -449,6 +627,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     }
 
     for (const g of billingGroups) {
+      if (!g?.mainStore) continue;
       const sig = `${g.settlementStatus}:${g.settlement?.confirmedAt || ''}:${g.dueStatus}`;
       const prevSig = map.get(g.rootStoreId);
       if (prevSig === sig) continue;
@@ -462,31 +641,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
       ) {
         void triggerSystemNotification({
           dedupeKey: `dev-billing-pay-${g.rootStoreId}-${g.settlement?.confirmedAt || Date.now()}`,
-          title: copy.notifPayTitle(g.mainStore.name),
-          body: copy.notifPayBody(g.totalTransactions, formatRupiah(g.totalDeveloperShare)),
+          title: copyRef.current.notifPayTitle(g.mainStore.name || '-'),
+          body: copyRef.current.notifPayBody(g.totalTransactions || 0, formatRupiah(g.totalDeveloperShare || 0)),
           tag: `duluin-dev-billing-pay-${g.rootStoreId}-${g.settlement?.confirmedAt || ''}`,
           data: {
             targetRole: 'developer',
             tab: 'tagihan',
             storeId: g.rootStoreId,
           },
-        });
+        }).catch(() => {});
       } else if (g.dueStatus === 'overdue' && prevParts[2] !== 'overdue' && g.totalTransactions > 0) {
         const todayStamp = new Date().toISOString().slice(0, 10);
         void triggerSystemNotification({
           dedupeKey: `dev-overdue-${g.rootStoreId}-${todayStamp}`,
-          title: copy.notifOverdueTitle(g.mainStore.name),
-          body: copy.notifOverdueBody(g.maxLateDays, formatRupiah(g.totalDeveloperShare)),
+          title: copyRef.current.notifOverdueTitle(g.mainStore.name || '-'),
+          body: copyRef.current.notifOverdueBody(g.maxLateDays || 30, formatRupiah(g.totalDeveloperShare || 0)),
           tag: `duluin-dev-overdue-${g.rootStoreId}-${todayStamp}`,
           data: {
             targetRole: 'developer',
             tab: 'tagihan',
             storeId: g.rootStoreId,
           },
-        });
+        }).catch(() => {});
       }
     }
-  }, [billingGroups, copy, devToken]);
+  }, [billingGroups, devToken]);
 
   useEffect(() => {
     if (!devToken) return;
@@ -497,8 +676,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     if (focusStoreId) {
       setHighlightedRootStoreId(focusStoreId);
     }
-    onFocusConsumed?.();
-  }, [devToken, focusTab, focusStoreId, onFocusConsumed]);
+    onFocusConsumedRef.current?.();
+  }, [devToken, focusTab, focusStoreId]);
 
   const handleDevLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -512,6 +691,7 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     try {
       const result = await authenticateDeveloperAccount(cleanPass, isOnline, '/api/dev/login');
       setDevToken(result.token);
+      setDevAuthVerified(true);
       setDevPasswordInput('');
       void syncPushSubscriptionWithServer({ role: 'developer', token: result.token });
     } catch (err: unknown) {
@@ -521,23 +701,25 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     }
   };
 
+  const safeStores = useMemo(() => (Array.isArray(stores) ? stores.filter(Boolean) : []), [stores]);
+
   const filteredStores = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const prov = filterProvince.trim().toLowerCase();
     const cat = filterCategory.trim().toLowerCase();
     const cityQ = filterCity.trim().toLowerCase();
 
-    return stores.filter((s) => {
+    return safeStores.filter((s) => {
       if (prov && (s.province || '').trim().toLowerCase() !== prov) return false;
       if (cat && (s.businessCategory || '').trim().toLowerCase() !== cat) return false;
       if (cityQ && !(s.city || '').trim().toLowerCase().includes(cityQ)) return false;
       if (q) {
-        const hay = `${s.name} ${s.ownerName || ''} ${s.userId} ${s.ownerUserId || ''} ${s.city || ''} ${s.province || ''} ${s.businessCategory || ''} ${s.id}`.toLowerCase();
+        const hay = `${s.name || ''} ${s.ownerName || ''} ${s.userId || ''} ${s.ownerUserId || ''} ${s.city || ''} ${s.province || ''} ${s.businessCategory || ''} ${s.id || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [stores, searchQuery, filterProvince, filterCategory, filterCity]);
+  }, [safeStores, searchQuery, filterProvince, filterCategory, filterCity]);
 
   useEffect(() => {
     setDevStorePage(1);
@@ -553,25 +735,25 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
   const deleteFilteredStores = useMemo(() => {
     const q = deleteSearch.trim().toLowerCase();
-    if (!q) return stores;
-    return stores.filter(
+    if (!q) return safeStores;
+    return safeStores.filter(
       (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.userId.toLowerCase().includes(q) ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.userId || '').toLowerCase().includes(q) ||
         (s.city || '').toLowerCase().includes(q) ||
-        String(s.id).includes(q)
+        String(s.id || '').includes(q)
     );
-  }, [stores, deleteSearch]);
+  }, [safeStores, deleteSearch]);
 
   const billingAvailableCities = useMemo(() => {
     const set = new Set<string>();
     const provFilter = billingProvince.trim().toLowerCase();
-    for (const st of stores) {
+    for (const st of safeStores) {
       if (provFilter && (st.province || '').trim().toLowerCase() !== provFilter) continue;
       if (st.city && st.city.trim()) set.add(st.city.trim());
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, language));
-  }, [language, stores, billingProvince]);
+  }, [language, safeStores, billingProvince]);
 
   const filteredBillingGroups = useMemo(() => {
     const q = billingSearch.trim().toLowerCase();
@@ -579,29 +761,31 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     const prov = billingProvince.trim().toLowerCase();
     const city = billingCity.trim().toLowerCase();
 
-    return billingGroups.filter((g) => {
+    return (Array.isArray(billingGroups) ? billingGroups : []).filter((g) => {
+      if (!g || !g.mainStore) return false;
       const main = g.mainStore;
+      const branches = Array.isArray(g.branches) ? g.branches : [];
       const matchesCat =
         !cat ||
         (main.businessCategory || '').trim().toLowerCase() === cat ||
-        g.branches.some((b) => (b.businessCategory || '').trim().toLowerCase() === cat);
+        branches.some((b) => (b?.businessCategory || '').trim().toLowerCase() === cat);
       if (!matchesCat) return false;
 
       const matchesProv =
         !prov ||
         (main.province || '').trim().toLowerCase() === prov ||
-        g.branches.some((b) => (b.province || '').trim().toLowerCase() === prov);
+        branches.some((b) => (b?.province || '').trim().toLowerCase() === prov);
       if (!matchesProv) return false;
 
       const matchesCity =
         !city ||
         (main.city || '').trim().toLowerCase() === city ||
-        g.branches.some((b) => (b.city || '').trim().toLowerCase() === city);
+        branches.some((b) => (b?.city || '').trim().toLowerCase() === city);
       if (!matchesCity) return false;
 
       if (q) {
-        const hay = `${main.name} ${main.ownerName || ''} ${main.userId} ${main.city || ''} ${g.branches
-          .map((b) => `${b.storeName} ${b.city}`)
+        const hay = `${main.name || ''} ${main.ownerName || ''} ${main.userId || ''} ${main.city || ''} ${branches
+          .map((b) => `${b?.storeName || ''} ${b?.city || ''}`)
           .join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -1155,8 +1339,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
     );
   }
 
-  const activeCount = stores.filter((s) => s.isActive).length;
-  const totalProducts = stores.reduce((sum, s) => sum + (s.productCount || 0), 0);
+  const activeCount = safeStores.filter((s) => s.isActive).length;
+  const totalProducts = safeStores.reduce((sum, s) => sum + (s.productCount || 0), 0);
 
   const DEV_STORES_PER_PAGE = 3;
   const devStoreTotalPages = Math.max(1, Math.ceil(filteredStores.length / DEV_STORES_PER_PAGE));
@@ -1182,9 +1366,10 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
   ].filter(Boolean).length;
 
   const CATEGORIES_PER_PAGE = 6;
-  const catTotalPages = Math.max(1, Math.ceil(businessCategories.length / CATEGORIES_PER_PAGE));
+  const safeCategories = Array.isArray(businessCategories) ? businessCategories : DEFAULT_BUSINESS_CATEGORIES;
+  const catTotalPages = Math.max(1, Math.ceil(safeCategories.length / CATEGORIES_PER_PAGE));
   const safeCatPage = Math.min(categoryPage, catTotalPages);
-  const paginatedCategories = businessCategories.slice(
+  const paginatedCategories = safeCategories.slice(
     (safeCatPage - 1) * CATEGORIES_PER_PAGE,
     safeCatPage * CATEGORIES_PER_PAGE
   );
@@ -1230,6 +1415,8 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
               onClick={() => {
                 void unsubscribeCurrentPushDevice();
                 clearDevSession();
+                setDevAuthVerified(false);
+                setBillingAccessNotice(null);
                 setDevToken(null);
                 if (onLogoutDeveloper) {
                   onLogoutDeveloper();
@@ -1245,18 +1432,18 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-sky-100">
-          <div className="rounded-xl bg-[#F8FAFC] border border-sky-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-2.5 border-t border-sky-100">
+          <div className="min-w-0 rounded-xl bg-[#F8FAFC] border border-sky-100 px-2 sm:px-2.5 py-1.5 flex items-baseline justify-between gap-1">
             <span className="text-[10px] sm:text-xs font-semibold text-[#475569] truncate">{copy.kpiTotalStores}</span>
-            <span className="font-display text-sm sm:text-lg font-black text-[#1E293B] tabular-nums">{stores.length}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#1E293B] tabular-nums shrink-0">{safeStores.length}</span>
           </div>
-          <div className="rounded-xl bg-[#ECFDF5] border border-emerald-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+          <div className="min-w-0 rounded-xl bg-[#ECFDF5] border border-emerald-100 px-2 sm:px-2.5 py-1.5 flex items-baseline justify-between gap-1">
             <span className="text-[10px] sm:text-xs font-semibold text-emerald-800 truncate">{copy.kpiActiveStores}</span>
-            <span className="font-display text-sm sm:text-lg font-black text-[#059669] tabular-nums">{activeCount}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#059669] tabular-nums shrink-0">{activeCount}</span>
           </div>
-          <div className="rounded-xl bg-[#F0F9FF] border border-sky-100 px-2.5 py-1.5 flex items-baseline justify-between gap-1">
+          <div className="min-w-0 rounded-xl bg-[#F0F9FF] border border-sky-100 px-2 sm:px-2.5 py-1.5 flex items-baseline justify-between gap-1">
             <span className="text-[10px] sm:text-xs font-semibold text-[#0369A1] truncate">{copy.kpiTotalSkus}</span>
-            <span className="font-display text-sm sm:text-lg font-black text-[#0284C7] tabular-nums">{totalProducts}</span>
+            <span className="font-display text-sm sm:text-lg font-black text-[#0284C7] tabular-nums shrink-0">{totalProducts}</span>
           </div>
         </div>
       </section>
@@ -1665,6 +1852,27 @@ export const DeveloperPortalView: React.FC<DeveloperPortalViewProps> = ({
 
       {activeTab === 'tagihan' && (
         <section className="space-y-2.5">
+          {billingAccessNotice && (
+            <div
+              role="status"
+              className="rounded-2xl bg-[#FFFDF5] border border-amber-200 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-[#92400E]"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-extrabold">Status Akses Tagihan Firestore</p>
+                <p className="text-[11px] leading-relaxed font-medium break-words">
+                  {billingAccessNotice}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBillingAccessNotice(null)}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-[#92400E] text-[11px] font-bold cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+
           {/* Sub-tab switch: Rekap Tagihan vs Tarif Layanan */}
           <div className="flex items-center justify-between gap-2 rounded-2xl bg-white border border-sky-200 p-1.5 shadow-xs">
             <div className="grid grid-cols-2 gap-1.5 flex-1">

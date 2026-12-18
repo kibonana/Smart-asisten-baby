@@ -185,17 +185,17 @@ export const SupermarketQueueIllustration: React.FC<{ className?: string }> = ({
       {/* RIGHT SIDE: DULUIN PRIORITY LANE (1 SHOPPER, GREEN)     */}
       {/* ======================================================= */}
       <g>
-        {/* Green Priority Floor Path */}
-        <polygon points="528,266 544,266 648,420 622,420" fill="#10B981" opacity="0.82" />
+        {/* Light-Green Priority Floor Path */}
+        <polygon points="528,266 544,266 648,420 622,420" fill="#4ADE80" opacity="0.88" />
 
-        {/* Green Cashier Counter */}
+        {/* Light-Green Cashier Counter */}
         <g transform="translate(596, 178)">
           {/* Smiling Cashier */}
           <circle cx="88" cy="20" r="11" fill="#FDBA74" />
           <path d="M77 18 C77 8, 99 8, 99 18 Z" fill="#1E293B" />
-          <rect x="74" y="33" width="28" height="36" rx="8" fill="#0284C7" />
+          <rect x="74" y="33" width="28" height="36" rx="8" fill="#16A34A" />
           {/* Counter body */}
-          <polygon points="10,48 166,68 166,126 10,96" fill="#34D399" stroke="#059669" strokeWidth="2.5" />
+          <polygon points="10,48 166,68 166,126 10,96" fill="#4ADE80" stroke="#16A34A" strokeWidth="2.5" />
           <polygon points="10,48 166,68 186,60 30,42" fill="#ECFDF5" />
           {/* POS screen */}
           <rect x="44" y="28" width="26" height="20" rx="3" fill="#0F172A" />
@@ -204,22 +204,22 @@ export const SupermarketQueueIllustration: React.FC<{ className?: string }> = ({
           <rect x="1" y="-42" width="22" height="52" rx="6" fill="#1E293B" />
           <circle cx="12" cy="-30" r="5" fill="#7F1D1D" opacity="0.45" />
           <circle cx="12" cy="-16" r="5" fill="#78350F" opacity="0.45" />
-          <circle cx="12" cy="-2" r="5.5" fill="#22C55E" />
+          <circle cx="12" cy="-2" r="5.5" fill="#4ADE80" />
           {/* Signboard Priority Lane + Duluin */}
-          <rect x="30" y="-44" width="130" height="22" rx="7" fill="#10B981" />
+          <rect x="30" y="-44" width="130" height="22" rx="7" fill="#22C55E" />
           <text x="95" y="-29" textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="800" fontFamily="sans-serif">
             {sign.priority}
           </text>
-          <text x="95" y="-4" textAnchor="middle" fill="#065F46" fontSize="18" fontWeight="900" fontFamily="sans-serif">
+          <text x="95" y="-4" textAnchor="middle" fill="#15803D" fontSize="18" fontWeight="900" fontFamily="sans-serif">
             Duluin
           </text>
         </g>
 
-        {/* ONLY 1 Green Priority Shopper checking out quickly */}
+        {/* ONLY 1 Light-Green Priority Shopper checking out quickly */}
         <QueueShopper
           x={566}
           y={202}
-          shirt="#10B981"
+          shirt="#22C55E"
           pants="#1E293B"
           hasBag
           scale={0.95}
@@ -232,12 +232,12 @@ export const SupermarketQueueIllustration: React.FC<{ className?: string }> = ({
 export const DuluinBackdrop: React.FC = () => {
   return (
     <div
-      className="fixed inset-0 -z-10 overflow-hidden pointer-events-none select-none bg-[#F8FAFC]"
+      className="fixed inset-0 -z-10 overflow-hidden pointer-events-none select-none bg-[#F6F3EE]"
       aria-hidden="true"
     >
-      <div className="absolute inset-0 bg-gradient-to-br from-[#F8FAFC] via-[#F0F9FF]/65 to-[#ECFDF5]/65" />
-      <div className="hidden md:block absolute -top-24 -right-24 w-[380px] h-[380px] rounded-full bg-emerald-100/45 blur-3xl" />
-      <div className="hidden md:block absolute -bottom-24 -left-24 w-[380px] h-[380px] rounded-full bg-rose-100/35 blur-3xl" />
+      <div className="absolute inset-0 bg-gradient-to-br from-[#F6F3EE] via-[#EFECE6]/75 to-[#F6F3EE]" />
+      <div className="hidden md:block absolute -top-24 -right-24 w-[380px] h-[380px] rounded-full bg-[#9E1B24]/[0.04] blur-3xl" />
+      <div className="hidden md:block absolute -bottom-24 -left-24 w-[380px] h-[380px] rounded-full bg-[#E5DFD6]/55 blur-3xl" />
     </div>
   );
 };

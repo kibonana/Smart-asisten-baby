@@ -1079,42 +1079,50 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
 
-    let unsubOrders: () => void = () => {};
-    let unsubProducts: () => void = () => {};
-    let unsubCategories: () => void = () => {};
-    let unsubReviews: () => void = () => {};
-    let unsubActivity: () => void = () => {};
-    let unsubMultiOrders: (() => void) | null = null;
-    let unsubSettlement: (() => void) | null = null;
-    const unsubFee = dataRepository.subscribeServiceFeeConfig((cfg) => {
-      setFeeConfig(cfg);
-      setBillingSyncNonce((n) => n + 1);
-    });
+    const unsubs: Array<() => void> = [];
+    const safePush = (fn: (() => void) | null | undefined) => {
+      if (typeof fn === 'function') unsubs.push(fn);
+    };
+
+    try {
+      safePush(
+        dataRepository.subscribeServiceFeeConfig((cfg) => {
+          if (!cfg) return;
+          setFeeConfig(cfg);
+          setBillingSyncNonce((n) => n + 1);
+        })
+      );
+    } catch {
+      // Safe fallback
+    }
 
     if (isFirebaseConfigured) {
       const bump = () => setSyncNonce((n) => n + 1);
       const bumpBilling = () => setBillingSyncNonce((n) => n + 1);
-      unsubOrders = subscribeStoreOrdersInFirestore(storeId, bump);
-      unsubProducts = subscribeStoreProductsInFirestore(storeId, bump);
-      unsubCategories = subscribeStoreCategoriesInFirestore(storeId, (cats) => {
-        setStoreCategories(cats);
-      });
-      unsubReviews = subscribeStoreReviewsInFirestore(storeId, bump);
-      unsubActivity = subscribeStoreActivityInFirestore(storeId, bump);
-      unsubMultiOrders = subscribeMultipleStoreOrdersInFirestore(ownedStoreIds, bumpBilling);
-      unsubSettlement = subscribeBillingSettlementInFirestore(rootStoreId, bumpBilling);
+      try { safePush(subscribeStoreOrdersInFirestore(storeId, bump)); } catch { /* safe */ }
+      try { safePush(subscribeStoreProductsInFirestore(storeId, bump)); } catch { /* safe */ }
+      try {
+        safePush(
+          subscribeStoreCategoriesInFirestore(storeId, (cats) => {
+            setStoreCategories(Array.isArray(cats) ? cats : []);
+          })
+        );
+      } catch { /* safe */ }
+      try { safePush(subscribeStoreReviewsInFirestore(storeId, bump)); } catch { /* safe */ }
+      try { safePush(subscribeStoreActivityInFirestore(storeId, bump)); } catch { /* safe */ }
+      try { safePush(subscribeMultipleStoreOrdersInFirestore(ownedStoreIds, bumpBilling)); } catch { /* safe */ }
+      try { safePush(subscribeBillingSettlementInFirestore(rootStoreId, bumpBilling)); } catch { /* safe */ }
     }
 
     return () => {
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onSync);
-      unsubOrders();
-      unsubProducts();
-      unsubCategories();
-      unsubReviews();
-      unsubActivity();
-      unsubMultiOrders?.();
-      unsubSettlement?.();
-      unsubFee?.();
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // Ignore double-unsubscribe errors
+        }
+      }
     };
   }, [storeId, rootStoreId, ownedStoreIds]);
 

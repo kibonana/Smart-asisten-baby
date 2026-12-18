@@ -5,10 +5,13 @@
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --duluin-text: #0F172A;
-    --duluin-muted: #475569;
-    --duluin-sky: #E0F2FE;
-    --duluin-mint: #F0FDF4;
+    --duluin-text: #1C1917;
+    --duluin-muted: #57534E;
+    --duluin-surface: #F6F3EE;
+    --duluin-card: #FCFBF9;
+    --duluin-border: #E5DFD6;
+    --duluin-accent: #9E1B24;
+    --duluin-accent-dark: #7F151C;
   }
 
   html,
@@ -39,7 +42,7 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2.5px solid #0284C7;
+  outline: 2.5px solid #9E1B24;
   outline-offset: 2px;
 }
 

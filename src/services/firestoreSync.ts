@@ -2319,6 +2319,95 @@ export async function updateProductInventoryInFirestore(
   }
 }
 
+export interface StockAdjustmentItemInput {
+  productId: number;
+  quantity: number;
+  prepStatus?: string;
+}
+
+export async function adjustProductsStockInFirestore(
+  storeId: number,
+  items: StockAdjustmentItemInput[],
+  direction: 'decrement' | 'restore',
+  fallbackStore?: StorePublicInfo | null
+): Promise<ProductRecord[]> {
+  if (!checkFirestoreWritable(storeId) || !Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+  const sid = assertValidStoreId(storeId);
+  const qtyByProductId = new Map<number, number>();
+  for (const item of items) {
+    if (item.prepStatus === 'empty') continue;
+    const pid = Number(item.productId);
+    const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+    if (!Number.isInteger(pid) || pid <= 0 || qty <= 0) continue;
+    qtyByProductId.set(pid, (qtyByProductId.get(pid) || 0) + qty);
+  }
+  if (qtyByProductId.size === 0) return [];
+
+  const path = `stores/${sid}/products`;
+  try {
+    await ensureStoreDocInFirestore(fallbackStore);
+    const productIds = Array.from(qtyByProductId.keys());
+    const nowIso = new Date().toISOString();
+
+    const updatedProducts = await runTransaction(db, async (tx) => {
+      // Firestore transactions require all reads before any writes.
+      const snapshots: Array<{
+        pid: number;
+        qty: number;
+        ref: ReturnType<typeof doc>;
+        snap: Awaited<ReturnType<typeof tx.get>>;
+      }> = [];
+
+      for (const pid of productIds) {
+        const ref = doc(db, 'stores', String(sid), 'products', String(pid));
+        const snap = await tx.get(ref);
+        snapshots.push({
+          pid,
+          qty: qtyByProductId.get(pid) || 0,
+          ref,
+          snap,
+        });
+      }
+
+      const results: ProductRecord[] = [];
+      for (const entry of snapshots) {
+        if (!entry.snap.exists()) continue;
+        const data = entry.snap.data() as Record<string, unknown>;
+        const currentStock = Math.min(
+          1_000_000,
+          Math.max(0, Math.round(Number(data.stockQty) || 0))
+        );
+        const nextStock =
+          direction === 'decrement'
+            ? Math.max(0, currentStock - entry.qty)
+            : Math.min(1_000_000, currentStock + entry.qty);
+
+        tx.update(entry.ref, {
+          stockQty: nextStock,
+          updatedAt: nowIso,
+        });
+
+        results.push(
+          deserializeProductFromFirestore(sid, {
+            ...data,
+            stockQty: nextStock,
+            updatedAt: nowIso,
+          })
+        );
+      }
+
+      return results;
+    });
+
+    return updatedProducts;
+  } catch (error) {
+    handleOrFallback(error, OperationType.UPDATE, path);
+    return [];
+  }
+}
+
 export async function deleteProductInFirestore(
   storeId: number,
   productId: number
@@ -2472,8 +2561,10 @@ export async function createOrderInFirestore(
   storeId: number,
   order: SalesOrderRecord,
   fallbackStore?: StorePublicInfo | null
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId)) return;
+): Promise<{ created: boolean; alreadyExisted: boolean }> {
+  if (!checkFirestoreWritable(storeId)) {
+    return { created: false, alreadyExisted: false };
+  }
   const sid = assertValidStoreId(storeId);
   const payload = serializeOrderForFirestore(sid, order);
   const receiptId = String(payload.receiptNumber);
@@ -2484,9 +2575,12 @@ export async function createOrderInFirestore(
     const existing = await getDoc(ref);
     if (!existing.exists()) {
       await setDoc(ref, payload);
+      return { created: true, alreadyExisted: false };
     }
+    return { created: false, alreadyExisted: true };
   } catch (error) {
     handleOrFallback(error, OperationType.CREATE, path);
+    return { created: false, alreadyExisted: false };
   }
 }
 
@@ -2819,18 +2913,35 @@ export async function cancelOrderInFirestore(
   storeId: number,
   receiptNumber: string,
   reason = 'Dibatalkan oleh konsumen dalam batas waktu 2 menit'
-): Promise<void> {
-  if (!checkFirestoreWritable(storeId)) return;
+): Promise<{
+  cancelled: boolean;
+  alreadyCancelled: boolean;
+  notFound: boolean;
+  order?: SalesOrderRecord;
+}> {
+  if (!checkFirestoreWritable(storeId)) {
+    return { cancelled: false, alreadyCancelled: false, notFound: true };
+  }
   const sid = assertValidStoreId(storeId);
   const receiptId = sanitizeId(receiptNumber, 'DLN').slice(0, 64);
   const path = `stores/${sid}/orders/${receiptId}`;
   try {
     const ref = doc(db, 'stores', String(sid), 'orders', receiptId);
     const snap = await getDoc(ref);
-    if (!snap.exists()) return;
+    if (!snap.exists()) {
+      return { cancelled: false, alreadyCancelled: false, notFound: true };
+    }
     const data = snap.data() as Record<string, unknown>;
     const status = normalizeOrderStatusClient(data.status);
-    if (status === 'cancelled') return;
+    const existingOrder = deserializeOrderFromFirestore(sid, data);
+    if (status === 'cancelled') {
+      return {
+        cancelled: false,
+        alreadyCancelled: true,
+        notFound: false,
+        order: existingOrder,
+      };
+    }
     if (status === 'ready_for_pickup' || status === 'printed') {
       throw new Error('Orderan sudah siap diambil / diproses kasir dan tidak dapat dibatalkan.');
     }
@@ -2839,15 +2950,28 @@ export async function cancelOrderInFirestore(
       throw new Error('Batas waktu pembatalan (2 menit) telah berakhir.');
     }
     const now = new Date().toISOString();
+    const cleanReason = clampString(reason, 240);
     await updateDoc(ref, {
       status: 'cancelled',
       cancelledAt: now,
-      cancelReason: clampString(reason, 240),
+      cancelReason: cleanReason,
       updatedAt: now,
     });
+    return {
+      cancelled: true,
+      alreadyCancelled: false,
+      notFound: false,
+      order: {
+        ...existingOrder,
+        status: 'cancelled',
+        cancelledAt: now,
+        cancelReason: cleanReason,
+      },
+    };
   } catch (error) {
     handleOrFallback(error, OperationType.UPDATE, path);
     if (error instanceof Error) throw error;
+    return { cancelled: false, alreadyCancelled: false, notFound: false };
   }
 }
 
@@ -3799,32 +3923,48 @@ export async function fetchServiceFeeConfigFromFirestore(): Promise<ServiceFeeCo
 }
 
 export function subscribeServiceFeeConfigInFirestore(
-  onUpdate: (config: ServiceFeeConfig) => void
+  onUpdate: (config: ServiceFeeConfig) => void,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured) return null;
   const path = 'app_config/service_fee_config';
-  return onSnapshot(
-    doc(db, 'app_config', 'service_fee_config'),
-    (snap) => {
-      if (!snap.exists()) {
-        onUpdate(normalizeServiceFeeConfig());
-        return;
+  try {
+    return onSnapshot(
+      doc(db, 'app_config', 'service_fee_config'),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(normalizeServiceFeeConfig());
+          return;
+        }
+        const raw = (snap.data() || {}) as Record<string, unknown>;
+        onUpdate(
+          normalizeServiceFeeConfig({
+            totalFee: Number(raw.totalFee),
+            developerShare: Number(raw.developerShare),
+            storeShare: Number(raw.storeShare),
+            maxLateDays: Number(raw.maxLateDays),
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+          })
+        );
+      },
+      (error) => {
+        logListenerError(error, OperationType.GET, path);
+        try {
+          onError?.(error, isFirestorePermissionError(error));
+        } catch {
+          // Never throw inside listener error callback
+        }
       }
-      const raw = snap.data() as Record<string, unknown>;
-      onUpdate(
-        normalizeServiceFeeConfig({
-          totalFee: Number(raw.totalFee),
-          developerShare: Number(raw.developerShare),
-          storeShare: Number(raw.storeShare),
-          maxLateDays: Number(raw.maxLateDays),
-          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
-        })
-      );
-    },
-    (error) => {
-      handleOrFallback(error, OperationType.GET, path);
+    );
+  } catch (error) {
+    logListenerError(error, OperationType.GET, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
     }
-  );
+    return null;
+  }
 }
 
 export async function upsertServiceFeeConfigInFirestore(
@@ -3842,7 +3982,7 @@ export async function upsertServiceFeeConfigInFirestore(
     await setDoc(doc(db, 'app_config', 'service_fee_config'), normalized);
     return normalized;
   } catch (error) {
-    handleOrFallback(error, OperationType.WRITE, path);
+    logListenerError(error, OperationType.WRITE, path);
     throw error;
   }
 }
@@ -3871,7 +4011,8 @@ function deserializeBillingSettlement(
 }
 
 export async function fetchBillingSettlementFromFirestore(
-  rootStoreId: number
+  rootStoreId: number,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Promise<BillingSettlementRecord | null> {
   if (!isFirebaseConfigured) return null;
   const rid = assertValidStoreId(rootStoreId);
@@ -3880,73 +4021,118 @@ export async function fetchBillingSettlementFromFirestore(
   try {
     const snap = await getDoc(doc(db, 'billing_settlements', id));
     if (!snap.exists()) return null;
-    return deserializeBillingSettlement(id, snap.data() as Record<string, unknown>);
+    return deserializeBillingSettlement(id, (snap.data() || {}) as Record<string, unknown>);
   } catch (error) {
-    handleOrFallback(error, OperationType.GET, path);
+    logListenerError(error, OperationType.GET, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
+    }
     return null;
   }
 }
 
-export async function listAllBillingSettlementsFromFirestore(): Promise<BillingSettlementRecord[]> {
+export async function listAllBillingSettlementsFromFirestore(
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
+): Promise<BillingSettlementRecord[]> {
   if (!isFirebaseConfigured) return [];
   const path = 'billing_settlements';
   try {
     const q = query(collection(db, 'billing_settlements'), where('rootStoreId', '>', 0));
     const snap = await getDocs(q);
     return snap.docs.map((d) =>
-      deserializeBillingSettlement(d.id, d.data() as Record<string, unknown>)
+      deserializeBillingSettlement(d.id, (d.data() || {}) as Record<string, unknown>)
     );
   } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
+    logListenerError(error, OperationType.LIST, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
+    }
     return [];
   }
 }
 
 export function subscribeBillingSettlementInFirestore(
   rootStoreId: number,
-  onUpdate: (settlement: BillingSettlementRecord | null) => void
+  onUpdate: (settlement: BillingSettlementRecord | null) => void,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured) return null;
   const rid = assertValidStoreId(rootStoreId);
   const id = `root_${rid}`;
   const path = `billing_settlements/${id}`;
-  return onSnapshot(
-    doc(db, 'billing_settlements', id),
-    (snap) => {
-      if (!snap.exists()) {
-        onUpdate(null);
-        return;
+  try {
+    return onSnapshot(
+      doc(db, 'billing_settlements', id),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        onUpdate(deserializeBillingSettlement(id, (snap.data() || {}) as Record<string, unknown>));
+      },
+      (error) => {
+        logListenerError(error, OperationType.GET, path);
+        try {
+          onError?.(error, isFirestorePermissionError(error));
+        } catch {
+          // Never throw inside listener error callback
+        }
       }
-      onUpdate(deserializeBillingSettlement(id, snap.data() as Record<string, unknown>));
-    },
-    (error) => {
-      handleOrFallback(error, OperationType.GET, path);
+    );
+  } catch (error) {
+    logListenerError(error, OperationType.GET, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
     }
-  );
+    return null;
+  }
 }
 
 export function subscribeAllBillingSettlementsInFirestore(
-  onUpdate: (settlements: BillingSettlementRecord[]) => void
+  onUpdate: (settlements: BillingSettlementRecord[]) => void,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured) return null;
   const path = 'billing_settlements';
-  const q = query(collection(db, 'billing_settlements'), where('rootStoreId', '>', 0));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs.map((d) =>
-        deserializeBillingSettlement(d.id, d.data() as Record<string, unknown>)
-      );
-      onUpdate(list);
-    },
-    (error) => {
-      handleOrFallback(error, OperationType.LIST, path);
+  try {
+    const q = query(collection(db, 'billing_settlements'), where('rootStoreId', '>', 0));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) =>
+          deserializeBillingSettlement(d.id, (d.data() || {}) as Record<string, unknown>)
+        );
+        onUpdate(list);
+      },
+      (error) => {
+        logListenerError(error, OperationType.LIST, path);
+        try {
+          onError?.(error, isFirestorePermissionError(error));
+        } catch {
+          // Never throw inside listener error callback
+        }
+      }
+    );
+  } catch (error) {
+    logListenerError(error, OperationType.LIST, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
     }
-  );
+    return null;
+  }
 }
 
 export async function upsertBillingSettlementInFirestore(
-  record: BillingSettlementRecord
+  record: BillingSettlementRecord,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Promise<BillingSettlementRecord> {
   if (!isFirebaseConfigured) return record;
   const rid = assertValidStoreId(record.rootStoreId);
@@ -3975,14 +4161,20 @@ export async function upsertBillingSettlementInFirestore(
     await setDoc(doc(db, 'billing_settlements', id), payload);
     return payload;
   } catch (error) {
-    handleOrFallback(error, OperationType.WRITE, path);
+    logListenerError(error, OperationType.WRITE, path);
+    try {
+      onError?.(error, isFirestorePermissionError(error));
+    } catch {
+      // ignore
+    }
     return payload;
   }
 }
 
 export function subscribeMultipleStoreOrdersInFirestore(
   storeIds: number[],
-  onUpdate: (ordersByStore: Record<number, SalesOrderRecord[]>) => void
+  onUpdate: (ordersByStore: Record<number, SalesOrderRecord[]>) => void,
+  onError?: (error: unknown, isPermissionDenied: boolean) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured) return null;
   const uniqueIds = Array.from(
@@ -3995,22 +4187,36 @@ export function subscribeMultipleStoreOrdersInFirestore(
 
   for (const sid of uniqueIds) {
     const path = `stores/${sid}/orders`;
-    const q = query(collection(db, 'stores', String(sid), 'orders'), where('store_id', '==', sid));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const orders = snap.docs
-          .map((d) => deserializeOrderFromFirestore(sid, d.data() as Record<string, unknown>))
-          .filter((o) => Boolean(o.receiptNumber))
-          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-        currentMap[sid] = orders;
-        onUpdate({ ...currentMap });
-      },
-      (error) => {
-        handleOrFallback(error, OperationType.LIST, path);
+    try {
+      const q = query(collection(db, 'stores', String(sid), 'orders'), where('store_id', '==', sid));
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const orders = snap.docs
+            .map((d) => deserializeOrderFromFirestore(sid, (d.data() || {}) as Record<string, unknown>))
+            .filter((o) => Boolean(o.receiptNumber))
+            .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+          currentMap[sid] = orders;
+          onUpdate({ ...currentMap });
+        },
+        (error) => {
+          logListenerError(error, OperationType.LIST, path);
+          try {
+            onError?.(error, isFirestorePermissionError(error));
+          } catch {
+            // Never throw inside listener error callback
+          }
+        }
+      );
+      unsubs.push(unsub);
+    } catch (error) {
+      logListenerError(error, OperationType.LIST, path);
+      try {
+        onError?.(error, isFirestorePermissionError(error));
+      } catch {
+        // ignore
       }
-    );
-    unsubs.push(unsub);
+    }
   }
 
   return () => {
@@ -4060,7 +4266,7 @@ export async function upsertDeviceTokenInFirestore(
   try {
     await setDoc(doc(db, 'device_tokens', cleanId), payload);
   } catch (error) {
-    handleOrFallback(error, OperationType.WRITE, path);
+    logListenerError(error, OperationType.WRITE, path);
   }
 }
 
@@ -4071,7 +4277,7 @@ export async function deleteDeviceTokenInFirestore(tokenId: string): Promise<voi
   try {
     await deleteDoc(doc(db, 'device_tokens', cleanId));
   } catch (error) {
-    handleOrFallback(error, OperationType.DELETE, path);
+    logListenerError(error, OperationType.DELETE, path);
   }
 }
 
@@ -4092,8 +4298,9 @@ export async function listDeviceTokensInFirestore(params: {
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as DeviceTokenRecord);
   } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
+    logListenerError(error, OperationType.LIST, path);
     return [];
   }
 }
+
 

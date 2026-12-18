@@ -5,17 +5,23 @@ import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary.tsx';
 import { I18nProvider } from './i18n/I18nContext.tsx';
 import './index.css';
 
-const isEmbeddedIframe = (() => {
+const isPreviewSandboxHost = (() => {
   if (typeof window === 'undefined') return false;
   try {
-    return window.self !== window.top;
+    const host = (window.location?.hostname || '').toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.includes('.run.app') ||
+      host.includes('usercontent.goog')
+    );
   } catch {
     return true;
   }
 })();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  if (import.meta.env.DEV || isEmbeddedIframe) {
+  if (import.meta.env.DEV || isPreviewSandboxHost) {
     try {
       void navigator.serviceWorker
         .getRegistrations()

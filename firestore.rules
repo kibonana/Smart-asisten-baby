@@ -967,7 +967,7 @@ service cloud.firestore {
     // --- BILLING SETTLEMENTS (/billing_settlements/{settlementId}) ---
     match /billing_settlements/{settlementId} {
       allow get: if isValidId(settlementId);
-      allow list: if resource.data.rootStoreId is int && resource.data.rootStoreId > 0;
+      allow list: if resource.data.rootStoreId > 0;
       allow create: if isValidId(settlementId) && isValidBillingSettlement(incoming(), settlementId);
       allow update: if isValidId(settlementId)
         && isValidBillingSettlement(incoming(), settlementId)

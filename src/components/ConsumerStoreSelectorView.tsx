@@ -844,37 +844,37 @@ function getCategoryTileVisual(name: string) {
   const lower = name.toLowerCase();
   if (lower.includes('supermarket')) {
     return {
-      bg: 'bg-emerald-50 border-emerald-200',
-      icon: <ShoppingBasket className="w-6 h-6 text-emerald-600" />,
+      bg: 'bg-emerald-50/85 border-emerald-200/75',
+      icon: <ShoppingBasket className="w-5 h-5 text-emerald-700" strokeWidth={2} />,
     };
   }
   if (lower.includes('minimarket') || lower.includes('swalayan')) {
     return {
-      bg: 'bg-rose-50 border-rose-200',
-      icon: <Store className="w-6 h-6 text-rose-600" />,
+      bg: 'bg-[#F9ECEC] border-[#E7C8CA]',
+      icon: <Store className="w-5 h-5 text-[#9E1B24]" strokeWidth={2} />,
     };
   }
   if (lower.includes('apotek') || lower.includes('obat') || lower.includes('kesehatan')) {
     return {
-      bg: 'bg-sky-50 border-sky-200',
-      icon: <HeartPulse className="w-6 h-6 text-sky-600" />,
+      bg: 'bg-sky-50/85 border-sky-200/75',
+      icon: <HeartPulse className="w-5 h-5 text-sky-700" strokeWidth={2} />,
     };
   }
   if (lower.includes('makan') || lower.includes('kuliner') || lower.includes('sayur') || lower.includes('buah')) {
     return {
-      bg: 'bg-amber-50 border-amber-200',
-      icon: <Utensils className="w-6 h-6 text-amber-600" />,
+      bg: 'bg-amber-50/85 border-amber-200/75',
+      icon: <Utensils className="w-5 h-5 text-amber-700" strokeWidth={2} />,
     };
   }
   if (lower.includes('kosmetik') || lower.includes('kecantikan')) {
     return {
-      bg: 'bg-violet-50 border-violet-200',
-      icon: <Sparkles className="w-6 h-6 text-violet-600" />,
+      bg: 'bg-violet-50/85 border-violet-200/75',
+      icon: <Sparkles className="w-5 h-5 text-violet-700" strokeWidth={2} />,
     };
   }
   return {
-    bg: 'bg-orange-50 border-orange-200',
-    icon: <Package className="w-6 h-6 text-orange-600" />,
+    bg: 'bg-orange-50/85 border-orange-200/75',
+    icon: <Package className="w-5 h-5 text-orange-700" strokeWidth={2} />,
   };
 }
 
@@ -885,16 +885,16 @@ const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald'; isClosed?: boo
   <div
     className={`w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border shrink-0 flex items-center justify-center relative transition-all ${
       isClosed
-        ? 'grayscale opacity-80 bg-slate-100 border-slate-300'
+        ? 'grayscale opacity-80 bg-stone-100 border-stone-300'
         : accent === 'emerald'
-          ? 'bg-gradient-to-br from-[#ECFDF5] via-[#D1FAE5] to-[#E0F2FE] border-emerald-200'
-          : 'bg-gradient-to-br from-[#F0F9FF] via-[#E0F2FE] to-[#FEF9C3]/70 border-sky-200'
+          ? 'bg-gradient-to-br from-[#F9ECEC] via-[#F6F3EE] to-[#EFECE6] border-[#E5DFD6]'
+          : 'bg-gradient-to-br from-[#F6F3EE] via-[#EFECE6] to-[#F9ECEC] border-[#E5DFD6]'
     }`}
     aria-hidden="true"
   >
     <svg viewBox="0 0 80 80" fill="none" className="w-full h-full">
       <rect x="8" y="18" width="18" height="44" rx="3" fill="#CBD5E1" fillOpacity="0.65" />
-      <rect x="11" y="23" width="12" height="5" rx="1.5" fill="#F87171" fillOpacity="0.85" />
+      <rect x="11" y="23" width="12" height="5" rx="1.5" fill="#C94B53" fillOpacity="0.85" />
       <rect x="11" y="33" width="12" height="5" rx="1.5" fill="#38BDF8" fillOpacity="0.85" />
       <rect x="11" y="43" width="12" height="5" rx="1.5" fill="#34D399" fillOpacity="0.85" />
 
@@ -903,9 +903,9 @@ const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald'; isClosed?: boo
       <rect x="57" y="33" width="12" height="5" rx="1.5" fill="#60A5FA" fillOpacity="0.85" />
       <rect x="57" y="43" width="12" height="5" rx="1.5" fill="#A78BFA" fillOpacity="0.8" />
 
-      <path d="M26 62L33 34H47L54 62H26Z" fill="#FFFFFF" fillOpacity="0.85" />
-      <path d="M35 62L38 40H42L45 62H35Z" fill="#10B981" fillOpacity="0.35" />
-      <rect x="31" y="12" width="18" height="14" rx="4" fill="#DC2626" />
+      <path d="M26 62L33 34H47L54 62H26Z" fill="#FFFFFF" fillOpacity="0.88" />
+      <path d="M35 62L38 40H42L45 62H35Z" fill="#9E1B24" fillOpacity="0.22" />
+      <rect x="31" y="12" width="18" height="14" rx="4" fill="#9E1B24" />
       <path
         d="M36 22c3.5 1 6.5-.8 8-3.8l1.2.6.3-3-3 1 1 .6c-1.3 2.5-4 4-7.5 4.6Z"
         fill="#FACC15"
@@ -914,70 +914,18 @@ const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald'; isClosed?: boo
   </div>
 );
 
-const HeroPriorityCashierGraphic: React.FC<{ signLabel: string }> = ({ signLabel }) => (
-  <svg
-    viewBox="0 0 180 120"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className="w-36 sm:w-44 h-auto shrink-0 select-none"
-    aria-hidden="true"
-  >
-    <rect x="12" y="14" width="156" height="94" rx="14" fill="#FFFFFF" fillOpacity="0.6" />
-    <rect x="134" y="24" width="30" height="62" rx="4" fill="#E2E8F0" />
-    <rect x="138" y="31" width="22" height="6" rx="2" fill="#FDBA74" />
-    <rect x="138" y="43" width="22" height="6" rx="2" fill="#86EFAC" />
-    <rect x="138" y="55" width="22" height="6" rx="2" fill="#93C5FD" />
-
-    <rect x="74" y="10" width="84" height="24" rx="6" fill="#059669" />
-    <text
-      x="116"
-      y="20"
-      textAnchor="middle"
-      fill="#FFFFFF"
-      fontSize="6.5"
-      fontWeight="800"
-      fontFamily="Plus Jakarta Sans, sans-serif"
-    >
-      {signLabel}
-    </text>
-    <text
-      x="116"
-      y="29"
-      textAnchor="middle"
-      fill="#D1FAE5"
-      fontSize="7"
-      fontWeight="800"
-      fontFamily="Plus Jakarta Sans, sans-serif"
-    >
-      Duluin
-    </text>
-
-    <rect x="82" y="42" width="12" height="26" rx="4" fill="#1E293B" />
-    <circle cx="88" cy="48" r="2.5" fill="#475569" />
-    <circle cx="88" cy="55" r="2.5" fill="#475569" />
-    <circle cx="88" cy="62" r="2.8" fill="#22C55E" />
-
-    <circle cx="116" cy="55" r="8" fill="#FDE68A" />
-    <path d="M104 75c0-6 5-10 12-10s12 4 12 10v4h-24v-4Z" fill="#0284C7" />
-    <rect x="92" y="75" width="52" height="24" rx="5" fill="#10B981" />
-    <rect x="98" y="68" width="12" height="8" rx="1.5" fill="#334155" />
-
-    <circle cx="44" cy="46" r="10" fill="#FED7AA" />
-    <path d="M35 42c2-6 14-7 17 0 0-5-4-9-9-9-4 0-8 4-8 9Z" fill="#1E293B" />
-    <path d="M29 73c0-9 6-15 15-15s15 6 15 15v32H29V73Z" fill="#EF4444" />
-    <rect x="44" y="70" width="22" height="22" rx="4" fill="#D97706" />
-    <path d="M50 70v-4a5 5 0 0 1 10 0v4" stroke="#92400E" strokeWidth="2" strokeLinecap="round" />
-
-    <circle cx="67" cy="48" r="7.5" fill="#16A34A" stroke="#FFFFFF" strokeWidth="2" />
-    <path
-      d="M63.5 48l2.5 2.5 4.5-4.5"
-      stroke="#FFFFFF"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
+const CONSUMER_HOME_BANNERS: ReadonlyArray<{ src: string; alt: string; label: string }> = [
+  {
+    src: '/assets/aistudio/1797584994993_bdb3f68b.jpg',
+    alt: 'Alur Cara Kerja Aplikasi Duluin: Pesan Dulu, Ambil Tanpa Antre!',
+    label: 'Alur Cara Kerja Duluin',
+  },
+  {
+    src: '/assets/aistudio/1797584851526_eb186685.jpg',
+    alt: 'Hemat Waktu Belanja dengan Duluin: Kondisi Sebelumnya vs Dengan Duluin',
+    label: 'Hemat Waktu Belanja',
+  },
+];
 
 export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps> = ({
   consumer,
@@ -1005,6 +953,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   const [searchFilter, setSearchFilter] = useState('');
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [previewBannerIdx, setPreviewBannerIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (focusReceiptNumber) {
@@ -1311,20 +1260,20 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   );
 
   return (
-    <div className="min-h-[100dvh] flex flex-col">
-      <main className="w-full max-w-4xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-4 pb-20 space-y-2.5 sm:space-y-3.5 overflow-x-clip">
-        {/* 1. CLEAN COMPACT MOBILE-FIRST HEADER BAR */}
-        <header className="bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200/90 px-3 py-2 sm:px-4 sm:py-2.5 shadow-xs space-y-2">
+    <div className="min-h-[100dvh] flex flex-col bg-[#F6F3EE] overflow-x-clip">
+      {/* 1. MUTED BURGUNDY/CRIMSON HEADER ENDING CLEANLY RIGHT BELOW THE SEARCH BAR */}
+      <header className="relative z-20 w-full bg-gradient-to-br from-[#9E1B24] via-[#8F1820] to-[#7F151C] text-white rounded-b-3xl overflow-hidden shadow-[0_8px_24px_rgba(127,21,28,0.18)]">
+        <div className="w-full max-w-4xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-3.5 pb-3.5 sm:pb-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-8 h-8 rounded-full bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
-                <MapPin className="w-4 h-4" />
+              <span className="w-8 h-8 rounded-xl bg-white/14 border border-white/25 text-white flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" strokeWidth={2} />
               </span>
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold text-slate-500 leading-tight">
+                <p className="text-[10px] font-bold text-white/80 leading-tight">
                   {copy.headerLocLabel}
                 </p>
-                <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] leading-snug truncate">
+                <p className="font-display text-xs sm:text-sm font-extrabold text-white leading-snug truncate">
                   {locationSubtitle}
                 </p>
               </div>
@@ -1336,26 +1285,26 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 type="button"
                 onClick={() => setAccountModalOpen(true)}
                 aria-label={copy.accountProfileAria}
-                className="w-8 h-8 rounded-full bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-white/14 hover:bg-white/22 border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
               >
-                <User className="w-3.5 h-3.5" />
+                <User className="w-3.5 h-3.5" strokeWidth={2} />
               </button>
               <button
                 type="button"
                 onClick={onLogout}
                 title={copy.logoutTitle}
                 aria-label={copy.logoutTitle}
-                className="w-8 h-8 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-white/14 hover:bg-white/22 border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5" strokeWidth={2} />
               </button>
             </div>
           </div>
 
-          {/* Search Input + Filter Sheet Button */}
+          {/* Warm Off-White Search Input + Filter Button */}
           <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[#9E1B24] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={2} />
               <input
                 type="text"
                 value={searchFilter}
@@ -1366,16 +1315,16 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   if (val.trim()) setActiveSection('stores');
                 }}
                 placeholder={copy.searchPlaceholder}
-                className="w-full min-h-[38px] pl-9 pr-8 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-sky-400 focus:bg-white focus:outline-none"
+                className="w-full min-h-[40px] pl-9 pr-8 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs sm:text-sm text-[#1C1917] placeholder:text-[#78716C] shadow-[0_4px_14px_rgba(28,25,23,0.12)] focus:outline-none focus:ring-2 focus:ring-white/45"
               />
               {searchFilter && (
                 <button
                   type="button"
                   onClick={() => setSearchFilter('')}
                   aria-label={copy.clearSearchAria}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -1384,52 +1333,72 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               type="button"
               onClick={() => setFilterDrawerOpen(true)}
               aria-label={copy.filterBtnAria}
-              className={`relative min-h-[38px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 transition-colors ${
+              className={`relative min-h-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 transition-colors shadow-[0_4px_14px_rgba(28,25,23,0.12)] ${
                 filterDrawerOpen || activeFilterCount > 0
-                  ? 'bg-[#E0F2FE] border-sky-300 text-[#0369A1]'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  ? 'bg-[#F9ECEC] border-[#D9A7AB] text-[#7F151C]'
+                  : 'bg-[#FCFBF9] border-[#E5DFD6] text-[#7F151C] hover:bg-white'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
               <span className="hidden sm:inline">{copy.filterLabel}</span>
               {activeFilterCount > 0 && (
-                <span className="w-4 h-4 rounded-full bg-[#0284C7] text-white text-[10px] font-black flex items-center justify-center">
+                <span className="w-4 h-4 rounded-full bg-[#9E1B24] text-white text-[10px] font-black flex items-center justify-center">
                   {activeFilterCount}
                 </span>
               )}
             </button>
           </div>
-        </header>
+        </div>
+      </header>
 
+      {/* Clean positive top padding — NEVER overlaps or clips headings or store cards below */}
+      <main className="relative z-10 w-full max-w-4xl mx-auto px-3 sm:px-6 pt-3.5 sm:pt-4 pb-20 space-y-2.5 sm:space-y-3 overflow-x-clip">
         <NotificationPermissionBanner
           role="consumer"
           phone={consumer.phone}
           compact
         />
 
-        {/* TAB 1: BERANDA (Compact Hero + Category Grid + Quick Store CTA — fits 1 viewport) */}
+        {/* TAB 1: BERANDA (Floating 3:2 Banner + Soft-Square Category Grid + Quick Store CTA) */}
         {activeSection === 'home' && (
-          <div className="space-y-2.5 sm:space-y-3.5">
-            <section className="rounded-2xl bg-gradient-to-r from-[#FFF8E7] via-[#FEF9EE] to-[#ECFDF5] border border-amber-200/80 p-3 sm:p-4 shadow-xs flex items-center justify-between gap-2.5">
-              <div className="min-w-0 space-y-1">
-                <div className="inline-flex items-center gap-1.5">
-                  <DuluinLogoMark className="w-5 h-5 shrink-0" />
-                  <span className="font-display text-xs sm:text-sm font-black text-[#DC2626] tracking-tight">
-                    Duluin
-                  </span>
+          <div className="space-y-2.5 sm:space-y-3">
+            <section className="rounded-2xl bg-[#FCFBF9] border border-[#E5DFD6] p-2.5 sm:p-3.5 shadow-[0_8px_22px_rgba(28,25,23,0.05)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <DuluinLogoMark className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <h1 className="font-display text-xs sm:text-base font-black text-[#1C1917] leading-tight truncate">
+                    {copy.heroTitle}
+                  </h1>
                 </div>
-                <h1 className="font-display text-base sm:text-lg font-black text-[#1E293B] leading-tight">
-                  {copy.heroTitle}
-                </h1>
-                <p className="text-[11px] sm:text-xs text-[#475569] leading-snug max-w-md">
-                  {copy.heroDesc}
-                </p>
+                <span className="text-[10px] sm:text-xs font-semibold text-[#9E1B24] shrink-0">
+                  Ketuk gambar
+                </span>
               </div>
-              <HeroPriorityCashierGraphic signLabel={copy.svgPrioritySign} />
+
+              <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                {CONSUMER_HOME_BANNERS.map((banner, idx) => (
+                  <button
+                    key={banner.src}
+                    type="button"
+                    onClick={() => setPreviewBannerIdx(idx)}
+                    aria-label={banner.alt}
+                    className="block w-full aspect-[3/2] rounded-xl overflow-hidden border border-[#E5DFD6] bg-white shadow-xs hover:shadow-md hover:border-[#9E1B24]/50 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9E1B24]"
+                  >
+                    <img
+                      src={banner.src}
+                      alt={banner.alt}
+                      width={900}
+                      height={600}
+                      loading="eager"
+                      className="w-full h-full object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
             </section>
 
-            {/* Category Icon Grid + Priority Lane & All Stores */}
-            <section className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-2.5 bg-white/95 rounded-2xl border border-slate-200/80 p-2.5 sm:p-3.5 shadow-xs">
+            {/* Soft-Rounded Square (rounded-2xl) Category Icon Grid + Priority Lane & All Stores */}
+            <section className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-2.5 bg-[#FCFBF9] rounded-2xl border border-[#E5DFD6] p-2.5 sm:p-3.5 shadow-[0_6px_18px_rgba(28,25,23,0.04)]">
               {visibleCategories.map((cat) => {
                 const active =
                   mode === 'manual' &&
@@ -1446,20 +1415,20 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                       );
                       setActiveSection('stores');
                     }}
-                    className="flex flex-col items-center gap-1 text-center cursor-pointer group"
+                    className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
                   >
                     <span
                       className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
                         active
-                          ? 'bg-[#E0F2FE] border-[#0284C7] ring-2 ring-sky-200 shadow-xs'
+                          ? 'bg-[#F9ECEC] border-[#9E1B24] ring-2 ring-[#9E1B24]/25 shadow-xs'
                           : visual.bg
                       }`}
                     >
                       {visual.icon}
                     </span>
                     <span
-                      className={`text-[10px] sm:text-[11px] font-bold leading-tight break-words ${
-                        active ? 'text-[#0369A1]' : 'text-[#334155]'
+                      className={`text-[10px] sm:text-[11px] font-bold leading-tight break-words w-full ${
+                        active ? 'text-[#7F151C]' : 'text-[#292524]'
                       }`}
                     >
                       {localizeBusinessCategoryName(cat.name, language)}
@@ -1477,20 +1446,20 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     handleFindNearby();
                   }
                 }}
-                className="flex flex-col items-center gap-1 text-center cursor-pointer group"
+                className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
               >
                 <span
                   className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
                     mode === 'nearby'
-                      ? 'bg-emerald-600 text-white border-emerald-600 ring-2 ring-emerald-200 shadow-xs'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                      ? 'bg-[#9E1B24] text-white border-[#9E1B24] ring-2 ring-[#9E1B24]/25 shadow-xs'
+                      : 'bg-[#F9ECEC] border-[#E7C8CA] text-[#9E1B24]'
                   }`}
                 >
-                  <Compass className="w-5 h-5" />
+                  <Compass className="w-5 h-5" strokeWidth={2} />
                 </span>
                 <span
-                  className={`text-[10px] sm:text-[11px] font-bold leading-tight ${
-                    mode === 'nearby' ? 'text-emerald-700' : 'text-[#334155]'
+                  className={`text-[10px] sm:text-[11px] font-bold leading-tight w-full ${
+                    mode === 'nearby' ? 'text-[#7F151C]' : 'text-[#292524]'
                   }`}
                 >
                   {copy.priorityLaneTile}
@@ -1504,24 +1473,24 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   handleResetFilters();
                   setActiveSection('stores');
                 }}
-                className="flex flex-col items-center gap-1 text-center cursor-pointer group"
+                className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
               >
                 <span
                   className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
                     mode === 'manual' && !categoryFilter && !provinceFilter && !cityFilter && !searchFilter
-                      ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0369A1] ring-2 ring-sky-200 shadow-xs'
-                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                      ? 'bg-[#F9ECEC] border-[#9E1B24] text-[#9E1B24] ring-2 ring-[#9E1B24]/20 shadow-xs'
+                      : 'bg-[#EFECE6] border-[#E5DFD6] text-[#7F151C]'
                   }`}
                 >
-                  <LayoutGrid className="w-5 h-5" />
+                  <LayoutGrid className="w-5 h-5" strokeWidth={2} />
                 </span>
-                <span className="text-[10px] sm:text-[11px] font-bold leading-tight text-[#334155]">
+                <span className="text-[10px] sm:text-[11px] font-bold leading-tight text-[#292524] w-full">
                   {copy.allStoresTile}
                 </span>
               </button>
             </section>
 
-            {/* Quick Action Cards to jump straight to Stores or Active Orders */}
+            {/* Quick Action Floating Cards */}
             <section className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -1529,33 +1498,33 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   setMode('manual');
                   setActiveSection('stores');
                 }}
-                className="rounded-2xl bg-white hover:bg-sky-50/70 border border-sky-200 p-3 text-left flex items-center justify-between gap-2 shadow-xs cursor-pointer transition-colors"
+                className="rounded-2xl bg-[#FCFBF9] hover:bg-white border border-[#E5DFD6] hover:border-[#D9A7AB] p-3 text-left flex items-center justify-between gap-2 shadow-[0_6px_18px_rgba(28,25,23,0.04)] cursor-pointer transition-colors"
               >
                 <div className="min-w-0">
-                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
                     {copy.sectionTitleAll}
                   </p>
-                  <p className="text-[11px] text-[#0369A1] font-semibold">
+                  <p className="text-[11px] text-[#7F151C] font-semibold truncate">
                     {copy.manualSubtitle(filteredManualStores.length)}
                   </p>
                 </div>
-                <ArrowRight className="w-4 h-4 text-[#0284C7] shrink-0" />
+                <ArrowRight className="w-4 h-4 text-[#9E1B24] shrink-0" strokeWidth={2} />
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveSection('orders')}
-                className="rounded-2xl bg-white hover:bg-emerald-50/70 border border-emerald-200 p-3 text-left flex items-center justify-between gap-2 shadow-xs cursor-pointer transition-colors"
+                className="rounded-2xl bg-[#FCFBF9] hover:bg-white border border-[#E5DFD6] hover:border-[#D9A7AB] p-3 text-left flex items-center justify-between gap-2 shadow-[0_6px_18px_rgba(28,25,23,0.04)] cursor-pointer transition-colors"
               >
                 <div className="min-w-0">
-                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1E293B] truncate">
+                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
                     {copy.runningOrdersTitle}
                   </p>
-                  <p className="text-[11px] text-emerald-700 font-semibold truncate">
+                  <p className="text-[11px] text-[#7F151C] font-semibold truncate">
                     Cek status antrean
                   </p>
                 </div>
-                <ClipboardList className="w-4 h-4 text-emerald-600 shrink-0" />
+                <ClipboardList className="w-4 h-4 text-[#9E1B24] shrink-0" strokeWidth={2} />
               </button>
             </section>
           </div>
@@ -1575,90 +1544,90 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           />
         )}
 
-        {/* TAB 2: DAFTAR TOKO (Paginated, clean viewport fit) */}
+        {/* TAB 2: DAFTAR TOKO (Paginated, clean non-overlapping viewport fit) */}
         {activeSection === 'stores' && (
           <section className="space-y-3">
-          <div className="flex items-end justify-between gap-2 px-0.5">
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
-                {mode === 'nearby'
-                  ? copy.sectionTitleNearby
-                  : categoryFilter
-                    ? copy.sectionTitleCategory(localizeBusinessCategoryName(categoryFilter, language))
-                    : copy.sectionTitleAll}
-              </h2>
-              <p className="text-xs text-slate-500">
-                {mode === 'nearby'
-                  ? nearbyCoords
-                    ? copy.gpsCoordsPrefix(nearbyCoords.lat.toFixed(4), nearbyCoords.lng.toFixed(4))
-                    : copy.nearbySubtitle
-                  : copy.manualSubtitle(filteredManualStores.length)}
-              </p>
-            </div>
-
-            {mode === 'nearby' ? (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={locatingNearby}
-                  onClick={handleFindNearby}
-                  className="text-xs font-extrabold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Crosshair className="w-3.5 h-3.5" />
-                  <span>{locatingNearby ? copy.searchingGps : copy.refreshGps}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('manual')}
-                  className="text-xs font-extrabold text-[#0369A1] hover:underline cursor-pointer"
-                >
-                  {copy.viewAllBtn}
-                </button>
+            <div className="flex items-end justify-between gap-2 px-0.5">
+              <div className="min-w-0 flex-1">
+                <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1C1917] leading-snug break-words">
+                  {mode === 'nearby'
+                    ? copy.sectionTitleNearby
+                    : categoryFilter
+                      ? copy.sectionTitleCategory(localizeBusinessCategoryName(categoryFilter, language))
+                      : copy.sectionTitleAll}
+                </h2>
+                <p className="text-xs text-[#57534E] mt-0.5">
+                  {mode === 'nearby'
+                    ? nearbyCoords
+                      ? copy.gpsCoordsPrefix(nearbyCoords.lat.toFixed(4), nearbyCoords.lng.toFixed(4))
+                      : copy.nearbySubtitle
+                    : copy.manualSubtitle(filteredManualStores.length)}
+                </p>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('nearby');
-                  if (nearbyResults.length === 0 && !locatingNearby) {
-                    handleFindNearby();
-                  }
-                }}
-                className="text-xs font-extrabold text-[#0369A1] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-                <span>{copy.findNearbyBtn}</span>
-              </button>
-            )}
-          </div>
+
+              {mode === 'nearby' ? (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={locatingNearby}
+                    onClick={handleFindNearby}
+                    className="text-xs font-extrabold text-[#7F151C] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Crosshair className="w-3.5 h-3.5" strokeWidth={2} />
+                    <span>{locatingNearby ? copy.searchingGps : copy.refreshGps}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('manual')}
+                    className="text-xs font-extrabold text-[#9E1B24] hover:underline cursor-pointer"
+                  >
+                    {copy.viewAllBtn}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('nearby');
+                    if (nearbyResults.length === 0 && !locatingNearby) {
+                      handleFindNearby();
+                    }
+                  }}
+                  className="text-xs font-extrabold text-[#9E1B24] hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Crosshair className="w-3.5 h-3.5" strokeWidth={2} />
+                  <span>{copy.findNearbyBtn}</span>
+                </button>
+              )}
+            </div>
 
           {mode === 'manual' ? (
             <>
               {manualError && (
-                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={2} />
                   <span>{manualError === 'errLoadStores' ? copy.errLoadStores : manualError}</span>
                 </div>
               )}
 
               {loadingManual ? (
-                <div className="bg-white/95 rounded-2xl border border-slate-200 p-10 text-center space-y-2">
-                  <Loader2 className="w-7 h-7 animate-spin text-[#0284C7] mx-auto" />
-                  <p className="text-sm font-semibold text-[#475569]">{copy.loadingActiveStores}</p>
+                <div className="bg-[#FCFBF9] rounded-2xl border border-[#E5DFD6] p-10 text-center space-y-2">
+                  <Loader2 className="w-7 h-7 animate-spin text-[#9E1B24] mx-auto" />
+                  <p className="text-sm font-semibold text-[#57534E]">{copy.loadingActiveStores}</p>
                 </div>
               ) : filteredManualStores.length === 0 ? (
-                <div className="bg-white/95 rounded-2xl border border-slate-200 p-8 text-center space-y-3">
-                  <Store className="w-10 h-10 text-sky-300 mx-auto" />
-                  <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
+                <div className="bg-[#FCFBF9] rounded-2xl border border-[#E5DFD6] p-8 text-center space-y-3">
+                  <Store className="w-10 h-10 text-[#9E1B24]/70 mx-auto" strokeWidth={1.8} />
+                  <p className="font-display text-base sm:text-lg font-extrabold text-[#1C1917]">
                     {copy.emptyFilterTitle}
                   </p>
-                  <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">
+                  <p className="text-xs sm:text-sm text-[#57534E] max-w-md mx-auto">
                     {copy.emptyFilterDesc}
                   </p>
                   <button
                     type="button"
                     onClick={handleResetFilters}
-                    className="min-h-[40px] px-5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs sm:text-sm font-bold text-[#0369A1] cursor-pointer"
+                    className="min-h-[40px] px-5 py-2 rounded-xl bg-[#F9ECEC] hover:bg-[#F2D9DB] border border-[#D9A7AB] text-xs sm:text-sm font-bold text-[#7F151C] cursor-pointer"
                   >
                     {copy.showAllStoresBtn}
                   </button>
@@ -1672,29 +1641,29 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                         key={store.id}
                         type="button"
                         onClick={() => onSelectStore(store)}
-                        className={`w-full group text-left rounded-2xl border p-3 sm:p-3.5 shadow-xs flex items-center gap-3 transition-all cursor-pointer ${
+                        className={`w-full group text-left rounded-2xl border p-3 sm:p-3.5 shadow-[0_4px_14px_rgba(28,25,23,0.04)] flex items-center gap-3 transition-all cursor-pointer ${
                           isStoreOpen
-                            ? 'bg-white hover:bg-[#F8FAFC] border-slate-200 hover:border-sky-300'
-                            : 'bg-slate-50/80 hover:bg-slate-100/80 border-slate-200'
+                            ? 'bg-[#FCFBF9] hover:bg-white border-[#E5DFD6] hover:border-[#D9A7AB]'
+                            : 'bg-stone-100/85 hover:bg-stone-100 border-stone-200'
                         }`}
                       >
-                        <StoreAisleThumbnail accent="sky" isClosed={!isStoreOpen} />
+                        <StoreAisleThumbnail accent="emerald" isClosed={!isStoreOpen} />
 
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1C1917] leading-snug break-words">
                               {store.name}
                             </h3>
                             {store.isBranch && store.branchLabel && (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
                                 {store.branchLabel}
                               </span>
                             )}
                           </div>
 
                           {(store.city || store.province || store.address) && (
-                            <p className="text-[11px] text-slate-600 flex items-center gap-1 leading-snug truncate">
-                              <Building2 className="w-3 h-3 text-slate-400 shrink-0" />
+                            <p className="text-[11px] text-[#57534E] flex items-center gap-1 leading-snug truncate">
+                              <Building2 className="w-3 h-3 text-[#78716C] shrink-0" strokeWidth={2} />
                               <span className="truncate">
                                 {[store.address, store.city, store.province]
                                   .filter(Boolean)
@@ -1705,29 +1674,29 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
                           {isStoreOpen ? (
                             <p className="text-[11px] font-bold text-emerald-700 flex flex-wrap items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
                               <span>{copy.storeStatusOpen}</span>
-                              <span className="text-slate-300">·</span>
-                              <span className="font-semibold text-emerald-700/90">
+                              <span className="text-[#D6D3D1]">·</span>
+                              <span className="font-semibold text-[#57534E]">
                                 {copy.priorityActiveBadge}
                               </span>
                             </p>
                           ) : (
-                            <p className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
-                              <Clock className="w-3 h-3 shrink-0 text-slate-500" />
+                            <p className="text-[11px] font-bold text-stone-600 flex items-center gap-1">
+                              <Clock className="w-3 h-3 shrink-0 text-stone-500" strokeWidth={2} />
                               <span>{copy.storeStatusClosed}</span>
                             </p>
                           )}
 
                           <div className="pt-0.5 flex items-center justify-between gap-2">
-                            <span className="inline-block px-2 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[10px] font-bold truncate">
+                            <span className="inline-block px-2 py-0.5 rounded-lg bg-[#EFECE6] text-[#7F151C] text-[10px] font-bold truncate">
                               {store.businessCategory
                                 ? localizeBusinessCategoryName(store.businessCategory, language)
                                 : copy.dailyStoreFallback}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0369A1] shrink-0">
+                            <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#9E1B24] shrink-0">
                               <span>{copy.shopBtn}</span>
-                              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" strokeWidth={2} />
                             </span>
                           </div>
                         </div>
@@ -1741,22 +1710,22 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                         type="button"
                         disabled={safeManualPage <= 1}
                         onClick={() => setStorePage((p) => Math.max(1, p - 1))}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs font-bold text-[#7F151C] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                       >
-                        <ChevronLeft className="w-4 h-4" />
+                        <ChevronLeft className="w-4 h-4" strokeWidth={2} />
                         <span>Sebelumnya</span>
                       </button>
-                      <span className="text-xs font-bold text-slate-600 tabular-nums">
+                      <span className="text-xs font-bold text-[#57534E] tabular-nums">
                         {safeManualPage} / {totalManualPages}
                       </span>
                       <button
                         type="button"
                         disabled={safeManualPage >= totalManualPages}
                         onClick={() => setStorePage((p) => Math.min(totalManualPages, p + 1))}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs font-bold text-[#7F151C] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                       >
                         <span>Berikutnya</span>
-                        <ChevronRight className="w-4 h-4" />
+                        <ChevronRight className="w-4 h-4" strokeWidth={2} />
                       </button>
                     </div>
                   )}
@@ -1768,13 +1737,13 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               {nearbyError && (
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" strokeWidth={2} />
                     <span>{resolveNearbyErrText(nearbyError)}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setMode('manual')}
-                    className="min-h-[36px] px-4 py-1.5 rounded-full bg-white border border-amber-300 text-amber-900 font-bold text-xs cursor-pointer shrink-0"
+                    className="min-h-[36px] px-4 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 font-bold text-xs cursor-pointer shrink-0"
                   >
                     {copy.seeAllStoresBtn}
                   </button>
@@ -1782,9 +1751,9 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               )}
 
               {locatingNearby ? (
-                <div className="bg-white rounded-2xl border border-emerald-200 p-10 text-center space-y-2">
-                  <Loader2 className="w-8 h-8 animate-spin text-emerald-600 mx-auto" />
-                  <p className="text-sm font-semibold text-[#475569]">
+                <div className="bg-[#FCFBF9] rounded-2xl border border-[#E5DFD6] p-10 text-center space-y-2">
+                  <Loader2 className="w-8 h-8 animate-spin text-[#9E1B24] mx-auto" />
+                  <p className="text-sm font-semibold text-[#57534E]">
                     {copy.searching5Nearest}
                   </p>
                 </div>
@@ -1798,27 +1767,27 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                         key={store.id}
                         type="button"
                         onClick={() => onSelectStore(store)}
-                        className={`w-full group text-left rounded-2xl border p-3 sm:p-3.5 shadow-xs flex items-center gap-3 transition-all cursor-pointer ${
+                        className={`w-full group text-left rounded-2xl border p-3 sm:p-3.5 shadow-[0_4px_14px_rgba(28,25,23,0.04)] flex items-center gap-3 transition-all cursor-pointer ${
                           isStoreOpen
-                            ? 'bg-white hover:bg-[#ECFDF5]/40 border-emerald-200'
-                            : 'bg-slate-50/80 hover:bg-slate-100/80 border-slate-200'
+                            ? 'bg-[#FCFBF9] hover:bg-white border-[#E5DFD6] hover:border-[#D9A7AB]'
+                            : 'bg-stone-100/85 hover:bg-stone-100 border-stone-200'
                         }`}
                       >
                         <StoreAisleThumbnail accent="emerald" isClosed={!isStoreOpen} />
 
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+                            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#1C1917] leading-snug break-words">
                               {store.name}
                             </h3>
-                            <span className="px-2 py-0.5 rounded-full bg-[#D1FAE5] text-emerald-900 text-[10px] font-extrabold tabular-nums">
+                            <span className="px-2 py-0.5 rounded-lg bg-[#F9ECEC] text-[#7F151C] text-[10px] font-extrabold tabular-nums">
                               #{rank} · {formatDistanceLabel(distanceKm)}
                             </span>
                           </div>
 
                           {(store.address || store.city || store.province) && (
-                            <p className="text-[11px] text-slate-600 flex items-center gap-1 leading-snug truncate">
-                              <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <p className="text-[11px] text-[#57534E] flex items-center gap-1 leading-snug truncate">
+                              <MapPin className="w-3 h-3 text-[#9E1B24] shrink-0" strokeWidth={2} />
                               <span className="truncate">
                                 {[store.address, store.city, store.province]
                                   .filter(Boolean)
@@ -1829,29 +1798,29 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
 
                           {isStoreOpen ? (
                             <p className="text-[11px] font-bold text-emerald-700 flex flex-wrap items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
                               <span>{copy.storeStatusOpen}</span>
-                              <span className="text-slate-300">·</span>
-                              <span className="font-semibold text-emerald-700/90">
+                              <span className="text-[#D6D3D1]">·</span>
+                              <span className="font-semibold text-[#57534E]">
                                 {copy.priorityActiveBadge}
                               </span>
                             </p>
                           ) : (
-                            <p className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
-                              <Clock className="w-3 h-3 shrink-0 text-slate-500" />
+                            <p className="text-[11px] font-bold text-stone-600 flex items-center gap-1">
+                              <Clock className="w-3 h-3 shrink-0 text-stone-500" strokeWidth={2} />
                               <span>{copy.storeStatusClosed}</span>
                             </p>
                           )}
 
                           <div className="pt-0.5 flex items-center justify-between gap-2">
-                            <span className="inline-block px-2 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[10px] font-bold truncate">
+                            <span className="inline-block px-2 py-0.5 rounded-lg bg-[#EFECE6] text-[#7F151C] text-[10px] font-bold truncate">
                               {store.businessCategory
                                 ? localizeBusinessCategoryName(store.businessCategory, language)
                                 : copy.dailyStoreFallback}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-800 shrink-0">
+                            <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#9E1B24] shrink-0">
                               <span>{copy.enterAndShopBtn}</span>
-                              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" strokeWidth={2} />
                             </span>
                           </div>
                         </div>
@@ -1865,22 +1834,22 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                         type="button"
                         disabled={safeNearbyPage <= 1}
                         onClick={() => setStorePage((p) => Math.max(1, p - 1))}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs font-bold text-[#7F151C] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                       >
-                        <ChevronLeft className="w-4 h-4" />
+                        <ChevronLeft className="w-4 h-4" strokeWidth={2} />
                         <span>Sebelumnya</span>
                       </button>
-                      <span className="text-xs font-bold text-slate-600 tabular-nums">
+                      <span className="text-xs font-bold text-[#57534E] tabular-nums">
                         {safeNearbyPage} / {totalNearbyPages}
                       </span>
                       <button
                         type="button"
                         disabled={safeNearbyPage >= totalNearbyPages}
                         onClick={() => setStorePage((p) => Math.min(totalNearbyPages, p + 1))}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs font-bold text-[#7F151C] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                       >
                         <span>Berikutnya</span>
-                        <ChevronRight className="w-4 h-4" />
+                        <ChevronRight className="w-4 h-4" strokeWidth={2} />
                       </button>
                     </div>
                   )}
@@ -1895,18 +1864,18 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       {/* FILTER MODAL SHEET */}
       {filterDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-stone-900/45 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
             if (e.target === e.currentTarget) setFilterDrawerOpen(false);
           }}
         >
-          <div className="bg-white rounded-3xl max-w-md w-full border border-slate-200 p-5 space-y-3.5 shadow-2xl">
+          <div className="bg-[#FCFBF9] rounded-3xl max-w-md w-full border border-[#E5DFD6] p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-[#0284C7]" />
-                <h3 className="font-display text-base font-extrabold text-[#1E293B]">
+                <SlidersHorizontal className="w-4 h-4 text-[#9E1B24]" strokeWidth={2} />
+                <h3 className="font-display text-base font-extrabold text-[#1C1917]">
                   {copy.filterLabel}
                 </h3>
               </div>
@@ -1914,15 +1883,15 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 type="button"
                 onClick={() => setFilterDrawerOpen(false)}
                 aria-label={copy.modalCloseAria}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#E5DFD6] text-[#57534E] flex items-center justify-center cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" strokeWidth={2} />
               </button>
             </div>
 
             <div className="space-y-2.5">
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                <label className="block text-[11px] font-bold text-[#57534E] mb-1">
                   {copy.provinceLabel}
                 </label>
                 <select
@@ -1931,7 +1900,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     setProvinceFilter(e.target.value);
                     setMode('manual');
                   }}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F6F3EE] border border-[#E5DFD6] text-xs sm:text-sm text-[#1C1917] focus:border-[#9E1B24] focus:outline-none"
                 >
                   <option value="">{copy.allProvinces}</option>
                   {INDONESIA_PROVINCES.map((prov) => (
@@ -1943,7 +1912,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                <label className="block text-[11px] font-bold text-[#57534E] mb-1">
                   {copy.cityLabel}
                 </label>
                 <input
@@ -1954,12 +1923,12 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     setMode('manual');
                   }}
                   placeholder={copy.cityPlaceholder}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F6F3EE] border border-[#E5DFD6] text-xs sm:text-sm text-[#1C1917] focus:border-[#9E1B24] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                <label className="block text-[11px] font-bold text-[#57534E] mb-1">
                   {copy.businessCatLabel}
                 </label>
                 <select
@@ -1968,7 +1937,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                     setCategoryFilter(e.target.value);
                     setMode('manual');
                   }}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#1E293B] focus:border-sky-400 focus:outline-none"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F6F3EE] border border-[#E5DFD6] text-xs sm:text-sm text-[#1C1917] focus:border-[#9E1B24] focus:outline-none"
                 >
                   <option value="">{copy.allCategories}</option>
                   {categories.map((cat) => (
@@ -1980,13 +1949,13 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5DFD6]">
               <div className="flex items-center gap-1.5">
                 {(provinceFilter || cityFilter || categoryFilter || searchFilter) && (
                   <button
                     type="button"
                     onClick={handleResetFilters}
-                    className="min-h-[36px] px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-[#EFECE6] hover:bg-[#E5DFD6] text-xs font-bold text-[#57534E] cursor-pointer"
                   >
                     {copy.resetFilterBtn}
                   </button>
@@ -1994,9 +1963,9 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 <button
                   type="button"
                   onClick={() => void loadStoresAndCategories()}
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#F9ECEC] hover:bg-[#F2D9DB] border border-[#D9A7AB] text-xs font-bold text-[#7F151C] inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" strokeWidth={2} />
                   <span>{copy.refreshBtn}</span>
                 </button>
               </div>
@@ -2006,7 +1975,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   setActiveSection('stores');
                   setFilterDrawerOpen(false);
                 }}
-                className="min-h-[36px] px-4 py-1.5 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold cursor-pointer"
+                className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#9E1B24] hover:bg-[#7F151C] text-white text-xs font-extrabold cursor-pointer"
               >
                 Terapkan
               </button>
@@ -2018,55 +1987,55 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       {/* CONSUMER PROFILE MODAL */}
       {accountModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-stone-900/45 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
             if (e.target === e.currentTarget) setAccountModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-3xl max-w-sm w-full border border-slate-200 p-5 space-y-4 shadow-2xl">
+          <div className="bg-[#FCFBF9] rounded-3xl max-w-sm w-full border border-[#E5DFD6] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <DuluinLogoMark className="w-8 h-8" />
                 <div>
-                  <h3 className="font-display text-base font-extrabold text-[#1E293B]">
+                  <h3 className="font-display text-base font-extrabold text-[#1C1917]">
                     {copy.modalTitle}
                   </h3>
-                  <p className="text-[11px] text-emerald-700 font-bold">{copy.modalFreeForever}</p>
+                  <p className="text-[11px] text-[#7F151C] font-bold">{copy.modalFreeForever}</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(false)}
                 aria-label={copy.modalCloseAria}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#E5DFD6] text-[#57534E] flex items-center justify-center cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" strokeWidth={2} />
               </button>
             </div>
 
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
-              <p className="text-slate-500">{copy.modalFullName}</p>
-              <p className="font-bold text-sm text-[#1E293B]">{consumer.name}</p>
-              <p className="text-slate-500 pt-1">{copy.modalPhone}</p>
-              <p className="font-mono font-bold text-sm text-[#1E293B]">{consumer.phone}</p>
+            <div className="rounded-2xl bg-[#F6F3EE] border border-[#E5DFD6] p-3.5 space-y-1.5 text-xs">
+              <p className="text-[#57534E]">{copy.modalFullName}</p>
+              <p className="font-bold text-sm text-[#1C1917]">{consumer.name}</p>
+              <p className="text-[#57534E] pt-1">{copy.modalPhone}</p>
+              <p className="font-mono font-bold text-sm text-[#1C1917]">{consumer.phone}</p>
             </div>
 
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(false)}
-                className="min-h-[40px] px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#EFECE6] hover:bg-[#E5DFD6] text-xs font-bold text-[#292524] cursor-pointer"
               >
                 {copy.modalCloseBtn}
               </button>
               <button
                 type="button"
                 onClick={onLogout}
-                className="min-h-[40px] px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#9E1B24] hover:bg-[#7F151C] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5" strokeWidth={2} />
                 <span>{copy.modalSignOutBtn}</span>
               </button>
             </div>
@@ -2074,10 +2043,91 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
         </div>
       )}
 
-      {/* FIXED BOTTOM 4-TAB NAVIGATION BAR */}
+      {/* BANNER 3:2 FULL-SIZE LIGHTBOX PREVIEW */}
+      {previewBannerIdx !== null && CONSUMER_HOME_BANNERS[previewBannerIdx] && (
+        <div
+          className="fixed inset-0 z-50 bg-stone-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setPreviewBannerIdx(null)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-[#FCFBF9] border border-[#E5DFD6] shadow-2xl p-2.5 sm:p-3.5 space-y-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
+                {CONSUMER_HOME_BANNERS[previewBannerIdx].label}
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewBannerIdx(null)}
+                aria-label={copy.modalCloseAria}
+                className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#E5DFD6] text-[#292524] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="w-full aspect-[3/2] rounded-xl overflow-hidden border border-[#E5DFD6] bg-white">
+              <img
+                src={CONSUMER_HOME_BANNERS[previewBannerIdx].src}
+                alt={CONSUMER_HOME_BANNERS[previewBannerIdx].alt}
+                width={900}
+                height={600}
+                className="w-full h-full object-contain"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {CONSUMER_HOME_BANNERS.map((banner, idx) => (
+                  <button
+                    key={banner.src}
+                    type="button"
+                    onClick={() => setPreviewBannerIdx(idx)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
+                      idx === previewBannerIdx
+                        ? 'bg-[#9E1B24] text-white'
+                        : 'bg-[#EFECE6] text-[#7F151C] hover:bg-[#F9ECEC]'
+                    }`}
+                  >
+                    {idx + 1} / {CONSUMER_HOME_BANNERS.length}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewBannerIdx(
+                      (previewBannerIdx + CONSUMER_HOME_BANNERS.length - 1) %
+                        CONSUMER_HOME_BANNERS.length
+                    )
+                  }
+                  aria-label="Sebelumnya"
+                  className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewBannerIdx((previewBannerIdx + 1) % CONSUMER_HOME_BANNERS.length)
+                  }
+                  aria-label="Berikutnya"
+                  className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" strokeWidth={2} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FIXED BOTTOM 4-TAB NAVIGATION BAR — Uniform strokeWidth={2} + Burgundy Active State */}
       <nav
         aria-label={copy.navAriaLabel}
-        className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200 shadow-[0_-8px_24px_rgba(148,163,184,0.14)] pb-[env(safe-area-inset-bottom)]"
+        className="fixed inset-x-0 bottom-0 z-40 bg-[#FCFBF9]/95 backdrop-blur-lg border-t border-[#E5DFD6] shadow-[0_-6px_22px_rgba(28,25,23,0.06)] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="max-w-xl mx-auto px-2 min-h-[58px] grid grid-cols-4 items-center">
           <button
@@ -2087,13 +2137,13 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               setAccountModalOpen(false);
               setFilterDrawerOpen(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'home' && !accountModalOpen
-                ? 'text-[#0284C7] font-extrabold'
-                : 'text-slate-500 hover:text-slate-800 font-semibold'
+                ? 'text-[#9E1B24] font-extrabold'
+                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <LayoutGrid className="w-5 h-5" />
+            <LayoutGrid className="w-5 h-5" strokeWidth={2} />
             <span className="text-[11px] leading-none">{copy.navHome}</span>
           </button>
 
@@ -2104,13 +2154,13 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               setAccountModalOpen(false);
               setFilterDrawerOpen(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'stores' && !accountModalOpen
-                ? 'text-emerald-700 font-extrabold'
-                : 'text-slate-500 hover:text-slate-800 font-semibold'
+                ? 'text-[#9E1B24] font-extrabold'
+                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <Store className="w-5 h-5" />
+            <Store className="w-5 h-5" strokeWidth={2} />
             <span className="text-[11px] leading-none">Toko</span>
           </button>
 
@@ -2121,26 +2171,26 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               setAccountModalOpen(false);
               setFilterDrawerOpen(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'orders' && !accountModalOpen
-                ? 'text-[#0284C7] font-extrabold'
-                : 'text-slate-500 hover:text-slate-800 font-semibold'
+                ? 'text-[#9E1B24] font-extrabold'
+                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <ClipboardList className="w-5 h-5" />
+            <ClipboardList className="w-5 h-5" strokeWidth={2} />
             <span className="text-[11px] leading-none">Pesanan</span>
           </button>
 
           <button
             type="button"
             onClick={() => setAccountModalOpen(true)}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               accountModalOpen
-                ? 'text-[#0284C7] font-extrabold'
-                : 'text-slate-500 hover:text-slate-800 font-semibold'
+                ? 'text-[#9E1B24] font-extrabold'
+                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <User className="w-5 h-5" />
+            <User className="w-5 h-5" strokeWidth={2} />
             <span className="text-[11px] leading-none">{copy.navAccount}</span>
           </button>
         </div>
