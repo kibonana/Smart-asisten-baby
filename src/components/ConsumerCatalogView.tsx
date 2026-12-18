@@ -3,13 +3,15 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  Home,
   Package,
   PackageCheck,
+  Plus,
   Search,
   ShoppingBag,
+  ShoppingCart,
   Star,
   Tag,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { formatRupiah, resolveCategoryName } from '../constants/categories';
@@ -1459,22 +1461,292 @@ function formatDiscountSummary(
 
 const PASTEL_CARD_THEMES = [
   {
-    border: 'border-sky-200 hover:border-sky-300',
-    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
+    border: 'border-slate-200/90 hover:border-sky-300',
+    shadow: 'shadow-[0_4px_16px_rgba(15,23,42,0.05)] hover:shadow-[0_10px_24px_rgba(15,23,42,0.09)]',
   },
   {
-    border: 'border-amber-200 hover:border-amber-300',
-    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
+    border: 'border-slate-200/90 hover:border-teal-300',
+    shadow: 'shadow-[0_4px_16px_rgba(15,23,42,0.05)] hover:shadow-[0_10px_24px_rgba(15,23,42,0.09)]',
   },
   {
-    border: 'border-emerald-200 hover:border-emerald-300',
-    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
+    border: 'border-slate-200/90 hover:border-amber-300',
+    shadow: 'shadow-[0_4px_16px_rgba(15,23,42,0.05)] hover:shadow-[0_10px_24px_rgba(15,23,42,0.09)]',
   },
   {
-    border: 'border-orange-200 hover:border-orange-300',
-    shadow: 'shadow-[0_10px_24px_rgba(148,163,184,0.14)]',
+    border: 'border-slate-200/90 hover:border-purple-300',
+    shadow: 'shadow-[0_4px_16px_rgba(15,23,42,0.05)] hover:shadow-[0_10px_24px_rgba(15,23,42,0.09)]',
   },
 ];
+
+const QUICK_SEARCH_TAGS: Array<{ key: string; label: string; kind: 'trend' | 'bottle' | 'soap' }> = [
+  { key: 'popok', label: 'Popok', kind: 'trend' },
+  { key: 'susu-formula', label: 'Susu Formula', kind: 'bottle' },
+  { key: 'sabun-baby', label: 'Sabun Baby', kind: 'soap' },
+];
+
+const FEATURED_FALLBACK_BRANDS: Array<{
+  key: string;
+  label: string;
+  bgClass: string;
+  accentText: string;
+  subText?: string;
+}> = [
+  {
+    key: 'philips avent',
+    label: 'Philips Avent',
+    bgClass: 'bg-white border-slate-200/90',
+    accentText: 'text-[#0B5ED7]',
+    subText: 'PHILIPS',
+  },
+  {
+    key: 'mamypoko',
+    label: 'MamyPoko',
+    bgClass: 'bg-[#FFF9DB] border-[#FDE68A]',
+    accentText: 'text-[#0284C7]',
+    subText: 'Pants',
+  },
+  {
+    key: 'zwitsal',
+    label: 'Zwitsal',
+    bgClass: 'bg-[#FEF3C7] border-[#FCD34D]',
+    accentText: 'text-[#B45309]',
+    subText: 'Baby Care',
+  },
+  {
+    key: 'pigeon',
+    label: 'Pigeon',
+    bgClass: 'bg-white border-rose-200/80',
+    accentText: 'text-[#E11D48]',
+    subText: 'Baby',
+  },
+];
+
+const VISUAL_CATEGORY_THEMES = [
+  {
+    cardClass: 'bg-[#FFF4E8] border-[#FAD7B5] hover:border-[#F5B97F] text-[#7C2D12]',
+    activeRing: 'ring-2 ring-[#F97316]/30 border-[#F97316]',
+    iconKind: 'baby' as const,
+  },
+  {
+    cardClass: 'bg-[#EAF4FF] border-[#BDD9F7] hover:border-[#93C5FD] text-[#0F4C81]',
+    activeRing: 'ring-2 ring-[#0284C7]/30 border-[#0284C7]',
+    iconKind: 'bottle' as const,
+  },
+  {
+    cardClass: 'bg-[#E8F8F4] border-[#B2E3D7] hover:border-[#5EEAD4] text-[#0F766E]',
+    activeRing: 'ring-2 ring-[#14B8A6]/30 border-[#14B8A6]',
+    iconKind: 'diaper' as const,
+  },
+  {
+    cardClass: 'bg-[#F4ECFF] border-[#D9C2F5] hover:border-[#C084FC] text-[#6B21A8]',
+    activeRing: 'ring-2 ring-[#9333EA]/30 border-[#9333EA]',
+    iconKind: 'toys' as const,
+  },
+];
+
+const FALLBACK_VISUAL_CATEGORIES: Array<{
+  slug: string;
+  label: string;
+  searchQuery: string;
+  themeIdx: number;
+}> = [
+  { slug: 'perlengkapan-baby', label: 'Perlengkapan Baby', searchQuery: 'Baby', themeIdx: 0 },
+  { slug: 'susu-nutrisi', label: 'Susu & Nutrisi', searchQuery: 'Susu', themeIdx: 1 },
+  { slug: 'popok-perawatan', label: 'Popok & Perawatan', searchQuery: 'Popok', themeIdx: 2 },
+  { slug: 'mainan-edukasi', label: 'Mainan & Edukasi', searchQuery: 'Mainan', themeIdx: 3 },
+];
+
+function resolveVisualCategoryThemeIndex(labelOrSlug: string, fallbackIdx: number): number {
+  const lower = String(labelOrSlug || '').toLowerCase();
+  if (
+    lower.includes('susu') ||
+    lower.includes('nutrisi') ||
+    lower.includes('formula') ||
+    lower.includes('makan') ||
+    lower.includes('botol') ||
+    lower.includes('minum')
+  ) {
+    return 1;
+  }
+  if (
+    lower.includes('popok') ||
+    lower.includes('diaper') ||
+    lower.includes('sabun') ||
+    lower.includes('perawatan') ||
+    lower.includes('mandi') ||
+    lower.includes('tisu') ||
+    lower.includes('telon')
+  ) {
+    return 2;
+  }
+  if (
+    lower.includes('mainan') ||
+    lower.includes('edukasi') ||
+    lower.includes('toy') ||
+    lower.includes('buku')
+  ) {
+    return 3;
+  }
+  if (
+    lower.includes('perlengkapan') ||
+    lower.includes('baby') ||
+    lower.includes('bayi') ||
+    lower.includes('pakaian') ||
+    lower.includes('baju')
+  ) {
+    return 0;
+  }
+  return fallbackIdx % VISUAL_CATEGORY_THEMES.length;
+}
+
+const CatalogCategoryArtwork: React.FC<{
+  kind: 'baby' | 'bottle' | 'diaper' | 'toys';
+  className?: string;
+}> = ({ kind, className = 'w-9 h-9 sm:w-11 sm:h-11' }) => {
+  if (kind === 'baby') {
+    return (
+      <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+        <circle cx="11" cy="24" r="3.5" fill="#FBD3B6" stroke="#C27D52" strokeWidth="1.8" />
+        <circle cx="37" cy="24" r="3.5" fill="#FBD3B6" stroke="#C27D52" strokeWidth="1.8" />
+        <circle cx="24" cy="25" r="13" fill="#FDE4CF" stroke="#C27D52" strokeWidth="1.8" />
+        <path
+          d="M20.5 12.2c1.2-2.6 4.4-3.2 5.7-1.1 1.1 1.8-.8 3.6-2.8 3.1"
+          stroke="#C27D52"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+        <circle cx="19" cy="24" r="1.6" fill="#7C2D12" />
+        <circle cx="29" cy="24" r="1.6" fill="#7C2D12" />
+        <circle cx="15.8" cy="27.2" r="2" fill="#FDA4AF" fillOpacity="0.65" />
+        <circle cx="32.2" cy="27.2" r="2" fill="#FDA4AF" fillOpacity="0.65" />
+        <path
+          d="M20.5 29.2c1.2 1.6 5.8 1.6 7 0"
+          stroke="#7C2D12"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'bottle') {
+    return (
+      <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+        <g transform="rotate(32 24 24)">
+          <path
+            d="M21 8.5c0-1.6 1.3-3 3-3s3 1.4 3 3v3h-6v-3Z"
+            fill="#FDE68A"
+            stroke="#3B82F6"
+            strokeWidth="1.7"
+          />
+          <rect
+            x="18.5"
+            y="11.5"
+            width="11"
+            height="4"
+            rx="1.8"
+            fill="#93C5FD"
+            stroke="#1D4ED8"
+            strokeWidth="1.7"
+          />
+          <rect
+            x="17"
+            y="15.5"
+            width="14"
+            height="23"
+            rx="4.5"
+            fill="#FFFFFF"
+            stroke="#2563EB"
+            strokeWidth="1.8"
+          />
+          <path
+            d="M18 25h12v9a3.5 3.5 0 0 1-3.5 3.5h-5A3.5 3.5 0 0 1 18 34v-9Z"
+            fill="#DBEAFE"
+          />
+          <path d="M21 20.5h3.5M21 24.5h4.5M21 28.5h3.5" stroke="#60A5FA" strokeWidth="1.6" strokeLinecap="round" />
+        </g>
+      </svg>
+    );
+  }
+  if (kind === 'diaper') {
+    return (
+      <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+        <path
+          d="M10 15h28v7c0 9-5.5 14-14 14s-14-5-14-14v-7Z"
+          fill="#FFFFFF"
+          stroke="#0F766E"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <rect x="10" y="15" width="28" height="5" rx="1.5" fill="#99F6E4" stroke="#0F766E" strokeWidth="1.6" />
+        <path
+          d="M10 22c5.5.8 9.2 5.2 10 13.4M38 22c-5.5.8-9.2 5.2-10 13.4"
+          stroke="#14B8A6"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+        <rect x="12.5" y="16.5" width="4" height="2" rx="1" fill="#0F766E" />
+        <rect x="31.5" y="16.5" width="4" height="2" rx="1" fill="#0F766E" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+      <rect x="17" y="10" width="14" height="14" rx="3" fill="#FDE68A" stroke="#9333EA" strokeWidth="1.7" />
+      <text x="24" y="20" textAnchor="middle" fill="#9333EA" fontSize="9" fontWeight="800">
+        A
+      </text>
+      <rect x="9.5" y="24" width="14" height="14" rx="3" fill="#DDD6FE" stroke="#7E22CE" strokeWidth="1.7" />
+      <text x="16.5" y="34" textAnchor="middle" fill="#6B21A8" fontSize="9" fontWeight="800">
+        B
+      </text>
+      <rect x="24.5" y="24" width="14" height="14" rx="3" fill="#FBCFE8" stroke="#BE185D" strokeWidth="1.7" />
+      <text x="31.5" y="34" textAnchor="middle" fill="#9D174D" fontSize="9" fontWeight="800">
+        C
+      </text>
+    </svg>
+  );
+};
+
+const QuickTagMiniIcon: React.FC<{ kind: 'trend' | 'bottle' | 'soap' }> = ({ kind }) => {
+  if (kind === 'trend') {
+    return <TrendingUp className="w-3.5 h-3.5 text-[#0D9488] shrink-0" strokeWidth={2.2} />;
+  }
+  if (kind === 'bottle') {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+        <rect x="7" y="3" width="6" height="2.5" rx="1" fill="#93C5FD" stroke="#2563EB" strokeWidth="1.3" />
+        <rect x="6" y="6" width="8" height="11" rx="2.5" fill="#EFF6FF" stroke="#2563EB" strokeWidth="1.3" />
+        <path d="M8 10h4M8 13h3" stroke="#3B82F6" strokeWidth="1.2" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 20 20" fill="none" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+      <rect x="4" y="8" width="12" height="8" rx="4" fill="#FCE7F3" stroke="#DB2777" strokeWidth="1.3" />
+      <circle cx="14.5" cy="5.5" r="2" fill="#BAE6FD" stroke="#0284C7" strokeWidth="1.1" />
+      <circle cx="10.5" cy="4.2" r="1.3" fill="#BAE6FD" stroke="#0284C7" strokeWidth="1" />
+    </svg>
+  );
+};
+
+function getBrandTilePalette(brandLabel: string, idx: number): {
+  bgClass: string;
+  accentText: string;
+} {
+  const lower = brandLabel.toLowerCase();
+  const known = FEATURED_FALLBACK_BRANDS.find((b) => lower.includes(b.key) || b.key.includes(lower));
+  if (known) {
+    return { bgClass: known.bgClass, accentText: known.accentText };
+  }
+  const presets = [
+    { bgClass: 'bg-white border-slate-200/90', accentText: 'text-[#0B5ED7]' },
+    { bgClass: 'bg-[#FFF9DB] border-[#FDE68A]', accentText: 'text-[#0284C7]' },
+    { bgClass: 'bg-[#FEF3C7] border-[#FCD34D]', accentText: 'text-[#B45309]' },
+    { bgClass: 'bg-white border-rose-200/80', accentText: 'text-[#9E1B24]' },
+    { bgClass: 'bg-[#EFF6FF] border-[#BFDBFE]', accentText: 'text-[#1D4ED8]' },
+  ];
+  return presets[idx % presets.length];
+}
 
 function withFallbackTiers(list: ProductRecord[]): ProductRecord[] {
   if (list.length === 0) return [];
@@ -1920,14 +2192,31 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     });
   }, [baseShowcaseProducts, activeCategory, categoryPhotoMap, copy.tierNames]);
 
-  // Final filtered SKUs for display
+  // All brands across the store for the Home horizontal brand carousel
+  const allStoreBrandCards = useMemo(() => {
+    const brands = extractBrandsFromProducts(allShowcaseProducts);
+    return brands.map((b) => {
+      const matching = allShowcaseProducts.filter(
+        (p) => ((p.brand || '').trim() || copy.otherBrand).toLowerCase() === b.key
+      );
+      const samplePhoto = matching.find((p) => p.primaryPhotoUrl?.trim())?.primaryPhotoUrl?.trim();
+      const firstCategorySlug = matching[0]?.categorySlug || 'lainnya';
+      return {
+        ...b,
+        samplePhotoUrl: samplePhoto,
+        categorySlug: firstCategorySlug,
+      };
+    });
+  }, [allShowcaseProducts, copy.otherBrand]);
+
+  // Final filtered SKUs for display (supports Home quick filters + Search + Brand + Product views)
   const displayedProducts = useMemo(() => {
     return baseShowcaseProducts.filter((p) => {
-      if (!hasSearchTerm && menuMode === 'brand' && selectedBrand !== 'ALL') {
+      if (!hasSearchTerm && (menuMode === 'brand' || menuMode === 'home') && selectedBrand !== 'ALL') {
         const brandKey = ((p.brand || '').trim() || copy.otherBrand).toLowerCase();
         if (brandKey !== selectedBrand.toLowerCase()) return false;
       }
-      if (!hasSearchTerm && menuMode === 'product' && tierFilter !== 'ALL') {
+      if (!hasSearchTerm && (menuMode === 'product' || menuMode === 'home') && tierFilter !== 'ALL') {
         const t = p.priceTier;
         if (t !== tierFilter) return false;
       }
@@ -1935,7 +2224,6 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     });
   }, [baseShowcaseProducts, hasSearchTerm, menuMode, selectedBrand, tierFilter, copy.otherBrand]);
 
-  // 3 SKUs per row, maximum 2 rows = 6 SKUs per page
   const totalSkuPages = Math.max(1, Math.ceil(displayedProducts.length / SKU_PER_PAGE));
   const safeSkuPage = Math.min(skuPage, totalSkuPages);
   const paginatedProducts = useMemo(() => {
@@ -1943,7 +2231,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return displayedProducts.slice(start, start + SKU_PER_PAGE);
   }, [displayedProducts, safeSkuPage]);
 
-  // Compact 3-column SKU card (zero truncation, zero overlaps, clean thumbnails)
+  // Modern e-commerce 2-column product card with clean photo, quick (+) add button, and crisp pricing
   const renderProductCard = (product: ProductRecord, cardIdx = 0) => {
     const outOfStock = product.stockQty <= 0;
     const effectiveTier = product.priceTier;
@@ -1953,105 +2241,115 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
     return (
       <article
         key={product.id}
-        className={`relative h-full flex flex-col justify-between bg-white rounded-2xl sm:rounded-3xl border transition-all duration-200 overflow-hidden animate-pastel-enter ${theme.border} ${theme.shadow}`}
+        className={`group relative h-full flex flex-col justify-between bg-white rounded-2xl border transition-all duration-200 overflow-hidden hover:-translate-y-0.5 animate-pastel-enter ${theme.border} ${theme.shadow}`}
       >
         <div className="flex-1 flex flex-col">
-          {/* Small clear SKU image */}
-          <div className="p-1.5 sm:p-2.5 pb-0">
-            <div className="relative rounded-xl sm:rounded-2xl overflow-hidden border border-sky-100 bg-[#F8FAFC]">
+          {/* Clean Product Media Surface + Quick (+) Add Button */}
+          <div className="relative p-2 sm:p-2.5 pb-0">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => handleOpenDetail(product)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleOpenDetail(product);
+                }
+              }}
+              aria-label={`${copy.viewInfoBtn} ${product.name}`}
+              className="relative aspect-[4/3] sm:aspect-square rounded-xl overflow-hidden bg-[#F8FAFC] border border-slate-100 cursor-pointer"
+            >
               <ProductVisual
                 categorySlug={product.categorySlug}
                 photoUrl={product.primaryPhotoUrl}
                 alt={`${product.brand} ${product.name}`}
                 fit="contain"
-                className="w-full h-20 sm:h-32 lg:h-36"
+                className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]"
               />
             </div>
+
+            <button
+              type="button"
+              disabled={outOfStock}
+              onClick={(e) => {
+                e.stopPropagation();
+                onBuyProduct(product);
+              }}
+              aria-label={`${copy.buyBtn} ${product.name}`}
+              title={outOfStock ? copy.outOfStock : copy.buyBtn}
+              className="absolute top-3.5 right-3.5 z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/95 hover:bg-[#9E1B24] border border-slate-200/90 hover:border-[#9E1B24] text-[#334155] hover:text-white disabled:bg-slate-100 disabled:text-slate-300 disabled:border-slate-200 flex items-center justify-center shadow-[0_4px_12px_rgba(15,23,42,0.1)] transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Plus className="w-4 h-4 sm:w-4.5 sm:h-4.5" strokeWidth={2.4} />
+            </button>
           </div>
 
-          {/* Unclipped SKU typography */}
-          <div className="px-2 sm:px-4 pt-2 sm:pt-3 pb-2 space-y-1 sm:space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <p className="text-[10px] sm:text-xs font-semibold text-[#0284C7] break-words leading-snug">
+          {/* Clean Product Typography */}
+          <button
+            type="button"
+            onClick={() => handleOpenDetail(product)}
+            className="w-full text-left px-3 sm:px-3.5 pt-2.5 pb-2 space-y-1 flex-1 flex flex-col cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-1 text-[11px] text-[#64748B] leading-tight">
+              <span className="font-semibold text-[#0284C7] truncate">
                 {product.brand}
                 {product.sizeVolume ? ` · ${product.sizeVolume}` : ''}
-              </p>
+              </span>
               {effectiveTier && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold text-[#0369A1] shrink-0">
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#64748B] shrink-0">
                   <TierBadgeIcon tier={effectiveTier} className="w-3 h-3 shrink-0" />
                   <span>{effectiveTier}</span>
                 </span>
               )}
             </div>
 
-            <h3 className="font-display text-[11px] sm:text-sm lg:text-base font-extrabold text-[#1E293B] leading-snug break-words">
+            <h3 className="font-display text-xs sm:text-sm font-bold text-[#1E293B] leading-snug line-clamp-2 break-words">
               {product.name}
             </h3>
 
             {product.variant && (
-              <p className="text-[10px] sm:text-xs text-[#475569] break-words leading-snug">
+              <p className="text-[11px] text-[#64748B] truncate leading-snug">
                 {product.variant}
               </p>
             )}
-
-            <div className="pt-0.5 flex flex-wrap items-end justify-between gap-1">
-              <div className="min-w-0">
-                {discountLabel && product.originalPrice && (
-                  <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                    <span className="font-mono text-[10px] sm:text-xs text-slate-400 line-through tabular-nums">
-                      {formatRupiah(product.originalPrice)}
-                    </span>
-                    <span className="text-[10px] font-bold text-rose-600">{discountLabel}</span>
-                  </div>
-                )}
-                <p className="font-mono text-xs sm:text-base lg:text-lg font-extrabold text-[#0369A1] tabular-nums leading-tight break-words">
-                  {formatRupiah(product.storePrice)}
-                </p>
-              </div>
-              <span
-                className={`text-[10px] sm:text-xs font-bold shrink-0 ${
-                  outOfStock ? 'text-rose-600' : 'text-emerald-700'
-                }`}
-              >
-                {outOfStock ? copy.outOfStock : copy.stockCount.replace('{{qty}}', String(product.stockQty))}
-              </span>
-            </div>
-          </div>
+          </button>
         </div>
 
-        {/* Clean Action Footer sized safely for 3 columns on mobile & desktop */}
-        <div className="px-2 sm:px-3.5 pb-2 sm:pb-3.5 pt-2 flex flex-col gap-1.5 border-t border-sky-100 bg-[#F8FAFC]">
-          <button
-            type="button"
-            disabled={outOfStock}
-            onClick={() => onBuyProduct(product)}
-            className="w-full min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 border border-[#38BDF8] disabled:border-slate-200 text-[#0F172A] font-display font-extrabold text-[11px] sm:text-xs lg:text-sm inline-flex items-center justify-center gap-1 transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_4px_12px_rgba(56,189,248,0.18)] disabled:shadow-none btn-pastel-spring"
+        {/* Clean Price & Quick Stock Footer */}
+        <div className="px-3 sm:px-3.5 pb-3 pt-1.5 flex items-end justify-between gap-1.5">
+          <div className="min-w-0">
+            {discountLabel && product.originalPrice && (
+              <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                <span className="font-mono text-[10px] text-slate-400 line-through tabular-nums">
+                  {formatRupiah(product.originalPrice)}
+                </span>
+                <span className="text-[10px] font-bold text-rose-600">{discountLabel}</span>
+              </div>
+            )}
+            <p className="font-mono text-sm sm:text-base font-extrabold text-[#1E293B] tabular-nums leading-tight">
+              {formatRupiah(product.storePrice)}
+            </p>
+          </div>
+          <span
+            className={`text-[10px] sm:text-[11px] font-semibold shrink-0 ${
+              outOfStock ? 'text-rose-600' : 'text-emerald-700'
+            }`}
           >
-            <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>{outOfStock ? copy.outOfStock : copy.buyBtn}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleOpenDetail(product)}
-            className="w-full min-h-[34px] sm:min-h-[38px] px-2 py-1.5 rounded-xl bg-white border border-sky-200 hover:bg-sky-50 text-[#1E293B] font-bold text-[10px] sm:text-xs leading-tight text-center transition-all cursor-pointer btn-pastel-spring"
-          >
-            {copy.viewInfoBtn}
-          </button>
+            {outOfStock ? copy.outOfStock : copy.stockCount.replace('{{qty}}', String(product.stockQty))}
+          </span>
         </div>
       </article>
     );
   };
 
-  // Renders 3-column × 2-row (max 6 SKU) paginated grid with arrow navigation
+  // Renders clean 2-column (mobile) / 3-column (sm) / 4-column (lg) paginated product grid
   const renderPaginatedSkuGrid = () => {
     if (isLoadingView) {
       return (
-        <div className="grid grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4, 5, 6].map((n) => (
             <div
               key={n}
-              className="bg-white/90 rounded-2xl sm:rounded-3xl border border-sky-200 h-56 sm:h-72 animate-pulse"
+              className="bg-white rounded-2xl border border-slate-200/80 h-56 sm:h-64 animate-pulse"
             />
           ))}
         </div>
@@ -2060,7 +2358,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
     if (errorMsg) {
       return (
-        <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-rose-800 text-sm">
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 text-rose-800 text-sm">
           {errorMsg}
         </div>
       );
@@ -2068,16 +2366,20 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
     if (displayedProducts.length === 0) {
       return (
-        <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 sm:p-10 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-4">
-          <p className="font-display text-lg font-extrabold text-[#1E293B]">
+        <div className="bg-white rounded-2xl border border-slate-200/90 p-7 sm:p-9 text-center shadow-[0_6px_20px_rgba(15,23,42,0.05)] space-y-3.5">
+          <p className="font-display text-base sm:text-lg font-extrabold text-[#1E293B]">
             {hasSearchTerm ? copy.notFoundTitle : copy.noFilterMatchTitle}
           </p>
-          <p className="text-sm text-[#475569] max-w-md mx-auto">{copy.notFoundDesc}</p>
-          {menuMode === 'product' && activeCategory && tierFilter !== 'ALL' ? (
+          <p className="text-xs sm:text-sm text-[#64748B] max-w-md mx-auto">{copy.notFoundDesc}</p>
+          {(menuMode === 'product' || menuMode === 'home') && (tierFilter !== 'ALL' || selectedBrand !== 'ALL') ? (
             <button
               type="button"
-              onClick={() => setTierFilter('ALL')}
-              className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+              onClick={() => {
+                setTierFilter('ALL');
+                setSelectedBrand('ALL');
+                setSkuPage(1);
+              }}
+              className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#0284C7] to-[#14B8A6] text-white font-display font-bold text-xs sm:text-sm cursor-pointer shadow-xs transition-all hover:brightness-[1.04]"
             >
               {copy.showAllCategoryProducts}
             </button>
@@ -2085,7 +2387,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             <button
               type="button"
               onClick={handleResetToHomeMenu}
-              className="min-h-[46px] px-6 py-2.5 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer btn-pastel-spring"
+              className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#0284C7] to-[#14B8A6] text-white font-display font-bold text-xs sm:text-sm cursor-pointer shadow-xs transition-all hover:brightness-[1.04]"
             >
               {copy.seeAllCatBtn}
             </button>
@@ -2096,8 +2398,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* Strict 3 SKUs per row, max 2 rows (6 SKUs per page) */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
           {paginatedProducts.map((product, idx) => renderProductCard(product, idx))}
         </div>
 
@@ -2105,20 +2406,20 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
         {displayedProducts.length > SKU_PER_PAGE && (
           <nav
             aria-label="Navigasi Halaman Produk"
-            className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 shadow-[0_8px_22px_rgba(148,163,184,0.14)]"
+            className="bg-white rounded-2xl border border-slate-200/90 px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-[0_4px_16px_rgba(15,23,42,0.04)]"
           >
             <button
               type="button"
               disabled={safeSkuPage <= 1}
               onClick={() => setSkuPage((p) => Math.max(1, p - 1))}
               aria-label={copy.prevPageAria}
-              className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed btn-pastel-spring"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 bg-[#F8FAFC] hover:bg-sky-50 hover:border-sky-300 disabled:bg-slate-50 disabled:border-slate-100 disabled:text-slate-300 text-[#0F4C81] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               <ChevronLeft className="w-4 h-4 shrink-0" />
               <span>{copy.prevShort}</span>
             </button>
 
-            <span className="text-xs sm:text-sm font-bold text-[#1E293B] text-center tabular-nums">
+            <span className="text-xs sm:text-sm font-bold text-[#334155] text-center tabular-nums">
               {copy.skuPageInfo
                 .replace('{{page}}', String(safeSkuPage))
                 .replace('{{total}}', String(totalSkuPages))
@@ -2130,7 +2431,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
               disabled={safeSkuPage >= totalSkuPages}
               onClick={() => setSkuPage((p) => Math.min(totalSkuPages, p + 1))}
               aria-label={copy.nextPageAria}
-              className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-full border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed btn-pastel-spring"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 bg-[#F8FAFC] hover:bg-sky-50 hover:border-sky-300 disabled:bg-slate-50 disabled:border-slate-100 disabled:text-slate-300 text-[#0F4C81] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               <span>{copy.nextShort}</span>
               <ChevronRight className="w-4 h-4 shrink-0" />
@@ -2234,73 +2535,73 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
             : copy.catalogHeading;
 
   return (
-    <main className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 pt-2.5 sm:pt-5 pb-16 sm:pb-24 space-y-2.5 sm:space-y-4 overflow-x-clip">
-      {/* Compact Catalog Top Header */}
-      <section className="relative bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 p-3 sm:p-4 shadow-[0_12px_30px_rgba(148,163,184,0.14)] animate-pastel-enter">
+    <main className="w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-5 pb-20 sm:pb-24 space-y-4 sm:space-y-5 overflow-x-clip">
+      {/* 1. COMPACT MODERN CATALOG HEADER & QUICK ACTION PILLS */}
+      <section className="bg-white rounded-2xl border border-slate-200/85 p-3.5 sm:p-5 shadow-[0_6px_22px_rgba(15,23,42,0.05)] space-y-3 animate-pastel-enter">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBackHome}
+            aria-label={copy.homeBtn}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-slate-200/90 text-[#1E293B] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-[0_2px_8px_rgba(15,23,42,0.04)]"
+          >
+            <ArrowLeft className="w-4 h-4 text-[#334155] shrink-0" strokeWidth={2.2} />
+            <span>{copy.homeBtn}</span>
+          </button>
 
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBackHome}
-              aria-label={copy.homeBtn}
-              className="min-h-[38px] px-3 sm:px-4 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] font-display font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 btn-pastel-spring"
-            >
-              <Home className="w-4 h-4 shrink-0" />
-              <span>{copy.homeBtn}</span>
-            </button>
-
-            <div className="min-w-0">
-              <h1 className="font-display text-base sm:text-xl font-extrabold text-[#1E293B] leading-snug truncate">
-                {currentHeading}
-              </h1>
-              <p className="text-[11px] sm:text-xs text-[#475569] leading-snug truncate">
-                {store.name} ·{' '}
-                {isHomeMenuView
-                  ? copy.defaultSubtitle
-                  : activeCategory
-                    ? resolveCatalogCategoryLabel(activeCategory)
-                    : copy.categorySubtitle}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (cartCount > 0) onOpenCheckout();
-              }}
-              disabled={cartCount === 0}
-              className={`flex-1 sm:flex-initial min-h-[38px] px-3.5 sm:px-4 py-1.5 rounded-full border text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 btn-pastel-spring ${
-                cartCount > 0
-                  ? 'bg-gradient-to-r from-[#D1FAE5] to-[#A7F3D0] hover:brightness-[1.03] border-[#34D399] text-[#064E3B] cursor-pointer shadow-sm'
-                  : 'bg-[#F8FAFC] border-sky-200 text-slate-500 cursor-not-allowed'
-              }`}
-            >
-              <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span>{copy.cartSummaryBtn.replace('{{count}}', String(cartCount))}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenRating}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#FEF3C7] to-[#FDE68A] hover:brightness-[1.03] border border-[#FCD34D] text-[#1E293B] text-xs sm:text-sm font-display font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs btn-pastel-spring"
-            >
-              <Star className="w-3.5 h-3.5 text-[#B45309] fill-[#F59E0B] shrink-0" />
-              <span>{copy.rateBtn}</span>
-            </button>
+          <div className="min-w-0 flex-1">
+            <h1 className="font-display text-lg sm:text-xl font-extrabold text-[#1E293B] leading-tight truncate">
+              {currentHeading}
+            </h1>
+            <p className="text-[11px] sm:text-xs text-[#64748B] leading-snug truncate mt-0.5">
+              {store.name} ·{' '}
+              {isHomeMenuView
+                ? copy.defaultSubtitle
+                : activeCategory
+                  ? resolveCatalogCategoryLabel(activeCategory)
+                  : copy.categorySubtitle}
+            </p>
           </div>
         </div>
 
-        {/* Sub-navigation bar only when inside a menu or searching */}
+        {/* Horizontal Quick Action Pills: Keranjang & Beri Penilaian */}
+        <div className="grid grid-cols-2 gap-2.5 sm:flex sm:items-center sm:gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              if (cartCount > 0) onOpenCheckout();
+            }}
+            disabled={cartCount === 0}
+            className={`min-h-[42px] px-3.5 sm:px-5 py-2 rounded-full border text-xs sm:text-sm font-display font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
+              cartCount > 0
+                ? 'bg-[#EBF5FF] hover:bg-[#DBEAFE] border-[#93C5FD] text-[#0F4C81] cursor-pointer shadow-[0_3px_10px_rgba(59,130,246,0.12)]'
+                : 'bg-[#F0F7FF] border-[#CFE3FA] text-[#1E4B7A] opacity-90 cursor-not-allowed'
+            }`}
+          >
+            <ShoppingCart className="w-4 h-4 shrink-0 text-[#0284C7]" strokeWidth={2} />
+            <span className="truncate tabular-nums">
+              {copy.cartSummaryBtn.replace('{{count}}', String(cartCount))}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenRating}
+            className="min-h-[42px] px-3.5 sm:px-5 py-2 rounded-full bg-[#FFF7DB] hover:bg-[#FEF0C3] border border-[#F5CF74] text-[#78350F] text-xs sm:text-sm font-display font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_3px_10px_rgba(245,158,11,0.1)]"
+          >
+            <Star className="w-4 h-4 text-[#D97706] fill-[#F59E0B] shrink-0" strokeWidth={2} />
+            <span className="truncate">{copy.rateBtn}</span>
+          </button>
+        </div>
+
+        {/* Sub-navigation bar only when inside a sub-menu or searching */}
         {!isHomeMenuView && (
-          <div className="mt-2.5 pt-2.5 border-t border-sky-100 flex flex-col md:flex-row md:items-center justify-between gap-2">
+          <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleResetToHomeMenu}
-                className="min-h-[36px] px-3 py-1 rounded-full bg-[#F8FAFC] hover:bg-sky-50 border border-sky-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1 cursor-pointer btn-pastel-spring"
+                className="min-h-[36px] px-3 py-1 rounded-full bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 text-[#1E293B] text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>{copy.backToCatalogMenu}</span>
@@ -2315,7 +2616,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     setTierFilter('ALL');
                     setSkuPage(1);
                   }}
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer btn-pastel-spring"
+                  className="min-h-[36px] px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0369A1] text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                   <span>{copy.backToCategories}</span>
@@ -2329,7 +2630,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     setSelectedBrand('ALL');
                     setSkuPage(1);
                   }}
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#92400E] text-xs font-bold inline-flex items-center gap-1 cursor-pointer btn-pastel-spring"
+                  className="min-h-[36px] px-3 py-1 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#92400E] text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                   <span>{copy.backToBrandList}</span>
@@ -2339,8 +2640,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
 
             <div className="flex flex-wrap items-center gap-1.5">
               <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5 flex-1 sm:flex-initial">
-                <div className="relative min-w-[150px] sm:w-52 flex-1">
-                  <Search className="w-3.5 h-3.5 text-[#0284C7] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <div className="relative min-w-[150px] sm:w-56 flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchInput}
@@ -2353,14 +2654,14 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                     }}
                     placeholder={copy.searchPlaceholder}
                     aria-label={copy.searchAria}
-                    className="w-full min-h-[36px] pl-8 pr-7 py-1 rounded-full bg-[#F8FAFC] border border-sky-200 text-xs text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
+                    className="w-full min-h-[36px] pl-8 pr-7 py-1 rounded-full bg-[#F8FAFC] border border-slate-200 text-xs text-[#1E293B] placeholder:text-slate-400 focus:border-[#0EA5E9] focus:bg-white focus:outline-none"
                   />
                   {(searchInput || activeSearchQuery) && (
                     <button
                       type="button"
                       onClick={handleClearSearch}
                       aria-label="Reset"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-sky-100 text-slate-400 hover:text-[#1E293B] flex items-center justify-center cursor-pointer"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-[#1E293B] flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -2368,7 +2669,7 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 </div>
                 <button
                   type="submit"
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-[#BAE6FD] hover:bg-[#7DD3FC] border border-[#38BDF8] text-[#0F172A] text-xs font-extrabold cursor-pointer shrink-0"
+                  className="min-h-[36px] px-3.5 py-1 rounded-full bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#14B8A6] hover:brightness-[1.04] text-white text-xs font-bold cursor-pointer shrink-0 shadow-xs"
                 >
                   {copy.searchBtn}
                 </button>
@@ -2379,8 +2680,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 onClick={() => handleOpenMenu('brand')}
                 className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-all ${
                   !hasSearchTerm && menuMode === 'brand'
-                    ? 'bg-[#0284C7] border-[#0284C7] text-white'
-                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                    ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                    : 'bg-white border-slate-200 text-[#334155] hover:bg-slate-50'
                 }`}
               >
                 <Tag className="w-3.5 h-3.5 shrink-0" />
@@ -2392,8 +2693,8 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
                 onClick={() => handleOpenMenu('product')}
                 className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-all ${
                   !hasSearchTerm && menuMode === 'product'
-                    ? 'bg-[#0284C7] border-[#0284C7] text-white'
-                    : 'bg-white border-sky-200 text-[#1E293B] hover:bg-sky-50'
+                    ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                    : 'bg-white border-slate-200 text-[#334155] hover:bg-slate-50'
                 }`}
               >
                 <Package className="w-3.5 h-3.5 shrink-0" />
@@ -2405,104 +2706,323 @@ export const ConsumerCatalogView: React.FC<ConsumerCatalogViewProps> = ({
       </section>
 
       {/* ===================================================================== */}
-      {/* VIEW 1: TAMPILAN AWAL KATALOG — HANYA 3 MENU UTAMA                    */}
-      {/* 1. Pencarian | 2. Brand | 3. Produk                                   */}
+      {/* VIEW 1: MODERN E-COMMERCE CATALOG HOME                                */}
+      {/* 1. Modern Search + Quick Tags | 2. Brand Carousel | 3. Category Grid  */}
+      {/* + Horizontal Tier Pills | 4. Clean 2-Column Product Preview Grid      */}
       {/* ===================================================================== */}
       {isHomeMenuView && (
-        <section aria-label={copy.catalogHeading} className="space-y-2.5 sm:space-y-3.5">
+        <section aria-label={copy.catalogHeading} className="space-y-5">
           {allShowcaseProducts.length === 0 && !showcaseLoading ? (
-            <div className="bg-white/95 rounded-3xl border border-sky-200 p-8 text-center shadow-[0_14px_36px_rgba(148,163,184,0.16)] space-y-3 animate-pastel-enter">
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-8 text-center shadow-[0_6px_22px_rgba(15,23,42,0.05)] space-y-3 animate-pastel-enter">
               <p className="font-display text-lg font-extrabold text-[#1E293B]">
                 {copy.noCategoryTitle}
               </p>
-              <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto">{copy.noCategoryDesc}</p>
+              <p className="text-xs sm:text-sm text-[#64748B] max-w-md mx-auto">{copy.noCategoryDesc}</p>
               <button
                 type="button"
                 onClick={onBackHome}
-                className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] border border-[#7DD3FC] text-[#1E293B] font-display font-extrabold text-sm cursor-pointer shadow-xs btn-pastel-spring"
+                className="min-h-[42px] px-5 py-2 rounded-full bg-gradient-to-r from-[#0284C7] to-[#14B8A6] text-white font-display font-bold text-sm cursor-pointer shadow-xs transition-all hover:brightness-[1.04]"
               >
                 {copy.backHomeBtn}
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5 sm:space-y-3.5">
-              {/* Menu 1: Pencarian (Input ketik nama produk) */}
-              <div className="bg-white/95 rounded-2xl sm:rounded-3xl border border-sky-200 p-3.5 sm:p-5 shadow-[0_12px_30px_rgba(148,163,184,0.14)] space-y-2.5 animate-pastel-enter">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#E0F2FE] border border-[#BAE6FD] flex items-center justify-center text-[#0284C7] shrink-0">
-                    <Search className="w-4 h-4 sm:w-5 sm:h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-display text-sm sm:text-lg font-extrabold text-[#1E293B] leading-snug">
-                      1. {copy.menuSearchTitle}
-                    </h2>
-                    <p className="text-[11px] sm:text-xs text-[#475569] leading-snug break-words">
-                      {copy.menuSearchSubtitle}
-                    </p>
-                  </div>
-                </div>
-
-                <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-                  <div className="relative flex-1 min-w-0">
-                    <Search className="w-4 h-4 text-[#0284C7] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder={copy.menuSearchInputPlaceholder}
-                      aria-label={copy.searchAria}
-                      className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl sm:rounded-2xl bg-[#F8FAFC] border border-sky-200 text-xs sm:text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-[#38BDF8] focus:bg-white focus:outline-none"
-                    />
-                  </div>
+            <div className="space-y-5">
+              {/* SECTION 1: MODERN SEARCH BAR + POPULAR QUICK SEARCH CHIPS */}
+              <div className="bg-white rounded-2xl border border-slate-200/85 p-3 sm:p-4 shadow-[0_6px_22px_rgba(15,23,42,0.05)] space-y-2.5 animate-pastel-enter">
+                <form
+                  onSubmit={handleSearchSubmit}
+                  className="flex items-center gap-2 rounded-xl bg-[#F8FAFC] border border-slate-200/90 pl-3 pr-1.5 py-1.5 focus-within:border-[#0EA5E9] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#0EA5E9]/15 transition-all"
+                >
+                  <Search className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-slate-400 shrink-0" strokeWidth={2} />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder={
+                      language === 'id'
+                        ? 'Cari produk, merek, atau kategori...'
+                        : copy.menuSearchInputPlaceholder
+                    }
+                    aria-label={copy.searchAria}
+                    className="flex-1 min-w-0 bg-transparent py-1.5 text-xs sm:text-sm text-[#1E293B] placeholder:text-slate-400 focus:outline-none"
+                  />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      onClick={handleClearSearch}
+                      aria-label="Reset"
+                      className="w-7 h-7 rounded-full hover:bg-slate-200/70 text-slate-400 hover:text-[#1E293B] flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="submit"
-                    className="min-h-[42px] px-4 sm:px-5 py-2 rounded-xl sm:rounded-2xl bg-gradient-to-r from-[#BAE6FD] via-[#7DD3FC] to-[#A7F3D0] hover:brightness-[1.03] border border-[#38BDF8] text-[#0F172A] text-xs sm:text-sm font-display font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs btn-pastel-spring"
+                    className="min-h-[38px] px-4 sm:px-5 py-1.5 rounded-xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#14B8A6] hover:brightness-[1.04] text-white text-xs sm:text-sm font-display font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-[0_4px_12px_rgba(14,165,233,0.28)]"
                   >
                     {copy.searchBtn}
                   </button>
                 </form>
+
+                {/* Quick Search Popular Chips */}
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                  {QUICK_SEARCH_TAGS.map((tag) => (
+                    <button
+                      key={tag.key}
+                      type="button"
+                      onClick={() => {
+                        setSearchInput(tag.label);
+                        setMenuMode('search');
+                        setActiveCategory(null);
+                        setSelectedBrand('ALL');
+                        setTierFilter('ALL');
+                        setActiveSearchQuery(tag.label);
+                        setSkuPage(1);
+                      }}
+                      className="min-h-[32px] px-3 py-1 rounded-full bg-[#F8FAFC] hover:bg-[#F0F9FF] border border-slate-200/90 hover:border-sky-300 text-[#334155] hover:text-[#0369A1] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    >
+                      <QuickTagMiniIcon kind={tag.kind} />
+                      <span>{tag.label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {/* Menu 2 (Brand) & Menu 3 (Produk) — Simetris 2 Kolom */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5">
-                {/* Menu 2: Brand */}
-                <button
-                  type="button"
-                  onClick={() => handleOpenMenu('brand')}
-                  className="text-left bg-white/95 hover:bg-[#FFFBEB]/60 rounded-2xl sm:rounded-3xl border border-amber-200 hover:border-amber-300 p-3.5 sm:p-5 shadow-[0_12px_30px_rgba(148,163,184,0.14)] flex items-center gap-3 transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring animate-pastel-enter"
-                >
-                  <div className="w-11 h-11 sm:w-13 sm:h-13 rounded-xl sm:rounded-2xl bg-[#FEF3C7] border border-[#FCD34D] flex items-center justify-center text-[#B45309] shrink-0">
-                    <Tag className="w-5 h-5 sm:w-6 sm:h-6" />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] leading-snug">
-                      2. {copy.menuBrandTitle}
-                    </h2>
-                    <p className="text-[11px] sm:text-xs text-[#475569] leading-snug break-words">
-                      {copy.menuBrandSubtitle}
-                    </p>
-                  </div>
-                </button>
+              {/* SECTION 2: HORIZONTAL BRAND CAROUSEL */}
+              <div className="space-y-2.5 animate-pastel-enter">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-tight">
+                    Pilih Berdasarkan Brand
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenMenu('brand')}
+                    className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#64748B] hover:text-[#9E1B24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span>Lihat Semua Brand</span>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
 
-                {/* Menu 3: Produk */}
-                <button
-                  type="button"
-                  onClick={() => handleOpenMenu('product')}
-                  className="text-left bg-white/95 hover:bg-[#ECFDF5]/60 rounded-2xl sm:rounded-3xl border border-emerald-200 hover:border-emerald-300 p-3.5 sm:p-5 shadow-[0_12px_30px_rgba(148,163,184,0.14)] flex items-center gap-3 transition-all cursor-pointer hover:-translate-y-0.5 btn-pastel-spring animate-pastel-enter"
-                >
-                  <div className="w-11 h-11 sm:w-13 sm:h-13 rounded-xl sm:rounded-2xl bg-[#D1FAE5] border border-[#6EE7B7] flex items-center justify-center text-[#047857] shrink-0">
-                    <Package className="w-5 h-5 sm:w-6 sm:h-6" />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1E293B] leading-snug">
-                      3. {copy.menuProductTitle}
-                    </h2>
-                    <p className="text-[11px] sm:text-xs text-[#475569] leading-snug break-words">
-                      {copy.menuProductSubtitle}
-                    </p>
-                  </div>
-                </button>
+                <div className="flex items-start gap-2.5 sm:gap-3 overflow-x-auto pb-1.5 px-0.5 snap-x">
+                  {(allStoreBrandCards.length > 0
+                    ? allStoreBrandCards.slice(0, 12)
+                    : FEATURED_FALLBACK_BRANDS.map((fb) => ({
+                        key: fb.key,
+                        label: fb.label,
+                        count: 0,
+                        samplePhotoUrl: undefined,
+                        categorySlug: 'perlengkapan-baby',
+                      }))
+                  ).map((brandItem, idx) => {
+                    const isSelectedBrand =
+                      selectedBrand !== 'ALL' &&
+                      selectedBrand.toLowerCase() === brandItem.label.toLowerCase();
+                    const palette = getBrandTilePalette(brandItem.label, idx);
+                    const hasRealBrand = allStoreBrandCards.length > 0;
+                    const words = brandItem.label.trim().split(/\s+/);
+                    const shortPrimary = words.length > 1 ? words[words.length - 1] : brandItem.label;
+                    const shortPrefix = words.length > 1 ? words.slice(0, -1).join(' ') : '';
+
+                    return (
+                      <button
+                        key={brandItem.key}
+                        type="button"
+                        onClick={() => {
+                          if (hasRealBrand) {
+                            setSelectedBrand((prev) =>
+                              prev.toLowerCase() === brandItem.label.toLowerCase()
+                                ? 'ALL'
+                                : brandItem.label
+                            );
+                            setSkuPage(1);
+                          } else {
+                            setSearchInput(brandItem.label);
+                            setMenuMode('search');
+                            setActiveCategory(null);
+                            setSelectedBrand('ALL');
+                            setTierFilter('ALL');
+                            setActiveSearchQuery(brandItem.label);
+                            setSkuPage(1);
+                          }
+                        }}
+                        className="group w-[78px] sm:w-[88px] shrink-0 snap-start flex flex-col items-center gap-1.5 text-center cursor-pointer"
+                      >
+                        <div
+                          className={`w-[74px] h-[74px] sm:w-[84px] sm:h-[84px] rounded-xl border flex flex-col items-center justify-center p-2 overflow-hidden transition-all shadow-[0_4px_12px_rgba(15,23,42,0.05)] group-hover:-translate-y-0.5 ${
+                            isSelectedBrand
+                              ? 'ring-2 ring-[#0EA5E9] border-[#0EA5E9] bg-[#F0F9FF]'
+                              : palette.bgClass
+                          }`}
+                        >
+                          {brandItem.samplePhotoUrl ? (
+                            <ProductVisual
+                              categorySlug={brandItem.categorySlug}
+                              photoUrl={brandItem.samplePhotoUrl}
+                              alt={brandItem.label}
+                              fit="contain"
+                              className="w-full h-full"
+                            />
+                          ) : (
+                            <div className="flex flex-col items-center justify-center leading-none text-center px-0.5">
+                              {shortPrefix && (
+                                <span className="text-[9px] font-bold tracking-wide text-slate-500 uppercase mb-0.5 truncate max-w-[62px]">
+                                  {shortPrefix}
+                                </span>
+                              )}
+                              <span
+                                className={`font-display text-xs sm:text-sm font-black tracking-tight truncate max-w-[66px] ${palette.accentText}`}
+                              >
+                                {shortPrimary}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold leading-tight line-clamp-2 w-full ${
+                            isSelectedBrand ? 'text-[#0284C7] font-extrabold' : 'text-[#334155]'
+                          }`}
+                        >
+                          {brandItem.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* SECTION 3: VISUAL CATEGORY GRID (4-COLUMN SOFT PASTEL) + HORIZONTAL TIER FILTER PILLS */}
+              <div className="space-y-3 animate-pastel-enter">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1E293B] leading-tight">
+                    Kategori Produk
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenMenu('product')}
+                    className="inline-flex items-center gap-0.5 text-xs font-semibold text-[#64748B] hover:text-[#9E1B24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span>Lihat Semua</span>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
+
+                {/* Cheerful 4-Column Category Grid */}
+                <div className="grid grid-cols-4 gap-2 sm:gap-3">
+                  {visibleCategories.length > 0
+                    ? visibleCategories.slice(0, 8).map((cat, idx) => {
+                        const label = getCategoryName(cat.slug, cat.name);
+                        const themeIdx = resolveVisualCategoryThemeIndex(`${cat.slug} ${label}`, idx);
+                        const visualTheme = VISUAL_CATEGORY_THEMES[themeIdx];
+                        return (
+                          <button
+                            key={cat.slug}
+                            type="button"
+                            onClick={() => {
+                              setMenuMode('product');
+                              handleSelectCategory(cat.slug);
+                            }}
+                            className={`group rounded-2xl border p-2.5 sm:p-3.5 flex flex-col items-center justify-center gap-1.5 text-center transition-all cursor-pointer hover:-translate-y-0.5 shadow-[0_3px_10px_rgba(15,23,42,0.03)] ${visualTheme.cardClass}`}
+                          >
+                            <CatalogCategoryArtwork
+                              kind={visualTheme.iconKind}
+                              className="w-9 h-9 sm:w-11 sm:h-11 transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <span className="font-display text-[10px] sm:text-xs font-bold leading-tight line-clamp-2 break-words w-full">
+                              {label}
+                            </span>
+                          </button>
+                        );
+                      })
+                    : FALLBACK_VISUAL_CATEGORIES.map((cat) => {
+                        const visualTheme = VISUAL_CATEGORY_THEMES[cat.themeIdx];
+                        return (
+                          <button
+                            key={cat.slug}
+                            type="button"
+                            onClick={() => {
+                              setSearchInput(cat.searchQuery);
+                              setMenuMode('search');
+                              setActiveCategory(null);
+                              setSelectedBrand('ALL');
+                              setTierFilter('ALL');
+                              setActiveSearchQuery(cat.searchQuery);
+                              setSkuPage(1);
+                            }}
+                            className={`group rounded-2xl border p-2.5 sm:p-3.5 flex flex-col items-center justify-center gap-1.5 text-center transition-all cursor-pointer hover:-translate-y-0.5 shadow-[0_3px_10px_rgba(15,23,42,0.03)] ${visualTheme.cardClass}`}
+                          >
+                            <CatalogCategoryArtwork
+                              kind={visualTheme.iconKind}
+                              className="w-9 h-9 sm:w-11 sm:h-11 transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <span className="font-display text-[10px] sm:text-xs font-bold leading-tight line-clamp-2 break-words w-full">
+                              {cat.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                </div>
+
+                {/* Horizontal Filter Pills: Semua (active), Gold, Platinum, Premium */}
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5 pt-0.5">
+                  {(
+                    [
+                      { key: 'ALL', label: copy.tierNames.ALL },
+                      { key: 'GOLD', label: copy.tierNames.GOLD },
+                      { key: 'PLATINUM', label: copy.tierNames.PLATINUM },
+                      { key: 'PREMIUM', label: copy.tierNames.PREMIUM },
+                    ] as Array<{ key: 'ALL' | PriceTier; label: string }>
+                  ).map((pill) => {
+                    const isActive = tierFilter === pill.key;
+                    const styleClass =
+                      pill.key === 'ALL'
+                        ? isActive
+                          ? 'bg-[#E6F7F5] border-[#2DD4BF] text-[#0F766E] font-extrabold shadow-2xs'
+                          : 'bg-white border-slate-200/90 text-[#475569] hover:border-teal-300'
+                        : pill.key === 'GOLD'
+                          ? isActive
+                            ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E] font-extrabold shadow-2xs'
+                            : 'bg-[#FFFDF5] border-[#F5D08A] text-[#92400E] hover:bg-[#FEF3C7]'
+                          : isActive
+                            ? 'bg-[#EBF5FF] border-[#38BDF8] text-[#0F4C81] font-extrabold shadow-2xs'
+                            : 'bg-white border-slate-200/90 text-[#475569] hover:border-sky-300';
+
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => {
+                          setTierFilter(pill.key);
+                          setSkuPage(1);
+                        }}
+                        className={`min-h-[36px] px-4 py-1.5 rounded-full border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${styleClass}`}
+                      >
+                        {pill.label}
+                      </button>
+                    );
+                  })}
+
+                  {selectedBrand !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBrand('ALL');
+                        setSkuPage(1);
+                      }}
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-full border border-rose-200 bg-rose-50 text-[#9E1B24] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors hover:bg-rose-100"
+                    >
+                      <span>{selectedBrand}</span>
+                      <X className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* SECTION 4: PRODUCT PREVIEW GRID (2-COLUMN MOBILE / 3-4 COL DESKTOP) */}
+              <div className="space-y-3 animate-pastel-enter">
+                {renderPaginatedSkuGrid()}
               </div>
             </div>
           )}

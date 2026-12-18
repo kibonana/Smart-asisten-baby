@@ -815,7 +815,7 @@ export const InitialLoginView: React.FC<InitialLoginViewProps> = ({
   return (
     <main className="relative min-h-[100dvh] w-full flex flex-col justify-between overflow-x-clip bg-[#F6F3EE]">
       {/* Brand Header (Muted Burgundy/Crimson ending cleanly with rounded-b-3xl) + Language Switcher */}
-      <header className="relative z-20 w-full bg-gradient-to-br from-[#9E1B24] via-[#8F1820] to-[#7F151C] text-white rounded-b-3xl overflow-hidden shadow-[0_8px_24px_rgba(127,21,28,0.18)]">
+      <header className="relative z-50 w-full bg-gradient-to-br from-[#9E1B24] via-[#8F1820] to-[#7F151C] text-white rounded-b-3xl overflow-visible shadow-[0_8px_24px_rgba(127,21,28,0.18)]">
         <div className="w-full max-w-2xl mx-auto px-4 sm:px-6 pt-4 pb-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button

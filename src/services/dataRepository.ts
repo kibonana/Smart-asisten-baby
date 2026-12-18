@@ -1695,7 +1695,7 @@ export const dataRepository = {
   findNearestStores: async (
     latitude: number,
     longitude: number,
-    limit = 5
+    limit = 20
   ): Promise<Array<{ store: StorePublicInfo; distanceKm: number }>> => {
     const stores = await dataRepository.discoverStores();
     return stores
@@ -1704,7 +1704,8 @@ export const dataRepository = {
           typeof s.latitude === 'number' &&
           Number.isFinite(s.latitude) &&
           typeof s.longitude === 'number' &&
-          Number.isFinite(s.longitude)
+          Number.isFinite(s.longitude) &&
+          !(s.latitude === 0 && s.longitude === 0)
       )
       .map((store) => ({
         store,

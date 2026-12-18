@@ -72,6 +72,115 @@ export function doesDeveloperAdMatchStore(
   return true;
 }
 
+export function isSafeAdBannerUrl(rawUrl?: string | null): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2000000) return false;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//');
+  }
+  if (/^data:image\/(png|jpe?g|webp|gif|avif|svg\+xml);base64,/i.test(trimmed)) {
+    return true;
+  }
+  if (/^blob:/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export interface ConsumerAdTargetingContext {
+  categoryFilter?: string;
+  provinceFilter?: string;
+  cityFilter?: string;
+  selectedStore?: Pick<StorePublicInfo, 'id' | 'businessCategory' | 'province' | 'city'> | null;
+  nearbyStores?: Array<Pick<StorePublicInfo, 'id' | 'businessCategory' | 'province' | 'city'>>;
+  activeStores?: Array<Pick<StorePublicInfo, 'id' | 'businessCategory' | 'province' | 'city'>>;
+}
+
+/**
+ * Evaluates targeted developer ads (category/province/city/store) against the
+ * Consumer Home screen context while preserving all targeting rules from
+ * Manajemen Iklan Terarah Duluin.
+ */
+export function doesDeveloperAdMatchConsumerContext(
+  ad: {
+    targetCategory?: string;
+    targetProvince?: string;
+    targetCity?: string;
+    targetStoreIds?: number[];
+  } | null | undefined,
+  ctx: ConsumerAdTargetingContext
+): boolean {
+  if (!ad) return false;
+  const targetCat = normalizeStoreIdentity(ad.targetCategory || '');
+  const targetProv = normalizeStoreIdentity(ad.targetProvince || '');
+  const targetCity = normalizeStoreIdentity(ad.targetCity || '');
+  const targetIds = Array.isArray(ad.targetStoreIds)
+    ? ad.targetStoreIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+
+  // Global ad without restrictions matches all consumer home sessions
+  if (!targetCat && !targetProv && !targetCity && targetIds.length === 0) {
+    return true;
+  }
+
+  const filterCat = normalizeStoreIdentity(ctx.categoryFilter || '');
+  const filterProv = normalizeStoreIdentity(ctx.provinceFilter || '');
+  const filterCity = normalizeStoreIdentity(ctx.cityFilter || '');
+  const hasExplicitFilter = Boolean(filterCat || filterProv || filterCity);
+
+  // Respect explicit category/province/city filters selected by the consumer
+  if (filterCat && targetCat && targetCat !== filterCat) {
+    return false;
+  }
+  if (filterProv && targetProv && targetProv !== filterProv) {
+    return false;
+  }
+  if (
+    filterCity &&
+    targetCity &&
+    !filterCity.includes(targetCity) &&
+    !targetCity.includes(filterCity)
+  ) {
+    return false;
+  }
+
+  // If the consumer actively filtered stores, match against those filtered stores
+  const activePool = Array.isArray(ctx.activeStores) ? ctx.activeStores : [];
+  const nearbyPool = Array.isArray(ctx.nearbyStores) ? ctx.nearbyStores : [];
+
+  if (hasExplicitFilter) {
+    if (activePool.length > 0) {
+      return activePool.some((s) => doesDeveloperAdMatchStore(ad, s));
+    }
+    // If store list hasn't loaded yet, match against explicit filter fields when no store-ID lock exists
+    if (targetIds.length > 0) return false;
+    if (targetCat && filterCat !== targetCat) return false;
+    if (targetProv && filterProv !== targetProv) return false;
+    if (targetCity && !filterCity.includes(targetCity) && !targetCity.includes(filterCity)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Default Beranda Konsumen (no explicit filter): check selectedStore, nearby GPS stores, then active stores
+  if (ctx.selectedStore && doesDeveloperAdMatchStore(ad, ctx.selectedStore)) {
+    return true;
+  }
+  if (nearbyPool.length > 0) {
+    return nearbyPool.some((s) => doesDeveloperAdMatchStore(ad, s));
+  }
+  if (activePool.length > 0) {
+    return activePool.some((s) => doesDeveloperAdMatchStore(ad, s));
+  }
+  return false;
+}
+
 const memoryRotationOffsets = new Map<string, number>();
 
 function readBrandRotationOffset(scopeKey: string, advance: boolean): number {

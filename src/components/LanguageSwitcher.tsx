@@ -61,7 +61,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({ className = 
         <div
           role="listbox"
           aria-label={t('lang.menuTitle')}
-          className="absolute end-0 mt-2 w-60 sm:w-64 max-h-[70vh] overflow-y-auto rounded-3xl bg-white/98 backdrop-blur-md border border-sky-200 shadow-[0_20px_48px_rgba(148,163,184,0.34)] p-2 z-50 animate-pastel-pop"
+          className="absolute right-0 top-full mt-2 w-60 sm:w-64 max-h-[70vh] overflow-y-auto rounded-3xl bg-white/98 backdrop-blur-md border border-sky-200 shadow-[0_20px_48px_rgba(148,163,184,0.34)] p-2 z-[999] animate-pastel-pop"
         >
           <p className="px-3 pt-1 pb-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#475569]">
             {t('lang.menuTitle')}

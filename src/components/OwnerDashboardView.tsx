@@ -1258,29 +1258,46 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
     setLocatingBranchGps(true);
     setBranchMsg(null);
-    try {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          saveCachedGpsCoords(pos.coords.latitude, pos.coords.longitude);
-          setBranchLat(pos.coords.latitude.toFixed(6));
-          setBranchLng(pos.coords.longitude.toFixed(6));
-          setLocatingBranchGps(false);
-        },
-        () => {
-          setBranchMsg({
-            type: 'err',
-            text: ex.errGpsCapture,
-          });
-          setLocatingBranchGps(false);
-        },
-        { enableHighAccuracy: true, timeout: 12000 }
-      );
-    } catch {
+
+    const onPosSuccess = (pos: GeolocationPosition) => {
+      const lat = Number(pos.coords.latitude.toFixed(6));
+      const lng = Number(pos.coords.longitude.toFixed(6));
+      saveCachedGpsCoords(lat, lng);
+      setBranchLat(String(lat));
+      setBranchLng(String(lng));
+      setLocatingBranchGps(false);
+    };
+
+    const onPosFailure = () => {
       setBranchMsg({
         type: 'err',
         text: ex.errGpsCapture,
       });
       setLocatingBranchGps(false);
+    };
+
+    try {
+      navigator.geolocation.getCurrentPosition(
+        onPosSuccess,
+        (err) => {
+          if (err.code !== err.PERMISSION_DENIED) {
+            try {
+              navigator.geolocation.getCurrentPosition(
+                onPosSuccess,
+                onPosFailure,
+                { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
+              );
+              return;
+            } catch {
+              // Fall through
+            }
+          }
+          onPosFailure();
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    } catch {
+      onPosFailure();
     }
   };
 
@@ -1981,7 +1998,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       type="button"
                       disabled={locatingBranchGps}
                       onClick={handleCaptureBranchGps}
-                      className="min-h-[36px] px-3 py-1 rounded-full bg-white border border-sky-200 text-xs font-bold text-[#0369A1] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[36px] px-3 py-1 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       {locatingBranchGps ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1991,6 +2008,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       {ex.captureGpsBtn}
                     </button>
                   </div>
+                  <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 font-medium">
+                    Pastikan perangkat berada tepat di area cabang toko saat mengambil koordinat GPS agar akurat di pencarian Toko Terdekat.
+                  </p>
                   <div className="grid grid-cols-2 gap-2.5">
                     <input
                       type="text"

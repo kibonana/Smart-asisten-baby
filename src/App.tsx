@@ -17,7 +17,6 @@ import { DeveloperPortalErrorBoundary } from './components/DeveloperPortalErrorB
 import { DeveloperPortalView } from './components/DeveloperPortalView';
 import { DevicePermissionsModal } from './components/DevicePermissionsModal';
 import { DuluinBackdrop } from './components/DuluinBackdrop';
-import { HomeAdBannerBar } from './components/HomeAdBannerBar';
 import { InitialLoginView } from './components/InitialLoginView';
 import { LandingView } from './components/LandingView';
 import { DuluinLogoMark, PastelBagHeartIcon } from './components/MockupIcons';
@@ -1746,6 +1745,7 @@ export default function App() {
             <ConsumerStoreSelectorView
               consumer={consumerAccount}
               isOnline={isOnline}
+              selectedStore={selectedStore}
               focusReceiptNumber={pendingDeepLink?.receiptNumber}
               onSelectStore={(store) => {
                 setPendingDeepLink(null);
@@ -1954,15 +1954,6 @@ export default function App() {
             />
           </main>
         )}
-
-        {homeAds.banners.length > 0 &&
-          selectedStore &&
-          selectedStore.isActive &&
-          (view === 'catalog' || view === 'checkout' || view === 'rating') && (
-            <div className="w-full max-w-7xl 2xl:max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 mt-2 pb-12">
-              <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />
-            </div>
-          )}
 
         {view === 'staff' && !isBarcodeConsumerMode && (
           <RoleErrorBoundary

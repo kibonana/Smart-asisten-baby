@@ -1944,7 +1944,9 @@ export async function fetchStoreCredentialVerifierFromFirestore(
     if (!snap.exists()) return null;
     return snap.data() as StoreAuthSettingDoc;
   } catch (error) {
-    handleOrFallback(error, OperationType.GET, path);
+    if (!isFirestorePermissionError(error)) {
+      handleOrFallback(error, OperationType.GET, path);
+    }
     return null;
   }
 }
@@ -2512,7 +2514,9 @@ export async function peekNextOrderNumberInFirestore(
     const lastSeq = sameDay ? Math.max(0, Math.floor(Number(data.lastSequence) || 0)) : 0;
     return buildAllocatedOrderNumber(sid, storeName, lastSeq + 1, todayKey);
   } catch (error) {
-    handleOrFallback(error, OperationType.GET, path);
+    if (!isFirestorePermissionError(error)) {
+      handleOrFallback(error, OperationType.GET, path);
+    }
     return null;
   }
 }
@@ -3098,7 +3102,9 @@ export async function fetchStorePaymentSettingsFromFirestore(
       snap.data() as Record<string, unknown>
     );
   } catch (error) {
-    handleOrFallback(error, OperationType.GET, path);
+    if (!isFirestorePermissionError(error)) {
+      handleOrFallback(error, OperationType.GET, path);
+    }
     return null;
   }
 }
@@ -3152,21 +3158,27 @@ export function subscribeStorePaymentSettingsInFirestore(
   if (!checkFirestoreWritable(storeId)) return () => {};
   const sid = assertValidStoreId(storeId);
   const path = `stores/${sid}/settings/payment_config`;
-  return onSnapshot(
-    doc(db, 'stores', String(sid), 'settings', 'payment_config'),
-    (snap) => {
-      if (!snap.exists()) {
-        onChange(defaultStorePaymentSettingsClient(sid));
-        return;
+  try {
+    return onSnapshot(
+      doc(db, 'stores', String(sid), 'settings', 'payment_config'),
+      (snap) => {
+        if (!snap.exists()) {
+          onChange(defaultStorePaymentSettingsClient(sid));
+          return;
+        }
+        onChange(
+          deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>)
+        );
+      },
+      (error) => {
+        if (!isFirestorePermissionError(error)) {
+          logListenerError(error, OperationType.GET, path);
+        }
       }
-      onChange(
-        deserializeStorePaymentSettingsFromFirestore(sid, snap.data() as Record<string, unknown>)
-      );
-    },
-    (error) => {
-      logListenerError(error, OperationType.GET, path);
-    }
-  );
+    );
+  } catch {
+    return () => {};
+  }
 }
 
 // --- REVIEWS & APP RATINGS (/stores/{storeId}/reviews/{reviewId}) ---
@@ -3465,11 +3477,41 @@ function deserializeBusinessCategory(raw: Record<string, unknown>): BusinessCate
   };
 }
 
+function getBusinessCategoryQuerySlugs(): string[] {
+  const slugs = new Set<string>();
+  for (const def of DEFAULT_BUSINESS_CATEGORIES) {
+    const s = String(def.slug || '').trim();
+    if (s.length >= 1) slugs.add(s);
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem('duluin_repo_v1:business_categories');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            const s =
+              item && typeof item === 'object'
+                ? String((item as { slug?: unknown }).slug || '').trim()
+                : '';
+            if (s.length >= 1) slugs.add(s);
+            if (slugs.size >= 30) break;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed local cache
+    }
+  }
+  return Array.from(slugs).slice(0, 30);
+}
+
 export async function fetchBusinessCategoriesFromFirestore(): Promise<BusinessCategoryRecord[]> {
   if (!isFirebaseConfigured) return [];
-  const path = 'business_categories';
   try {
-    const q = query(collection(db, 'business_categories'), where('slug', '!=', ''));
+    const querySlugs = getBusinessCategoryQuerySlugs();
+    if (querySlugs.length === 0) return DEFAULT_BUSINESS_CATEGORIES;
+    const q = query(collection(db, 'business_categories'), where('slug', 'in', querySlugs));
     const snap = await getDocs(q);
     const list = snap.docs
       .map((d) => deserializeBusinessCategory(d.data() as Record<string, unknown>))
@@ -3483,8 +3525,7 @@ export async function fetchBusinessCategoriesFromFirestore(): Promise<BusinessCa
       map.set(c.name.toLowerCase(), c);
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id'));
-  } catch (error) {
-    handleOrFallback(error, OperationType.LIST, path);
+  } catch {
     return DEFAULT_BUSINESS_CATEGORIES;
   }
 }
@@ -3536,27 +3577,32 @@ export function subscribeBusinessCategoriesInFirestore(
   onChange: (categories: BusinessCategoryRecord[]) => void
 ): Unsubscribe {
   if (!isFirebaseConfigured) return () => {};
-  const path = 'business_categories';
-  const q = query(collection(db, 'business_categories'), where('slug', '!=', ''));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => deserializeBusinessCategory(d.data() as Record<string, unknown>))
-        .filter((c) => Boolean(c.name));
-      const map = new Map<string, BusinessCategoryRecord>();
-      for (const def of DEFAULT_BUSINESS_CATEGORIES) {
-        map.set(def.name.toLowerCase(), def);
+  const querySlugs = getBusinessCategoryQuerySlugs();
+  if (querySlugs.length === 0) return () => {};
+  try {
+    const q = query(collection(db, 'business_categories'), where('slug', 'in', querySlugs));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => deserializeBusinessCategory(d.data() as Record<string, unknown>))
+          .filter((c) => Boolean(c.name));
+        const map = new Map<string, BusinessCategoryRecord>();
+        for (const def of DEFAULT_BUSINESS_CATEGORIES) {
+          map.set(def.name.toLowerCase(), def);
+        }
+        for (const c of list) {
+          map.set(c.name.toLowerCase(), c);
+        }
+        onChange(Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id')));
+      },
+      () => {
+        // Fallback safely without uncaught listener permission errors
       }
-      for (const c of list) {
-        map.set(c.name.toLowerCase(), c);
-      }
-      onChange(Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'id')));
-    },
-    (error) => {
-      logListenerError(error, OperationType.LIST, path);
-    }
-  );
+    );
+  } catch {
+    return () => {};
+  }
 }
 
 // --- TARGETED DEVELOPER ADS (/developer_ads/{adId}) ---

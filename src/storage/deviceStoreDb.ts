@@ -30,6 +30,7 @@ import type {
 import {
   doesDeveloperAdMatchStore,
   interleaveAdsFairlyByBrand,
+  isSafeAdBannerUrl,
   normalizeAdBrandKey,
   resolveRecordBrandKey,
 } from '../utils/adBrandUtils';
@@ -1469,6 +1470,73 @@ export async function getHomeAdsForDevice(
     bottomVideos: [],
     banners: [],
   };
+}
+
+/**
+ * Fetches all active developer banner ads (from Firestore, API, or offline cache)
+ * with strict URL null-safety so Beranda Konsumen can filter them live by
+ * category, province, city, and store targeting inside the single hero banner slot.
+ */
+export async function getAllDeveloperBannersForConsumer(options?: {
+  preferServer?: boolean;
+}): Promise<AdBannerRecord[]> {
+  const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+  let serverBanners: AdBannerRecord[] = [];
+  let hasServerJson = false;
+
+  if (options?.preferServer !== false && isOnlineNow) {
+    try {
+      const res = await fetch('/api/ads/developer');
+      if (res.ok) {
+        const parsed = await safeParseJsonResponse<{ banners?: AdBannerRecord[] }>(res);
+        if (parsed.isJson && parsed.data && Array.isArray(parsed.data.banners)) {
+          hasServerJson = true;
+          serverBanners = parsed.data.banners.filter((b) => Boolean(b && isSafeAdBannerUrl(b.imageUrl)));
+        }
+      }
+    } catch {
+      // Fallback to Firestore / cached banners
+    }
+  }
+
+  const fsDev =
+    isOnlineNow && isFirebaseConfigured
+      ? await fetchDeveloperAdsFromFirestore().catch(() => ({
+          videos: [] as AdVideoRecord[],
+          banners: [] as AdBannerRecord[],
+        }))
+      : { videos: [] as AdVideoRecord[], banners: [] as AdBannerRecord[] };
+
+  const fsBanners = (fsDev.banners || []).filter((b) => Boolean(b && isSafeAdBannerUrl(b.imageUrl)));
+
+  if (hasServerJson || fsBanners.length > 0) {
+    const merged = new Map<string, AdBannerRecord>();
+    for (const b of fsBanners) {
+      merged.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+    }
+    for (const b of serverBanners) {
+      merged.set(`${resolveRecordBrandKey(b)}::${b.slotNumber}`, b);
+    }
+    const list = interleaveAdsFairlyByBrand(Array.from(merged.values()));
+
+    const meta = await getDeviceMeta().catch(() => null);
+    if (meta) {
+      await saveDeviceMeta({
+        ...meta,
+        cachedDevAds: {
+          videos: meta.cachedDevAds?.videos || [],
+          banners: list,
+        },
+      }).catch(() => {});
+    }
+    return list;
+  }
+
+  const meta = await getDeviceMeta().catch(() => null);
+  const cached = Array.isArray(meta?.cachedDevAds?.banners) ? meta.cachedDevAds.banners : [];
+  return interleaveAdsFairlyByBrand(
+    cached.filter((b) => Boolean(b && isSafeAdBannerUrl(b.imageUrl)))
+  );
 }
 
 // --- DEVICE ACTIVITY, SEARCHES, RATINGS & REPORTS ---

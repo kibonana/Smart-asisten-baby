@@ -16,7 +16,6 @@ import {
 import { buildStoreQrUrl, PLAY_STORE_URL } from '../config/appUrl';
 import type { HomeAdsPayload, StorePublicInfo } from '../types';
 import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
-import { HomeAdBannerBar } from './HomeAdBannerBar';
 import { DuluinLogoMark, PastelBagHeartIcon } from './MockupIcons';
 import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 import { useI18n } from '../i18n/I18nContext';
@@ -340,7 +339,7 @@ const LANDING_COPY: Record<AppLanguage, LandingCopy> = {
 
 export const LandingView: React.FC<LandingViewProps> = ({
   selectedStore,
-  homeAds,
+  homeAds: _homeAds,
   isBarcodeConsumerMode = false,
   sessionId,
   whatsappNumber,
@@ -474,7 +473,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
     onSelectStaff();
   };
 
-  const hasBottomBanners = homeAds.banners.length > 0;
   const localizedCategoryLabel = selectedStore?.businessCategory
     ? localizeBusinessCategoryName(selectedStore.businessCategory, language)
     : copy.officialStoreFallback;
@@ -726,9 +724,6 @@ export const LandingView: React.FC<LandingViewProps> = ({
           />
         </div>
       )}
-
-      {/* TARGETED BANNER IMAGE ADS */}
-      {hasBottomBanners && <HomeAdBannerBar banners={homeAds.banners} storeId={selectedStore?.id} />}
 
       {/* BARCODE LINK TOKO MODAL */}
       {barcodeModalOpen && (

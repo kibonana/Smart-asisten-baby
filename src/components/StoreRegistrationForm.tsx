@@ -5,6 +5,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Info,
   Loader2,
   Lock,
   MapPin,
@@ -87,10 +88,10 @@ const STORE_REG_COPY: Record<AppLanguage, StoreRegCopy> = {
     cityLabel: 'Kota / Kabupaten',
     cityPlaceholder: 'Contoh: Bandung',
     categoryLabel: 'Kategori Toko',
-    coordsTitle: 'Koordinat Lokasi Toko',
-    coordsHint: 'Diperlukan agar konsumen bisa menemukan toko Anda pada fitur Cari Toko Terdekat.',
-    gpsLoading: 'Mengambil GPS...',
-    gpsBtn: 'Ambil Lokasi Saat Ini (GPS)',
+    coordsTitle: 'Titik Koordinat Toko (GPS)',
+    coordsHint: 'Klik tombol di bawah saat berada di toko agar titik koordinat terbaca otomatis dan toko Anda muncul saat konsumen mencari Toko Terdekat.',
+    gpsLoading: 'Membaca Koordinat GPS...',
+    gpsBtn: 'Baca Titik Koordinat Toko (GPS)',
     latitudeLabel: 'Latitude',
     longitudeLabel: 'Longitude',
     ownerUidLabel: 'User ID Owner / Toko',
@@ -102,14 +103,14 @@ const STORE_REG_COPY: Record<AppLanguage, StoreRegCopy> = {
     cancelBtn: 'Batal',
     submittingBtn: 'Mendaftarkan Toko...',
     submitBtn: 'Daftarkan Toko Gratis',
-    errNoGpsSupport: 'Browser tidak mendukung GPS. Masukkan koordinat Latitude & Longitude secara manual.',
-    gpsOk: (lat, lng) => `Lokasi GPS berhasil diambil (${lat}, ${lng}).`,
-    errGpsDenied: 'Izin lokasi ditolak. Aktifkan izin lokasi browser atau isi koordinat secara manual.',
-    errGpsFailed: 'Gagal mengambil lokasi GPS saat ini. Coba lagi atau isi koordinat secara manual.',
+    errNoGpsSupport: 'Perangkat/browser tidak mendukung GPS. Masukkan koordinat Latitude & Longitude secara manual.',
+    gpsOk: (lat, lng) => `Titik koordinat toko otomatis terbaca (${lat}, ${lng}).`,
+    errGpsDenied: 'Izin lokasi GPS ditolak. Aktifkan izin lokasi pada perangkat/browser lalu klik lagi, atau isi koordinat secara manual.',
+    errGpsFailed: 'Gagal membaca lokasi GPS saat ini. Pastikan GPS aktif dan Anda berada di area toko, lalu coba lagi.',
     errMissingFields: 'Nama Toko, Nama Owner, Alamat, Provinsi, dan Kota wajib diisi.',
     errUidTooShort: 'User ID minimal 3 karakter.',
     errPassTooShort: 'Password minimal 4 karakter.',
-    errMissingCoords: 'Koordinat lokasi toko wajib diisi (gunakan tombol GPS atau isi Latitude & Longitude).',
+    errMissingCoords: 'Titik koordinat toko wajib diisi (klik tombol Baca Titik Koordinat Toko atau isi Latitude & Longitude).',
     errRegisterFallback: 'Gagal mendaftarkan toko. Periksa data Anda.',
   },
   en: {
@@ -511,6 +512,7 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
   const [latInput, setLatInput] = useState('');
   const [lngInput, setLngInput] = useState('');
   const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
   const [gpsStatus, setGpsStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
@@ -538,14 +540,17 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
     let active = true;
     const prefillGps = async () => {
       if (latInput || lngInput) return;
-      const cached = getCachedGpsCoords(15 * 60 * 1000);
-      if (cached && active) {
-        setLatInput(String(Number(cached.lat.toFixed(6))));
-        setLngInput(String(Number(cached.lng.toFixed(6))));
+      const state = await checkGeolocationPermissionState();
+      if (!active || state !== 'granted' || !navigator.geolocation) {
+        const recentCached = getCachedGpsCoords(2 * 60 * 1000);
+        if (recentCached && active) {
+          const lat = Number(recentCached.lat.toFixed(6));
+          const lng = Number(recentCached.lng.toFixed(6));
+          setLatInput(String(lat));
+          setLngInput(String(lng));
+        }
         return;
       }
-      const state = await checkGeolocationPermissionState();
-      if (!active || state !== 'granted' || !navigator.geolocation) return;
       try {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -555,9 +560,12 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
             saveCachedGpsCoords(lat, lng);
             setLatInput((prev) => prev || String(lat));
             setLngInput((prev) => prev || String(lng));
+            if (Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > 0) {
+              setGpsAccuracyMeters(Math.round(pos.coords.accuracy));
+            }
           },
           () => {},
-          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
         );
       } catch {
         // Ignore blocked geolocation in preview iframes
@@ -579,7 +587,8 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
     parsedLat >= -90 &&
     parsedLat <= 90 &&
     parsedLng >= -180 &&
-    parsedLng <= 180;
+    parsedLng <= 180 &&
+    !(parsedLat === 0 && parsedLng === 0);
 
   const handleGetCurrentLocation = () => {
     setGpsStatus(null);
@@ -593,29 +602,52 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
     }
 
     setLocatingGps(true);
+
+    const onSuccessPosition = (pos: GeolocationPosition) => {
+      setLocatingGps(false);
+      const lat = Number(pos.coords.latitude.toFixed(6));
+      const lng = Number(pos.coords.longitude.toFixed(6));
+      const acc =
+        Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy > 0
+          ? Math.round(pos.coords.accuracy)
+          : null;
+      saveCachedGpsCoords(lat, lng);
+      setLatInput(String(lat));
+      setLngInput(String(lng));
+      setGpsAccuracyMeters(acc);
+      setGpsStatus({
+        type: 'ok',
+        text: acc ? `${copy.gpsOk(lat, lng)} (Akurasi ±${acc} m)` : copy.gpsOk(lat, lng),
+      });
+    };
+
+    const onFinalError = (err: GeolocationPositionError) => {
+      setLocatingGps(false);
+      const msg =
+        err.code === err.PERMISSION_DENIED ? copy.errGpsDenied : copy.errGpsFailed;
+      setGpsStatus({ type: 'err', text: msg });
+    };
+
     try {
       navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setLocatingGps(false);
-          const lat = Number(pos.coords.latitude.toFixed(6));
-          const lng = Number(pos.coords.longitude.toFixed(6));
-          saveCachedGpsCoords(lat, lng);
-          setLatInput(String(lat));
-          setLngInput(String(lng));
-          setGpsStatus({
-            type: 'ok',
-            text: copy.gpsOk(lat, lng),
-          });
-        },
+        onSuccessPosition,
         (err) => {
-          setLocatingGps(false);
-          const msg =
-            err.code === err.PERMISSION_DENIED
-              ? copy.errGpsDenied
-              : copy.errGpsFailed;
-          setGpsStatus({ type: 'err', text: msg });
+          // If high-accuracy GPS times out indoors, automatically retry with network/Wi-Fi positioning
+          if (err.code !== err.PERMISSION_DENIED) {
+            try {
+              navigator.geolocation.getCurrentPosition(
+                onSuccessPosition,
+                onFinalError,
+                { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
+              );
+              return;
+            } catch {
+              // Fall through to final error
+            }
+          }
+          onFinalError(err);
         },
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
     } catch {
       setLocatingGps(false);
@@ -803,31 +835,66 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
         </div>
       </div>
 
-      {/* Koordinat Lokasi Toko (GPS + Manual Fallback) */}
+      {/* Koordinat Lokasi Toko (GPS Otomatis + Info Daftar di Area Toko) */}
       <div className="rounded-2xl bg-[#F0F9FF] border border-sky-200 p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
-            <p className="text-xs sm:text-sm font-extrabold text-[#1E293B]">
-              {copy.coordsTitle}
-            </p>
-            <p className="text-[11px] sm:text-xs text-[#475569]">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs sm:text-sm font-extrabold text-[#1E293B]">
+                {copy.coordsTitle}
+              </p>
+              {hasValidCoords && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>
+                    {language === 'id' ? 'Koordinat Terbaca' : 'Coordinates Locked'}
+                    {gpsAccuracyMeters ? ` · ±${gpsAccuracyMeters}m` : ''}
+                  </span>
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] sm:text-xs text-[#475569] mt-0.5 leading-relaxed">
               {copy.coordsHint}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={locatingGps}
-            onClick={handleGetCurrentLocation}
-            className="min-h-[42px] px-4 py-2 rounded-full bg-white hover:bg-sky-50 border border-sky-300 text-[#0369A1] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0 shadow-xs"
-          >
-            {locatingGps ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Crosshair className="w-4 h-4" />
-            )}
-            <span>{locatingGps ? copy.gpsLoading : copy.gpsBtn}</span>
-          </button>
         </div>
+
+        {/* Info Penting: Daftar saat berada tepat di area toko */}
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2.5 flex items-start gap-2 text-[11px] sm:text-xs text-amber-900 leading-relaxed">
+          <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <p className="font-medium">
+            {language === 'id' ? (
+              <>
+                <strong className="font-extrabold">Penting — Daftar di Area Toko:</strong> Lakukan
+                pendaftaran menggunakan perangkat yang sedang berada{' '}
+                <strong className="font-extrabold">tepat di lokasi toko</strong> agar titik
+                koordinat GPS toko terbaca akurat dan mudah ditemukan konsumen di menu{' '}
+                <strong className="font-extrabold">Cari Toko Terdekat</strong>.
+              </>
+            ) : (
+              <>
+                <strong className="font-extrabold">Important — Register at Store Location:</strong>{' '}
+                Please register using a device located{' '}
+                <strong className="font-extrabold">directly inside your store area</strong> so your
+                store GPS coordinates are captured accurately for nearby shopper discovery.
+              </>
+            )}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={locatingGps}
+          onClick={handleGetCurrentLocation}
+          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-xs transition-colors"
+        >
+          {locatingGps ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Crosshair className="w-4 h-4" />
+          )}
+          <span>{locatingGps ? copy.gpsLoading : copy.gpsBtn}</span>
+        </button>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -839,7 +906,10 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
               type="number"
               step="any"
               value={latInput}
-              onChange={(e) => setLatInput(e.target.value)}
+              onChange={(e) => {
+                setLatInput(e.target.value);
+                setGpsAccuracyMeters(null);
+              }}
               placeholder="-6.208763"
               required
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-sky-200 font-mono text-xs sm:text-sm text-[#1E293B] focus:border-[#38BDF8] focus:outline-none"
@@ -854,7 +924,10 @@ export const StoreRegistrationForm: React.FC<StoreRegistrationFormProps> = ({
               type="number"
               step="any"
               value={lngInput}
-              onChange={(e) => setLngInput(e.target.value)}
+              onChange={(e) => {
+                setLngInput(e.target.value);
+                setGpsAccuracyMeters(null);
+              }}
               placeholder="106.845599"
               required
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-sky-200 font-mono text-xs sm:text-sm text-[#1E293B] focus:border-[#38BDF8] focus:outline-none"

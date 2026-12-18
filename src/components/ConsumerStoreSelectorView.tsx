@@ -2,28 +2,28 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  Bell,
   Building2,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
   Clock,
-  Compass,
   Crosshair,
-  HeartPulse,
+  Home,
   LayoutGrid,
   Loader2,
   LogOut,
   MapPin,
-  Package,
+  Mic,
+  MicOff,
   RefreshCw,
   Search,
-  ShoppingBasket,
+  Settings,
   SlidersHorizontal,
-  Sparkles,
+  Star,
   Store,
   User,
-  Utensils,
   X,
 } from 'lucide-react';
 import {
@@ -37,22 +37,34 @@ import { useI18n } from '../i18n/I18nContext';
 import type { AppLanguage } from '../i18n/types';
 import { dataRepository } from '../services/dataRepository';
 import { isFirebaseConfigured } from '../services/firebase';
-import { subscribeStoresInFirestore } from '../services/firestoreSync';
+import {
+  subscribeDeveloperAdsInFirestore,
+  subscribeStoresInFirestore,
+} from '../services/firestoreSync';
 import {
   checkGeolocationPermissionState,
   getCachedGpsCoords,
   saveCachedGpsCoords,
 } from '../services/permissionsService';
+import { getAllDeveloperBannersForConsumer } from '../storage/deviceStoreDb';
 import type {
+  AdBannerRecord,
   BusinessCategoryRecord,
   ConsumerAccount,
   StorePublicInfo,
 } from '../types';
 import {
+  doesDeveloperAdMatchConsumerContext,
+  interleaveAdsFairlyByBrand,
+  isSafeAdBannerUrl,
+  resolveRecordBrandKey,
+} from '../utils/adBrandUtils';
+import {
   STORE_SYNC_WINDOW_EVENT,
   subscribeToPublicStoresEvents,
   type StoreSyncEvent,
 } from '../utils/storeSync';
+import { getTrackedConsumerReceipts } from '../storage/consumerTracker';
 import { ConsumerOrderTrackerSection } from './ConsumerOrderTrackerSection';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { DuluinLogoMark } from './MockupIcons';
@@ -61,6 +73,7 @@ import { NotificationPermissionBanner } from './NotificationPermissionBanner';
 interface ConsumerStoreSelectorViewProps {
   consumer: ConsumerAccount;
   isOnline: boolean;
+  selectedStore?: StorePublicInfo | null;
   focusReceiptNumber?: string;
   onSelectStore: (store: StorePublicInfo) => void;
   onLogout: () => void;
@@ -143,10 +156,10 @@ const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
     errGpsDenied: 'Izin akses lokasi GPS ditolak oleh browser. Aktifkan izin lokasi atau pilih toko secara manual.',
     errGpsUnavailable: 'Lokasi GPS tidak dapat dideteksi saat ini. Coba lagi atau pilih toko secara manual.',
     helloPrefix: 'Halo',
-    headerLocLabel: 'Lokasi & Akun Konsumen:',
+    headerLocLabel: 'Lokasi & Akun:',
     accountProfileAria: 'Profil Akun Konsumen',
     logoutTitle: 'Keluar',
-    searchPlaceholder: 'Cari toko, supermarket, atau kebutuhan harian...',
+    searchPlaceholder: 'Cari toko, supermarket, atau kebutuhan...',
     clearSearchAria: 'Hapus kata kunci',
     filterBtnAria: 'Filter Wilayah dan Kategori',
     filterLabel: 'Filter',
@@ -160,14 +173,14 @@ const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
     refreshBtn: 'Segarkan',
     heroTitle: 'Belanja Tanpa Antre, Duluin Aja!',
     heroDesc: 'Ambil belanjaan di jalur prioritas khusus tanpa antrean kasir.',
-    priorityLaneTile: 'Jalur Prioritas',
+    priorityLaneTile: 'Toko Terdekat',
     allStoresTile: 'Semua Toko',
     runningOrdersTitle: 'Pesanan Berjalan',
     sectionTitleNearby: 'Toko Terdekat - Jalur Prioritas',
     sectionTitleCategory: (cat) => `Toko · ${cat}`,
     sectionTitleAll: 'Daftar Toko - Jalur Prioritas',
     gpsCoordsPrefix: (lat, lng) => `Koordinat GPS: ${lat}, ${lng}`,
-    nearbySubtitle: '5 toko terdekat dengan jalur prioritas',
+    nearbySubtitle: 'Toko terdekat di sekitar lokasi GPS Anda',
     manualSubtitle: (count) => `${count} toko siap melayani belanja jalur prioritas`,
     searchingGps: 'Mencari...',
     refreshGps: 'Refresh GPS',
@@ -183,7 +196,7 @@ const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
     dailyStoreFallback: 'Toko Harian',
     shopBtn: 'Belanja',
     seeAllStoresBtn: 'Lihat Semua Toko',
-    searching5Nearest: 'Mencari 5 toko terdekat di sekitar Anda...',
+    searching5Nearest: 'Mendeteksi koordinat GPS & mencari toko terdekat di sekitar Anda...',
     enterAndShopBtn: 'Masuk & Belanja',
     modalTitle: 'Akun Konsumen Duluin',
     modalFreeForever: '100% Gratis Selamanya',
@@ -231,7 +244,7 @@ const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
     sectionTitleCategory: (cat) => `Stores · ${cat}`,
     sectionTitleAll: 'Store Directory - Priority Lane',
     gpsCoordsPrefix: (lat, lng) => `GPS Coordinates: ${lat}, ${lng}`,
-    nearbySubtitle: 'Top 5 nearest stores with priority lane',
+    nearbySubtitle: 'Nearest stores around your GPS location',
     manualSubtitle: (count) => `${count} stores ready for priority lane shopping`,
     searchingGps: 'Locating...',
     refreshGps: 'Refresh GPS',
@@ -247,7 +260,7 @@ const STORE_SELECTOR_COPY: Record<AppLanguage, StoreSelectorCopy> = {
     dailyStoreFallback: 'Daily Mart',
     shopBtn: 'Shop',
     seeAllStoresBtn: 'See All Stores',
-    searching5Nearest: 'Finding 5 nearest stores around you...',
+    searching5Nearest: 'Detecting GPS & finding nearest stores around you...',
     enterAndShopBtn: 'Enter & Shop',
     modalTitle: 'Duluin Consumer Account',
     modalFreeForever: '100% Free Forever',
@@ -844,37 +857,128 @@ function getCategoryTileVisual(name: string) {
   const lower = name.toLowerCase();
   if (lower.includes('supermarket')) {
     return {
-      bg: 'bg-emerald-50/85 border-emerald-200/75',
-      icon: <ShoppingBasket className="w-5 h-5 text-emerald-700" strokeWidth={2} />,
+      bg: 'bg-[#E9F8EF] border-[#D0F0DC]',
+      icon: (
+        <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+          <path
+            d="M5 9h4l2.8 13.5a2 2 0 0 0 2 1.6h11.8a2 2 0 0 0 1.9-1.5L30 13H10.5"
+            stroke="#15803D"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="13" y="14.5" width="4.5" height="5" rx="1.2" fill="#F59E0B" />
+          <rect x="18.8" y="13.5" width="5" height="6" rx="1.2" fill="#22C55E" />
+          <circle cx="14.5" cy="28" r="2" fill="#15803D" />
+          <circle cx="24.5" cy="28" r="2" fill="#15803D" />
+        </svg>
+      ),
     };
   }
   if (lower.includes('minimarket') || lower.includes('swalayan')) {
     return {
-      bg: 'bg-[#F9ECEC] border-[#E7C8CA]',
-      icon: <Store className="w-5 h-5 text-[#9E1B24]" strokeWidth={2} />,
+      bg: 'bg-[#FDEEEF] border-[#F7D7DA]',
+      icon: (
+        <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+          <path
+            d="M7 15.5V27a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V15.5"
+            stroke="#9E1B24"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M5.5 14.5 8 8.5h20l2.5 6a3 3 0 0 1-5.4 1.6 3 3 0 0 1-4.8 0 3 3 0 0 1-4.8 0 3 3 0 0 1-4.8 0 3 3 0 0 1-5.2-1.6Z"
+            fill="#F9D2D5"
+            stroke="#9E1B24"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+          <rect x="14.5" y="21" width="7" height="8" rx="1.2" fill="#FFFFFF" stroke="#9E1B24" strokeWidth="1.8" />
+        </svg>
+      ),
     };
   }
   if (lower.includes('apotek') || lower.includes('obat') || lower.includes('kesehatan')) {
     return {
-      bg: 'bg-sky-50/85 border-sky-200/75',
-      icon: <HeartPulse className="w-5 h-5 text-sky-700" strokeWidth={2} />,
+      bg: 'bg-[#EAF4FF] border-[#D0E6FF]',
+      icon: (
+        <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+          <path
+            d="M18 29s-10-6.2-10-13.5A6 6 0 0 1 18 11a6 6 0 0 1 10 4.5C28 22.8 18 29 18 29Z"
+            fill="#DBEAFE"
+            stroke="#0369A1"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          <path d="M18 14.5v7M14.5 18h7" stroke="#0369A1" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      ),
     };
   }
   if (lower.includes('makan') || lower.includes('kuliner') || lower.includes('sayur') || lower.includes('buah')) {
     return {
-      bg: 'bg-amber-50/85 border-amber-200/75',
-      icon: <Utensils className="w-5 h-5 text-amber-700" strokeWidth={2} />,
+      bg: 'bg-[#FFF8E6] border-[#FDE8B4]',
+      icon: (
+        <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+          <path
+            d="M11 8v8a3 3 0 0 0 3 3v9M14 8v6M17 8v8a3 3 0 0 1-3 3"
+            stroke="#B45309"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M24 8v20M24 8c2.8 0 4 2.8 4 6.5 0 2.5-1.4 4.5-4 4.5"
+            stroke="#B45309"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
     };
   }
   if (lower.includes('kosmetik') || lower.includes('kecantikan')) {
     return {
-      bg: 'bg-violet-50/85 border-violet-200/75',
-      icon: <Sparkles className="w-5 h-5 text-violet-700" strokeWidth={2} />,
+      bg: 'bg-[#F5EEFF] border-[#E7D5FE]',
+      icon: (
+        <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+          <path
+            d="M18 7l2 6.2L26.2 15 20 17.2 18 23.5l-2-6.3L9.8 15l6.2-1.8L18 7Z"
+            fill="#EDE9FE"
+            stroke="#7E22CE"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          <path d="M26 22l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4Z" fill="#A855F7" />
+        </svg>
+      ),
     };
   }
   return {
-    bg: 'bg-orange-50/85 border-orange-200/75',
-    icon: <Package className="w-5 h-5 text-orange-700" strokeWidth={2} />,
+    bg: 'bg-[#FFF2E6] border-[#FDE0C7]',
+    icon: (
+      <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6" aria-hidden="true">
+        <path
+          d="M8 12h3.5l2.2 9.5a2 2 0 0 0 2 1.5h9.5a2 2 0 0 0 1.9-1.4L29 15H17.5"
+          stroke="#C2410C"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M18 15v-5.5a6.5 6.5 0 0 1 9 5.5"
+          fill="#FED7AA"
+          stroke="#C2410C"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="15.5" cy="27.5" r="2.1" fill="#C2410C" />
+        <circle cx="24.5" cy="27.5" r="2.1" fill="#C2410C" />
+      </svg>
+    ),
   };
 }
 
@@ -914,22 +1018,10 @@ const StoreAisleThumbnail: React.FC<{ accent?: 'sky' | 'emerald'; isClosed?: boo
   </div>
 );
 
-const CONSUMER_HOME_BANNERS: ReadonlyArray<{ src: string; alt: string; label: string }> = [
-  {
-    src: '/assets/aistudio/1797584994993_bdb3f68b.jpg',
-    alt: 'Alur Cara Kerja Aplikasi Duluin: Pesan Dulu, Ambil Tanpa Antre!',
-    label: 'Alur Cara Kerja Duluin',
-  },
-  {
-    src: '/assets/aistudio/1797584851526_eb186685.jpg',
-    alt: 'Hemat Waktu Belanja dengan Duluin: Kondisi Sebelumnya vs Dengan Duluin',
-    label: 'Hemat Waktu Belanja',
-  },
-];
-
 export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps> = ({
   consumer,
   isOnline,
+  selectedStore = null,
   focusReceiptNumber,
   onSelectStore,
   onLogout,
@@ -954,6 +1046,101 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [previewBannerIdx, setPreviewBannerIdx] = useState<number | null>(null);
+  const [rawDeveloperBanners, setRawDeveloperBanners] = useState<AdBannerRecord[]>([]);
+  const [heroBannerIdx, setHeroBannerIdx] = useState(0);
+  const [failedBannerKeys, setFailedBannerKeys] = useState<Record<string, boolean>>({});
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState('');
+  const [trackedOrdersCount, setTrackedOrdersCount] = useState<number>(() =>
+    getTrackedConsumerReceipts().length
+  );
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+
+  useEffect(() => {
+    const refreshTracked = () => {
+      setTrackedOrdersCount(getTrackedConsumerReceipts().length);
+    };
+    refreshTracked();
+    window.addEventListener('storage', refreshTracked);
+    window.addEventListener(STORE_SYNC_WINDOW_EVENT, refreshTracked);
+    return () => {
+      window.removeEventListener('storage', refreshTracked);
+      window.removeEventListener(STORE_SYNC_WINDOW_EVENT, refreshTracked);
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+    };
+  }, []);
+
+  const handleToggleVoiceSearch = useCallback(() => {
+    setVoiceFeedback('');
+    if (isVoiceListening && speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      setIsVoiceListening(false);
+      return;
+    }
+
+    type SpeechRecCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: (() => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecCtor;
+      webkitSpeechRecognition?: SpeechRecCtor;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      searchInputRef.current?.focus();
+      setVoiceFeedback('Pencarian suara belum didukung di browser ini. Ketik langsung di kolom cari.');
+      window.setTimeout(() => setVoiceFeedback(''), 3200);
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = language === 'id' ? 'id-ID' : language === 'ms' ? 'ms-MY' : 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event) => {
+        const spoken = event.results?.[0]?.[0]?.transcript?.trim() || '';
+        if (spoken) {
+          setSearchFilter(spoken);
+          if (mode !== 'manual') setMode('manual');
+          setActiveSection('stores');
+        }
+      };
+      rec.onerror = () => {
+        setIsVoiceListening(false);
+      };
+      rec.onend = () => {
+        setIsVoiceListening(false);
+        speechRecRef.current = null;
+      };
+      speechRecRef.current = rec;
+      setIsVoiceListening(true);
+      rec.start();
+    } catch {
+      setIsVoiceListening(false);
+      searchInputRef.current?.focus();
+    }
+  }, [isVoiceListening, language, mode]);
 
   useEffect(() => {
     if (focusReceiptNumber) {
@@ -996,7 +1183,8 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             typeof s.latitude === 'number' &&
             Number.isFinite(s.latitude) &&
             typeof s.longitude === 'number' &&
-            Number.isFinite(s.longitude)
+            Number.isFinite(s.longitude) &&
+            !(s.latitude === 0 && s.longitude === 0)
         )
         .map((store) => ({
           store,
@@ -1008,7 +1196,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           ),
         }))
         .sort((a, b) => a.distanceKm - b.distanceKm)
-        .slice(0, 5);
+        .slice(0, 20);
       setNearbyResults(nextNearest);
     }
   }, []);
@@ -1045,11 +1233,28 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     void loadStoresAndCategories();
   }, [loadStoresAndCategories, isOnline]);
 
+  const refreshDeveloperBanners = useCallback(async () => {
+    try {
+      const list = await getAllDeveloperBannersForConsumer({ preferServer: isOnline });
+      setRawDeveloperBanners(
+        Array.isArray(list) ? list.filter((b) => Boolean(b && isSafeAdBannerUrl(b.imageUrl))) : []
+      );
+    } catch {
+      // Keep previously loaded developer banners safely
+    }
+  }, [isOnline]);
+
+  useEffect(() => {
+    void refreshDeveloperBanners();
+  }, [refreshDeveloperBanners]);
+
   useEffect(() => {
     const onLocalSync = (ev: Event) => {
       const detail = (ev as CustomEvent<StoreSyncEvent>).detail;
       if (detail && detail.topic === 'store') {
         void silentRefreshStores();
+      } else if (detail && detail.topic === 'ads') {
+        void refreshDeveloperBanners();
       }
     };
     window.addEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
@@ -1079,6 +1284,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     });
 
     let unsubFsStores: () => void = () => {};
+    let unsubFsDevAds: () => void = () => {};
     if (isFirebaseConfigured) {
       unsubFsStores = subscribeStoresInFirestore((fsStores) => {
         if (fsStores.length > 0) {
@@ -1087,14 +1293,25 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           void silentRefreshStores();
         }
       });
+      try {
+        unsubFsDevAds = subscribeDeveloperAdsInFirestore((payload) => {
+          const valid = Array.isArray(payload?.banners)
+            ? payload.banners.filter((b) => Boolean(b && isSafeAdBannerUrl(b.imageUrl)))
+            : [];
+          setRawDeveloperBanners(valid);
+        });
+      } catch {
+        // Safe fallback if listener cannot attach
+      }
     }
 
     return () => {
       window.removeEventListener(STORE_SYNC_WINDOW_EVENT, onLocalSync);
       unsubPublicSse();
       unsubFsStores();
+      unsubFsDevAds();
     };
-  }, [isOnline, applyLiveStoreList, silentRefreshStores]);
+  }, [isOnline, applyLiveStoreList, silentRefreshStores, refreshDeveloperBanners]);
 
   const filteredManualStores = useMemo(() => {
     const provTarget = provinceFilter.trim().toLowerCase();
@@ -1120,6 +1337,76 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     });
   }, [allStores, provinceFilter, cityFilter, categoryFilter, searchFilter]);
 
+  const activeHeroBanners = useMemo(() => {
+    const nearbyStores = nearbyResults.map((item) => item.store);
+    const deduped = new Map<string, AdBannerRecord>();
+    for (const banner of rawDeveloperBanners) {
+      if (!banner || !isSafeAdBannerUrl(banner.imageUrl)) continue;
+      if (
+        !doesDeveloperAdMatchConsumerContext(banner, {
+          categoryFilter,
+          provinceFilter,
+          cityFilter,
+          selectedStore,
+          nearbyStores,
+          activeStores: filteredManualStores,
+        })
+      ) {
+        continue;
+      }
+      const key = `dev_${banner.id}::${banner.imageUrl}`;
+      if (failedBannerKeys[key]) continue;
+      deduped.set(`${resolveRecordBrandKey(banner)}::${banner.slotNumber}`, banner);
+    }
+
+    const orderedDevBanners = interleaveAdsFairlyByBrand(Array.from(deduped.values()), {
+      scopeKey: `consumer_home_hero_${selectedStore?.id || 'global'}`,
+      advanceRotation: false,
+    });
+
+    return orderedDevBanners.map((b, idx) => {
+      const safeBrand = typeof b.brandName === 'string' ? b.brandName.trim() : '';
+      return {
+        key: `dev_${b.id}::${b.imageUrl}`,
+        src: b.imageUrl.trim(),
+        alt: safeBrand ? `${safeBrand} — Promo Duluin ${idx + 1}` : `Promo Duluin ${idx + 1}`,
+        label: safeBrand || `Promo Duluin ${idx + 1}`,
+      };
+    });
+  }, [
+    rawDeveloperBanners,
+    categoryFilter,
+    provinceFilter,
+    cityFilter,
+    selectedStore,
+    nearbyResults,
+    filteredManualStores,
+    failedBannerKeys,
+  ]);
+
+  useEffect(() => {
+    setHeroBannerIdx(0);
+    setPreviewBannerIdx((prev) =>
+      prev !== null && prev >= activeHeroBanners.length ? null : prev
+    );
+  }, [activeHeroBanners.length]);
+
+  useEffect(() => {
+    if (activeSection !== 'home' || previewBannerIdx !== null || activeHeroBanners.length <= 1) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setHeroBannerIdx((prev) => (prev + 1) % activeHeroBanners.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [activeSection, previewBannerIdx, activeHeroBanners.length]);
+
+  const safeHeroIdx =
+    activeHeroBanners.length > 0
+      ? Math.min(Math.max(0, heroBannerIdx), activeHeroBanners.length - 1)
+      : 0;
+  const activeHeroBanner = activeHeroBanners[safeHeroIdx] || null;
+
   const handleFindNearby = useCallback(() => {
     setNearbyError('');
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -1128,34 +1415,56 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     }
 
     setLocatingNearby(true);
+
+    const onPositionSuccess = async (position: GeolocationPosition) => {
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+      saveCachedGpsCoords(lat, lng);
+      setNearbyCoords({ lat, lng });
+      setStorePage(1);
+      try {
+        const nearest = await dataRepository.findNearestStores(lat, lng, 20);
+        setNearbyResults(nearest);
+        if (nearest.length === 0) {
+          setNearbyError('errNoNearbyStores');
+        }
+      } catch {
+        setNearbyError('errNearbyCalc');
+      } finally {
+        setLocatingNearby(false);
+      }
+    };
+
+    const onPositionError = (err: GeolocationPositionError) => {
+      setLocatingNearby(false);
+      if (err.code === err.PERMISSION_DENIED) {
+        setNearbyError('errGpsDenied');
+      } else {
+        setNearbyError('errGpsUnavailable');
+      }
+    };
+
     try {
       navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
-          saveCachedGpsCoords(lat, lng);
-          setNearbyCoords({ lat, lng });
-          try {
-            const nearest = await dataRepository.findNearestStores(lat, lng, 5);
-            setNearbyResults(nearest);
-            if (nearest.length === 0) {
-              setNearbyError('errNoNearbyStores');
-            }
-          } catch {
-            setNearbyError('errNearbyCalc');
-          } finally {
-            setLocatingNearby(false);
-          }
-        },
+        onPositionSuccess,
         (err) => {
-          setLocatingNearby(false);
           if (err.code === err.PERMISSION_DENIED) {
-            setNearbyError('errGpsDenied');
-          } else {
+            onPositionError(err);
+            return;
+          }
+          // Stage 2 fallback: indoor/network location if high-accuracy GPS times out
+          try {
+            navigator.geolocation.getCurrentPosition(
+              onPositionSuccess,
+              onPositionError,
+              { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
+            );
+          } catch {
+            setLocatingNearby(false);
             setNearbyError('errGpsUnavailable');
           }
         },
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
     } catch {
       setLocatingNearby(false);
@@ -1172,7 +1481,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
       if (cached) {
         setNearbyCoords({ lat: cached.lat, lng: cached.lng });
         try {
-          const nearest = await dataRepository.findNearestStores(cached.lat, cached.lng, 5);
+          const nearest = await dataRepository.findNearestStores(cached.lat, cached.lng, 20);
           if (active && nearest.length > 0) {
             setNearbyResults(nearest);
           }
@@ -1190,7 +1499,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               saveCachedGpsCoords(lat, lng);
               setNearbyCoords({ lat, lng });
               try {
-                const nearest = await dataRepository.findNearestStores(lat, lng, 5);
+                const nearest = await dataRepository.findNearestStores(lat, lng, 20);
                 if (active) setNearbyResults(nearest);
               } catch {
                 // Ignore
@@ -1259,53 +1568,97 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
     [nearbyResults, safeNearbyPage]
   );
 
+  const openStoresCount = useMemo(
+    () => filteredManualStores.filter((s) => s.isOpen !== false).length,
+    [filteredManualStores]
+  );
+
+  const priorityNearbyHomeCards = useMemo(() => {
+    if (nearbyResults.length > 0) {
+      return nearbyResults.slice(0, 6).map(({ store, distanceKm }) => ({
+        store,
+        distanceLabel: formatDistanceLabel(distanceKm),
+      }));
+    }
+    const sorted = [...filteredManualStores].sort((a, b) => {
+      const aOpen = a.isOpen !== false ? 0 : 1;
+      const bOpen = b.isOpen !== false ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      return a.name.localeCompare(b.name, 'id');
+    });
+    return sorted.slice(0, 6).map((store) => ({
+      store,
+      distanceLabel: store.city || store.province || '',
+    }));
+  }, [nearbyResults, filteredManualStores]);
+
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-[#F6F3EE] overflow-x-clip">
-      {/* 1. MUTED BURGUNDY/CRIMSON HEADER ENDING CLEANLY RIGHT BELOW THE SEARCH BAR */}
-      <header className="relative z-20 w-full bg-gradient-to-br from-[#9E1B24] via-[#8F1820] to-[#7F151C] text-white rounded-b-3xl overflow-hidden shadow-[0_8px_24px_rgba(127,21,28,0.18)]">
-        <div className="w-full max-w-4xl mx-auto px-3 sm:px-6 pt-2.5 sm:pt-3.5 pb-3.5 sm:pb-4 space-y-2.5">
+    <div className="min-h-[100dvh] flex flex-col bg-[#F7F5F2] overflow-x-clip">
+      {/* 1. PREMIUM MAROON GRADIENT HEADER + ELEGANT WHITE SEARCH BAR (VOICE ONLY, NO BARCODE) */}
+      <header className="relative z-50 w-full bg-gradient-to-br from-[#A51D26] via-[#8F161E] to-[#741118] text-white rounded-b-[28px] overflow-visible shadow-[0_10px_28px_rgba(116,17,24,0.22)]">
+        <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pt-3 sm:pt-4 pb-4 sm:pb-5 space-y-3">
+          {/* Top Row: Location & Consumer Account | Language (z-50) + Bell + Profile/Settings */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-8 h-8 rounded-xl bg-white/14 border border-white/25 text-white flex items-center justify-center shrink-0">
-                <MapPin className="w-4 h-4" strokeWidth={2} />
+            <button
+              type="button"
+              onClick={() => {
+                setMode('nearby');
+                setActiveSection('stores');
+                if (!locatingNearby) {
+                  handleFindNearby();
+                }
+              }}
+              title={copy.findNearbyBtn}
+              className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+            >
+              <span className="w-9 h-9 rounded-full bg-white/14 group-hover:bg-white/22 border border-white/20 text-white flex items-center justify-center shrink-0 transition-colors">
+                <MapPin className="w-4 h-4" strokeWidth={2.2} />
               </span>
               <div className="min-w-0">
-                <p className="text-[10px] font-bold text-white/80 leading-tight">
+                <p className="text-[10px] sm:text-[11px] font-medium text-white/80 leading-tight">
                   {copy.headerLocLabel}
                 </p>
-                <p className="font-display text-xs sm:text-sm font-extrabold text-white leading-snug truncate">
+                <p className="font-display text-xs sm:text-sm font-bold text-white leading-snug truncate">
                   {locationSubtitle}
                 </p>
               </div>
-            </div>
+            </button>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="relative z-50 flex items-center gap-1.5 sm:gap-2 shrink-0">
               <LanguageSwitcher />
+              <button
+                type="button"
+                onClick={() => setActiveSection('orders')}
+                aria-label={copy.runningOrdersTitle}
+                title={copy.runningOrdersTitle}
+                className="relative w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <Bell className="w-4 h-4" strokeWidth={2} />
+                {trackedOrdersCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-300 ring-2 ring-[#8F161E]" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(true)}
                 aria-label={copy.accountProfileAria}
-                className="w-8 h-8 rounded-xl bg-white/14 hover:bg-white/22 border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+                title={copy.accountProfileAria}
+                className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
               >
-                <User className="w-3.5 h-3.5" strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                onClick={onLogout}
-                title={copy.logoutTitle}
-                aria-label={copy.logoutTitle}
-                className="w-8 h-8 rounded-xl bg-white/14 hover:bg-white/22 border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" strokeWidth={2} />
+                <Settings className="w-4 h-4" strokeWidth={2} />
               </button>
             </div>
           </div>
 
-          {/* Warm Off-White Search Input + Filter Button */}
+          {/* Search Row: Curved White Search Input (Search + Voice Mic ONLY, no Barcode) + Filter Button */}
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-[#9E1B24] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={2} />
+              <Search
+                className="w-4 h-4 text-[#78716C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                strokeWidth={2}
+              />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchFilter}
                 onChange={(e) => {
@@ -1315,90 +1668,187 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   if (val.trim()) setActiveSection('stores');
                 }}
                 placeholder={copy.searchPlaceholder}
-                className="w-full min-h-[40px] pl-9 pr-8 py-1.5 rounded-xl bg-[#FCFBF9] border border-[#E5DFD6] text-xs sm:text-sm text-[#1C1917] placeholder:text-[#78716C] shadow-[0_4px_14px_rgba(28,25,23,0.12)] focus:outline-none focus:ring-2 focus:ring-white/45"
+                className="w-full min-h-[44px] pl-10 pr-16 py-2 rounded-2xl bg-white border border-white/80 text-xs sm:text-sm text-[#1C1917] placeholder:text-[#8A847D] shadow-[0_6px_18px_rgba(28,25,23,0.14)] focus:outline-none focus:ring-2 focus:ring-white/60"
               />
-              {searchFilter && (
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                {searchFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchFilter('')}
+                    aria-label={copy.clearSearchAria}
+                    className="w-7 h-7 rounded-full hover:bg-stone-100 text-[#78716C] hover:text-[#1C1917] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" strokeWidth={2} />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setSearchFilter('')}
-                  aria-label={copy.clearSearchAria}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#78716C] hover:text-[#1C1917] cursor-pointer"
+                  onClick={handleToggleVoiceSearch}
+                  aria-label={isVoiceListening ? 'Hentikan pencarian suara' : 'Cari dengan suara'}
+                  title={isVoiceListening ? 'Mendengarkan suara...' : 'Cari dengan suara'}
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                    isVoiceListening
+                      ? 'bg-[#9E1B24] text-white'
+                      : 'text-[#57534E] hover:bg-stone-100 hover:text-[#9E1B24]'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" strokeWidth={2} />
+                  {isVoiceListening ? (
+                    <MicOff className="w-4 h-4" strokeWidth={2} />
+                  ) : (
+                    <Mic className="w-4 h-4" strokeWidth={2} />
+                  )}
                 </button>
-              )}
+              </div>
             </div>
 
             <button
               type="button"
               onClick={() => setFilterDrawerOpen(true)}
               aria-label={copy.filterBtnAria}
-              className={`relative min-h-[40px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 transition-colors shadow-[0_4px_14px_rgba(28,25,23,0.12)] ${
+              className={`relative w-[44px] min-h-[44px] sm:w-auto sm:px-3.5 rounded-2xl border inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer shrink-0 transition-colors shadow-[0_6px_18px_rgba(28,25,23,0.14)] ${
                 filterDrawerOpen || activeFilterCount > 0
-                  ? 'bg-[#F9ECEC] border-[#D9A7AB] text-[#7F151C]'
-                  : 'bg-[#FCFBF9] border-[#E5DFD6] text-[#7F151C] hover:bg-white'
+                  ? 'bg-[#FDEEEF] border-[#F2C6CA] text-[#7F151C]'
+                  : 'bg-white border-white/80 text-[#292524] hover:bg-[#FCFBF9]'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
-              <span className="hidden sm:inline">{copy.filterLabel}</span>
+              <SlidersHorizontal className="w-4 h-4 text-[#1C1917]" strokeWidth={2} />
+              <span className="hidden sm:inline text-[#1C1917]">{copy.filterLabel}</span>
               {activeFilterCount > 0 && (
-                <span className="w-4 h-4 rounded-full bg-[#9E1B24] text-white text-[10px] font-black flex items-center justify-center">
+                <span className="absolute -top-1.5 -right-1.5 w-4.5 h-4.5 rounded-full bg-[#9E1B24] text-white text-[10px] font-black flex items-center justify-center ring-2 ring-[#8F161E]">
                   {activeFilterCount}
                 </span>
               )}
             </button>
           </div>
+
+          {voiceFeedback && (
+            <p className="text-[11px] font-medium text-white/90 px-1">{voiceFeedback}</p>
+          )}
         </div>
       </header>
 
-      {/* Clean positive top padding — NEVER overlaps or clips headings or store cards below */}
-      <main className="relative z-10 w-full max-w-4xl mx-auto px-3 sm:px-6 pt-3.5 sm:pt-4 pb-20 space-y-2.5 sm:space-y-3 overflow-x-clip">
+      {/* Main Content Area */}
+      <main className="relative z-10 w-full max-w-4xl mx-auto px-3.5 sm:px-6 pt-4 pb-24 space-y-4 overflow-x-clip">
         <NotificationPermissionBanner
           role="consumer"
           phone={consumer.phone}
           compact
         />
 
-        {/* TAB 1: BERANDA (Floating 3:2 Banner + Soft-Square Category Grid + Quick Store CTA) */}
+        {/* TAB 1: BERANDA KONSUMEN */}
         {activeSection === 'home' && (
-          <div className="space-y-2.5 sm:space-y-3">
-            <section className="rounded-2xl bg-[#FCFBF9] border border-[#E5DFD6] p-2.5 sm:p-3.5 shadow-[0_8px_22px_rgba(28,25,23,0.05)] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <DuluinLogoMark className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <h1 className="font-display text-xs sm:text-base font-black text-[#1C1917] leading-tight truncate">
+          <div className="space-y-4">
+            {/* 2. SLOT BANNER "BELANJA TANPA ANTRE, DULUIN AJA!" (OFFICIAL LOGO + LOCKED 16:9 DEV-ONLY BANNER) */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <DuluinLogoMark className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" />
+                  <h1 className="font-display text-sm sm:text-base font-extrabold text-[#1C1917] leading-tight truncate">
                     {copy.heroTitle}
                   </h1>
                 </div>
-                <span className="text-[10px] sm:text-xs font-semibold text-[#9E1B24] shrink-0">
-                  Ketuk gambar
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('manual');
+                    setActiveSection('stores');
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#9E1B24] hover:text-[#7F151C] shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <span>{copy.viewAllBtn}</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 sm:gap-3">
-                {CONSUMER_HOME_BANNERS.map((banner, idx) => (
+              {/* Exclusive Single Pure 16:9 Developer Banner Slot (Hidden when no active developer banners) */}
+              {activeHeroBanners.length > 0 && activeHeroBanner ? (
+                <div className="w-full aspect-video rounded-2xl overflow-hidden relative bg-[#F6F3EE] shadow-[0_6px_20px_rgba(28,25,23,0.06)]">
                   <button
-                    key={banner.src}
                     type="button"
-                    onClick={() => setPreviewBannerIdx(idx)}
-                    aria-label={banner.alt}
-                    className="block w-full aspect-[3/2] rounded-xl overflow-hidden border border-[#E5DFD6] bg-white shadow-xs hover:shadow-md hover:border-[#9E1B24]/50 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9E1B24]"
+                    onClick={() => setPreviewBannerIdx(safeHeroIdx)}
+                    aria-label={activeHeroBanner.alt}
+                    className="block w-full h-full p-0 m-0 border-0 bg-[#F6F3EE] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#9E1B24]"
                   >
                     <img
-                      src={banner.src}
-                      alt={banner.alt}
-                      width={900}
-                      height={600}
+                      key={activeHeroBanner.key}
+                      src={activeHeroBanner.src}
+                      alt={activeHeroBanner.alt}
+                      referrerPolicy="no-referrer"
                       loading="eager"
-                      className="w-full h-full object-contain"
+                      onError={() => {
+                        setFailedBannerKeys((prev) =>
+                          prev[activeHeroBanner.key]
+                            ? prev
+                            : { ...prev, [activeHeroBanner.key]: true }
+                        );
+                      }}
+                      className="w-full h-full object-contain block select-none"
                     />
                   </button>
-                ))}
-              </div>
+
+                  {activeHeroBanners.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHeroBannerIdx(
+                            (prev) =>
+                              (prev - 1 + activeHeroBanners.length) % activeHeroBanners.length
+                          );
+                        }}
+                        aria-label="Sebelumnya"
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#1C1917] flex items-center justify-center shadow-[0_3px_10px_rgba(28,25,23,0.16)] cursor-pointer transition-all"
+                      >
+                        <ChevronLeft className="w-4 h-4" strokeWidth={2.2} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHeroBannerIdx((prev) => (prev + 1) % activeHeroBanners.length);
+                        }}
+                        aria-label="Berikutnya"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#1C1917] flex items-center justify-center shadow-[0_3px_10px_rgba(28,25,23,0.16)] cursor-pointer transition-all"
+                      >
+                        <ChevronRight className="w-4 h-4" strokeWidth={2.2} />
+                      </button>
+
+                      <div className="absolute inset-x-0 bottom-2 z-10 flex items-center justify-center pointer-events-none">
+                        <div className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-900/45 backdrop-blur-xs">
+                          <span className="text-[10px] font-bold text-white leading-none tabular-nums pr-0.5">
+                            {safeHeroIdx + 1}/{activeHeroBanners.length}
+                          </span>
+                          {activeHeroBanners.map((item, idx) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setHeroBannerIdx(idx);
+                              }}
+                              aria-label={`Banner ${idx + 1}`}
+                              className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                                idx === safeHeroIdx
+                                  ? 'w-4 bg-white'
+                                  : 'w-1.5 bg-white/55 hover:bg-white/90'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : null}
             </section>
 
-            {/* Soft-Rounded Square (rounded-2xl) Category Icon Grid + Priority Lane & All Stores */}
-            <section className="grid grid-cols-4 sm:grid-cols-8 gap-2 sm:gap-2.5 bg-[#FCFBF9] rounded-2xl border border-[#E5DFD6] p-2.5 sm:p-3.5 shadow-[0_6px_18px_rgba(28,25,23,0.04)]">
+            {/* 3. GRID KATEGORI BELANJA (2 BARIS x 4 KOLOM, IKON MODERN PASTEL LEMBUT) */}
+            <section
+              aria-label={copy.businessCatLabel}
+              className="grid grid-cols-4 gap-2 sm:gap-3"
+            >
               {visibleCategories.map((cat) => {
                 const active =
                   mode === 'manual' &&
@@ -1415,20 +1865,20 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                       );
                       setActiveSection('stores');
                     }}
-                    className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
+                    className={`group rounded-2xl bg-white border p-2.5 sm:p-3.5 flex flex-col items-center justify-start gap-2 text-center cursor-pointer transition-all hover:-translate-y-0.5 shadow-[0_3px_12px_rgba(28,25,23,0.04)] ${
+                      active
+                        ? 'border-[#9E1B24] ring-2 ring-[#9E1B24]/15'
+                        : 'border-[#ECE7E1] hover:border-[#DED6CC]'
+                    }`}
                   >
                     <span
-                      className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
-                        active
-                          ? 'bg-[#F9ECEC] border-[#9E1B24] ring-2 ring-[#9E1B24]/25 shadow-xs'
-                          : visual.bg
-                      }`}
+                      className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full border flex items-center justify-center transition-transform group-hover:scale-105 ${visual.bg}`}
                     >
                       {visual.icon}
                     </span>
                     <span
-                      className={`text-[10px] sm:text-[11px] font-bold leading-tight break-words w-full ${
-                        active ? 'text-[#7F151C]' : 'text-[#292524]'
+                      className={`text-[10.5px] sm:text-xs font-bold leading-tight line-clamp-2 break-words w-full ${
+                        active ? 'text-[#9E1B24]' : 'text-[#292524]'
                       }`}
                     >
                       {localizeBusinessCategoryName(cat.name, language)}
@@ -1437,35 +1887,35 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                 );
               })}
 
+              {/* Tile 7: Toko Terdekat (Teal Pastel, replaces Jalur Prioritas) */}
               <button
                 type="button"
                 onClick={() => {
                   setMode('nearby');
                   setActiveSection('stores');
-                  if (nearbyResults.length === 0 && !locatingNearby) {
+                  if (!locatingNearby) {
                     handleFindNearby();
                   }
                 }}
-                className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
+                className={`group rounded-2xl bg-white border p-2.5 sm:p-3.5 flex flex-col items-center justify-start gap-2 text-center cursor-pointer transition-all hover:-translate-y-0.5 shadow-[0_3px_12px_rgba(28,25,23,0.04)] ${
+                  mode === 'nearby'
+                    ? 'border-[#0F766E] ring-2 ring-[#0F766E]/15'
+                    : 'border-[#ECE7E1] hover:border-[#DED6CC]'
+                }`}
               >
-                <span
-                  className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
-                    mode === 'nearby'
-                      ? 'bg-[#9E1B24] text-white border-[#9E1B24] ring-2 ring-[#9E1B24]/25 shadow-xs'
-                      : 'bg-[#F9ECEC] border-[#E7C8CA] text-[#9E1B24]'
-                  }`}
-                >
-                  <Compass className="w-5 h-5" strokeWidth={2} />
+                <span className="w-12 h-12 sm:w-13 sm:h-13 rounded-full border bg-[#E5F7F5] border-[#C4ECE7] text-[#0F766E] flex items-center justify-center transition-transform group-hover:scale-105">
+                  <MapPin className="w-5.5 h-5.5" strokeWidth={2.1} />
                 </span>
                 <span
-                  className={`text-[10px] sm:text-[11px] font-bold leading-tight w-full ${
-                    mode === 'nearby' ? 'text-[#7F151C]' : 'text-[#292524]'
+                  className={`text-[10.5px] sm:text-xs font-bold leading-tight line-clamp-2 w-full ${
+                    mode === 'nearby' ? 'text-[#0F766E]' : 'text-[#292524]'
                   }`}
                 >
                   {copy.priorityLaneTile}
                 </span>
               </button>
 
+              {/* Tile 8: Semua Toko (Neutral Gray Pastel) */}
               <button
                 type="button"
                 onClick={() => {
@@ -1473,59 +1923,215 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   handleResetFilters();
                   setActiveSection('stores');
                 }}
-                className="flex flex-col items-center gap-1.5 text-center cursor-pointer group min-w-0"
+                className="group rounded-2xl bg-white border border-[#ECE7E1] hover:border-[#DED6CC] p-2.5 sm:p-3.5 flex flex-col items-center justify-start gap-2 text-center cursor-pointer transition-all hover:-translate-y-0.5 shadow-[0_3px_12px_rgba(28,25,23,0.04)]"
               >
-                <span
-                  className={`w-11 h-11 rounded-2xl border flex items-center justify-center transition-all group-hover:-translate-y-0.5 ${
-                    mode === 'manual' && !categoryFilter && !provinceFilter && !cityFilter && !searchFilter
-                      ? 'bg-[#F9ECEC] border-[#9E1B24] text-[#9E1B24] ring-2 ring-[#9E1B24]/20 shadow-xs'
-                      : 'bg-[#EFECE6] border-[#E5DFD6] text-[#7F151C]'
-                  }`}
-                >
-                  <LayoutGrid className="w-5 h-5" strokeWidth={2} />
+                <span className="w-12 h-12 sm:w-13 sm:h-13 rounded-full border bg-[#F3F4F6] border-[#E5E7EB] text-[#4B5563] flex items-center justify-center transition-transform group-hover:scale-105">
+                  <LayoutGrid className="w-5.5 h-5.5" strokeWidth={2} />
                 </span>
-                <span className="text-[10px] sm:text-[11px] font-bold leading-tight text-[#292524] w-full">
+                <span className="text-[10.5px] sm:text-xs font-bold leading-tight line-clamp-2 text-[#292524] w-full">
                   {copy.allStoresTile}
                 </span>
               </button>
             </section>
 
-            {/* Quick Action Floating Cards */}
-            <section className="grid grid-cols-2 gap-2.5">
+            {/* 4. KARTU STATUS / INFORMASI MENENGAH (DUA KOLOM SEJAJAR) */}
+            <section className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              {/* Kartu Kiri: Toko Terdekat */}
               <button
                 type="button"
                 onClick={() => {
-                  setMode('manual');
+                  setMode('nearby');
                   setActiveSection('stores');
+                  if (!locatingNearby) {
+                    handleFindNearby();
+                  }
                 }}
-                className="rounded-2xl bg-[#FCFBF9] hover:bg-white border border-[#E5DFD6] hover:border-[#D9A7AB] p-3 text-left flex items-center justify-between gap-2 shadow-[0_6px_18px_rgba(28,25,23,0.04)] cursor-pointer transition-colors"
+                className="group rounded-2xl bg-white hover:bg-[#FCFBF9] border border-[#ECE7E1] hover:border-[#D9A7AB] p-3.5 text-left flex flex-col justify-between gap-2.5 shadow-[0_4px_14px_rgba(28,25,23,0.04)] cursor-pointer transition-all"
               >
-                <div className="min-w-0">
-                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
-                    {copy.sectionTitleAll}
-                  </p>
-                  <p className="text-[11px] text-[#7F151C] font-semibold truncate">
-                    {copy.manualSubtitle(filteredManualStores.length)}
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] leading-snug truncate">
+                      Toko Terdekat
+                    </p>
+                    <p className="text-[11px] text-[#78716C] font-medium leading-snug truncate mt-0.5">
+                      Dari jarak Anda
+                    </p>
+                  </div>
+                  <ArrowRight
+                    className="w-4 h-4 text-[#9E1B24] shrink-0 mt-0.5 group-hover:translate-x-0.5 transition-transform"
+                    strokeWidth={2.2}
+                  />
                 </div>
-                <ArrowRight className="w-4 h-4 text-[#9E1B24] shrink-0" strokeWidth={2} />
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#15803D] min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                  <span className="truncate tabular-nums">
+                    {openStoresCount > 0 ? openStoresCount : filteredManualStores.length} Toko siap melayani
+                  </span>
+                </div>
               </button>
 
+              {/* Kartu Kanan: Pesanan Berjalan */}
               <button
                 type="button"
                 onClick={() => setActiveSection('orders')}
-                className="rounded-2xl bg-[#FCFBF9] hover:bg-white border border-[#E5DFD6] hover:border-[#D9A7AB] p-3 text-left flex items-center justify-between gap-2 shadow-[0_6px_18px_rgba(28,25,23,0.04)] cursor-pointer transition-colors"
+                className="group rounded-2xl bg-white hover:bg-[#FCFBF9] border border-[#ECE7E1] hover:border-[#D9A7AB] p-3.5 text-left flex flex-col justify-between gap-2.5 shadow-[0_4px_14px_rgba(28,25,23,0.04)] cursor-pointer transition-all"
               >
-                <div className="min-w-0">
-                  <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
-                    {copy.runningOrdersTitle}
-                  </p>
-                  <p className="text-[11px] text-[#7F151C] font-semibold truncate">
-                    Cek status antrean
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] leading-snug truncate">
+                      {copy.runningOrdersTitle}
+                    </p>
+                    <p className="text-[11px] text-[#78716C] font-medium leading-snug truncate mt-0.5">
+                      Cek status antrean
+                    </p>
+                  </div>
+                  <ClipboardList
+                    className="w-4.5 h-4.5 text-[#9E1B24] shrink-0 mt-0.5"
+                    strokeWidth={2}
+                  />
                 </div>
-                <ClipboardList className="w-4 h-4 text-[#9E1B24] shrink-0" strokeWidth={2} />
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#44403C] min-w-0">
+                  <Clock className="w-3.5 h-3.5 text-[#9E1B24] shrink-0" strokeWidth={2} />
+                  <span className="truncate tabular-nums">
+                    {trackedOrdersCount > 0
+                      ? `${trackedOrdersCount} Pesanan Diproses`
+                      : 'Pantau antrean aktif'}
+                  </span>
+                </div>
               </button>
+            </section>
+
+            {/* 5. SECTION TOKO PRIORITAS TERDEKAT (TANPA PROMO SPESIAL HARI INI) */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <h2 className="font-display text-sm sm:text-base font-extrabold text-[#1C1917] leading-tight">
+                  Toko Prioritas Terdekat
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode(nearbyResults.length > 0 ? 'nearby' : 'manual');
+                    setActiveSection('stores');
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#9E1B24] hover:text-[#7F151C] shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <span>{copy.viewAllBtn}</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                </button>
+              </div>
+
+              {loadingManual && priorityNearbyHomeCards.length === 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {[1, 2].map((skeletonId) => (
+                    <div
+                      key={skeletonId}
+                      className="h-28 rounded-2xl bg-white border border-[#ECE7E1] animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : priorityNearbyHomeCards.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-[#ECE7E1] p-5 text-center space-y-2 shadow-[0_3px_12px_rgba(28,25,23,0.03)]">
+                  <p className="text-xs font-bold text-[#44403C]">{copy.emptyFilterTitle}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('manual');
+                      handleResetFilters();
+                      setActiveSection('stores');
+                    }}
+                    className="text-xs font-bold text-[#9E1B24] hover:underline cursor-pointer"
+                  >
+                    {copy.showAllStoresBtn}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5 snap-x">
+                  {priorityNearbyHomeCards.map(({ store, distanceLabel }) => {
+                    const isStoreOpen = store.isOpen !== false;
+                    const categoryText = store.businessCategory
+                      ? localizeBusinessCategoryName(store.businessCategory, language)
+                      : copy.dailyStoreFallback;
+                    const initials = store.name
+                      .trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((part) => part[0]?.toUpperCase() || '')
+                      .join('');
+
+                    return (
+                      <button
+                        key={store.id}
+                        type="button"
+                        onClick={() => onSelectStore(store)}
+                        className={`group w-[260px] sm:w-[285px] shrink-0 snap-start rounded-2xl border p-3.5 text-left flex flex-col justify-between gap-2.5 shadow-[0_4px_14px_rgba(28,25,23,0.04)] cursor-pointer transition-all hover:-translate-y-0.5 ${
+                          isStoreOpen
+                            ? 'bg-white border-[#ECE7E1] hover:border-[#D9A7AB]'
+                            : 'bg-stone-100/90 border-stone-200 grayscale opacity-85'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-11 h-11 rounded-xl border flex flex-col items-center justify-center shrink-0 font-display font-black text-xs ${
+                              isStoreOpen
+                                ? 'bg-[#FDF4F4] border-[#F4D5D7] text-[#9E1B24]'
+                                : 'bg-stone-200 border-stone-300 text-stone-600'
+                            }`}
+                          >
+                            <span>{initials || 'DL'}</span>
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] leading-snug truncate">
+                              {store.name}
+                            </h3>
+                            <div className="flex items-center flex-wrap gap-1 text-[11px] text-[#57534E] font-medium">
+                              <span className="inline-flex items-center gap-0.5 text-[#1C1917] font-bold tabular-nums">
+                                <Star
+                                  className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0"
+                                  strokeWidth={2}
+                                />
+                                <span>4.9</span>
+                              </span>
+                              {distanceLabel && (
+                                <>
+                                  <span className="text-stone-300" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span className="truncate max-w-[95px] tabular-nums">
+                                    {distanceLabel}
+                                  </span>
+                                </>
+                              )}
+                              <span className="text-stone-300" aria-hidden="true">
+                                ·
+                              </span>
+                              <span
+                                className={
+                                  isStoreOpen
+                                    ? 'font-bold text-emerald-700'
+                                    : 'font-bold text-stone-500'
+                                }
+                              >
+                                {isStoreOpen ? 'Buka' : 'Tutup'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F3EFEA]">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#9E1B24] truncate">
+                            <DuluinLogoMark className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Belanja Tanpa Antre</span>
+                          </span>
+                          <span className="text-[10.5px] font-semibold text-[#78716C] truncate max-w-[90px]">
+                            {categoryText}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -1589,7 +2195,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
                   type="button"
                   onClick={() => {
                     setMode('nearby');
-                    if (nearbyResults.length === 0 && !locatingNearby) {
+                    if (!locatingNearby) {
                       handleFindNearby();
                     }
                   }}
@@ -2043,8 +2649,8 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
         </div>
       )}
 
-      {/* BANNER 3:2 FULL-SIZE LIGHTBOX PREVIEW */}
-      {previewBannerIdx !== null && CONSUMER_HOME_BANNERS[previewBannerIdx] && (
+      {/* BANNER FULL-SIZE LIGHTBOX PREVIEW */}
+      {previewBannerIdx !== null && activeHeroBanners[previewBannerIdx] && (
         <div
           className="fixed inset-0 z-50 bg-stone-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
           onClick={() => setPreviewBannerIdx(null)}
@@ -2055,7 +2661,7 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
           >
             <div className="flex items-center justify-between gap-2">
               <p className="font-display text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
-                {CONSUMER_HOME_BANNERS[previewBannerIdx].label}
+                {activeHeroBanners[previewBannerIdx].label}
               </p>
               <button
                 type="button"
@@ -2067,67 +2673,82 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               </button>
             </div>
 
-            <div className="w-full aspect-[3/2] rounded-xl overflow-hidden border border-[#E5DFD6] bg-white">
+            <div className="w-full aspect-[16/9] sm:aspect-[3/2] rounded-xl overflow-hidden border border-[#E5DFD6] bg-white flex items-center justify-center">
               <img
-                src={CONSUMER_HOME_BANNERS[previewBannerIdx].src}
-                alt={CONSUMER_HOME_BANNERS[previewBannerIdx].alt}
-                width={900}
-                height={600}
-                className="w-full h-full object-contain"
+                src={activeHeroBanners[previewBannerIdx].src}
+                alt={activeHeroBanners[previewBannerIdx].alt}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  const failedKey = activeHeroBanners[previewBannerIdx]?.key;
+                  if (failedKey) {
+                    setFailedBannerKeys((prev) =>
+                      prev[failedKey] ? prev : { ...prev, [failedKey]: true }
+                    );
+                  }
+                }}
+                className="w-full h-full object-contain object-center"
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                {CONSUMER_HOME_BANNERS.map((banner, idx) => (
+            {activeHeroBanners.length > 1 && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  {activeHeroBanners.map((banner, idx) => (
+                    <button
+                      key={banner.key}
+                      type="button"
+                      onClick={() => {
+                        setPreviewBannerIdx(idx);
+                        setHeroBannerIdx(idx);
+                      }}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer shrink-0 tabular-nums ${
+                        idx === previewBannerIdx
+                          ? 'bg-[#9E1B24] text-white'
+                          : 'bg-[#EFECE6] text-[#7F151C] hover:bg-[#F9ECEC]'
+                      }`}
+                    >
+                      {idx + 1} / {activeHeroBanners.length}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
-                    key={banner.src}
                     type="button"
-                    onClick={() => setPreviewBannerIdx(idx)}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
-                      idx === previewBannerIdx
-                        ? 'bg-[#9E1B24] text-white'
-                        : 'bg-[#EFECE6] text-[#7F151C] hover:bg-[#F9ECEC]'
-                    }`}
+                    onClick={() => {
+                      const nextIdx =
+                        (previewBannerIdx + activeHeroBanners.length - 1) %
+                        activeHeroBanners.length;
+                      setPreviewBannerIdx(nextIdx);
+                      setHeroBannerIdx(nextIdx);
+                    }}
+                    aria-label="Sebelumnya"
+                    className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
                   >
-                    {idx + 1} / {CONSUMER_HOME_BANNERS.length}
+                    <ChevronLeft className="w-4 h-4" strokeWidth={2} />
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextIdx = (previewBannerIdx + 1) % activeHeroBanners.length;
+                      setPreviewBannerIdx(nextIdx);
+                      setHeroBannerIdx(nextIdx);
+                    }}
+                    aria-label="Berikutnya"
+                    className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" strokeWidth={2} />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPreviewBannerIdx(
-                      (previewBannerIdx + CONSUMER_HOME_BANNERS.length - 1) %
-                        CONSUMER_HOME_BANNERS.length
-                    )
-                  }
-                  aria-label="Sebelumnya"
-                  className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" strokeWidth={2} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPreviewBannerIdx((previewBannerIdx + 1) % CONSUMER_HOME_BANNERS.length)
-                  }
-                  aria-label="Berikutnya"
-                  className="w-8 h-8 rounded-xl bg-[#EFECE6] hover:bg-[#F9ECEC] text-[#7F151C] flex items-center justify-center cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" strokeWidth={2} />
-                </button>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* FIXED BOTTOM 4-TAB NAVIGATION BAR — Uniform strokeWidth={2} + Burgundy Active State */}
+      {/* 6. SLIM MODERN BOTTOM NAVIGATION BAR (Beranda | Toko | Pesanan | Akun) */}
       <nav
         aria-label={copy.navAriaLabel}
-        className="fixed inset-x-0 bottom-0 z-40 bg-[#FCFBF9]/95 backdrop-blur-lg border-t border-[#E5DFD6] shadow-[0_-6px_22px_rgba(28,25,23,0.06)] pb-[env(safe-area-inset-bottom)]"
+        className="fixed inset-x-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#ECE7E1] shadow-[0_-4px_18px_rgba(28,25,23,0.05)] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="max-w-xl mx-auto px-2 min-h-[58px] grid grid-cols-4 items-center">
           <button
@@ -2140,10 +2761,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'home' && !accountModalOpen
                 ? 'text-[#9E1B24] font-extrabold'
-                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
+                : 'text-[#6B655E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <LayoutGrid className="w-5 h-5" strokeWidth={2} />
+            <Home className="w-5 h-5" strokeWidth={activeSection === 'home' && !accountModalOpen ? 2.4 : 2} />
             <span className="text-[11px] leading-none">{copy.navHome}</span>
           </button>
 
@@ -2157,10 +2778,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'stores' && !accountModalOpen
                 ? 'text-[#9E1B24] font-extrabold'
-                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
+                : 'text-[#6B655E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <Store className="w-5 h-5" strokeWidth={2} />
+            <Store className="w-5 h-5" strokeWidth={activeSection === 'stores' && !accountModalOpen ? 2.4 : 2} />
             <span className="text-[11px] leading-none">Toko</span>
           </button>
 
@@ -2171,13 +2792,21 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
               setAccountModalOpen(false);
               setFilterDrawerOpen(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
+            className={`relative min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               activeSection === 'orders' && !accountModalOpen
                 ? 'text-[#9E1B24] font-extrabold'
-                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
+                : 'text-[#6B655E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <ClipboardList className="w-5 h-5" strokeWidth={2} />
+            <span className="relative">
+              <ClipboardList
+                className="w-5 h-5"
+                strokeWidth={activeSection === 'orders' && !accountModalOpen ? 2.4 : 2}
+              />
+              {trackedOrdersCount > 0 && (
+                <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#9E1B24] ring-2 ring-white" />
+              )}
+            </span>
             <span className="text-[11px] leading-none">Pesanan</span>
           </button>
 
@@ -2187,10 +2816,10 @@ export const ConsumerStoreSelectorView: React.FC<ConsumerStoreSelectorViewProps>
             className={`min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
               accountModalOpen
                 ? 'text-[#9E1B24] font-extrabold'
-                : 'text-[#57534E] hover:text-[#7F151C] font-semibold'
+                : 'text-[#6B655E] hover:text-[#7F151C] font-semibold'
             }`}
           >
-            <User className="w-5 h-5" strokeWidth={2} />
+            <User className="w-5 h-5" strokeWidth={accountModalOpen ? 2.4 : 2} />
             <span className="text-[11px] leading-none">{copy.navAccount}</span>
           </button>
         </div>
